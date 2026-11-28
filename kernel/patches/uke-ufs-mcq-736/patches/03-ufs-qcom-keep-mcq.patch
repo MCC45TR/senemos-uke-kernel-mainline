@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 23:24:05 +0530
+Subject: [PATCH] ufs: qcom: Keep MCQ enabled on Xiaomi Uke
+
+The Uke legacy doorbell preference was added for issue #20. The OCS 4
+bursts were TASK SET FULL responses: with MCQ, every LU got a queue
+depth of 63 while the fitted SK hynix device reports bQueueDepth = 32.
+The previous two patches limit the LU queue depth to bQueueDepth and
+requeue TASK SET FULL responses, so MCQ no longer needs to be avoided.
+
+Stop selecting UFSHCD_QUIRK_PREFER_LEGACY_DOORBELL for Uke. The quirk
+definition and its core handling remain available.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ drivers/ufs/host/ufs-qcom.c | 10 ----------
+ 1 file changed, 10 deletions(-)
+
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index 2e70fa4..08f83d7 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -1327,16 +1327,6 @@ static void ufs_qcom_advertise_quirks(struct ufs_hba *hba)
+ 	if (host->hw_ver.major == 0x7 && host->hw_ver.minor == 0x1)
+ 		hba->quirks |= UFSHCD_QUIRK_EXTENDED_TX_EQTR_ADAPT_LENGTH_L0L1L2L3;
+ 
+-	/*
+-	 * The internal Uke controller has reported bursts of response UPIU
+-	 * size errors with MCQ. Queue mode is selected before the flash
+-	 * identity is read, so prefer legacy mode for this controller.
+-	 */
+-	if (of_machine_is_compatible("xiaomi,uke") &&
+-	    of_machine_is_compatible("qcom,sm7675") &&
+-	    of_property_match_string(hba->dev->of_node, "reg-names", "mcq_sqd") >= 0)
+-		hba->quirks |= UFSHCD_QUIRK_PREFER_LEGACY_DOORBELL;
+-
+ 	if (drvdata && drvdata->quirks)
+ 		hba->quirks |= drvdata->quirks;
+ }
+-- 
+2.43.0
+

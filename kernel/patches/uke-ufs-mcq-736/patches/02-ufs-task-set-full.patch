@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 23:10:00 +0530
+Subject: [PATCH] scsi: ufs: core: Requeue commands rejected with TASK SET FULL
+
+In shared queueing, concurrent logical units can exceed the device queue
+depth even when each LU respects bQueueDepth. Treat a matching
+SCSI response with TASK SET FULL or BUSY as a requeueable completion on
+the MCQ path when the controller reports OCS_MISMATCH_RESP_UPIU_SIZE.
+
+Check the response transaction, LUN, task tag and empty payload. Keep
+the normal controller error classification for other completions. Pass
+the status alone so a mismatched response payload is never consumed.
+TASK SET FULL also feeds the midlayer queue-depth tracking.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index cc96f56..55aafbe 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -5844,10 +5844,33 @@
+ 		dev_warn(hba->dev, "OCS %s from controller for tag %d\n",
+ 			 ocs == OCS_ABORTED ? "aborted" : "invalid", tag);
+ 		break;
++	case OCS_MISMATCH_RESP_UPIU_SIZE:
++		/*
++		 * An MCQ controller can report this OCS for a RESPONSE
++		 * UPIU that carries only TASK SET FULL or BUSY. Verify the
++		 * type, LUN, tag and empty payload before letting the SCSI
++		 * midlayer requeue the command. TASK SET FULL also feeds
++		 * queue-depth tracking.
++		 */
++		if (cqe && ufshcd_get_req_rsp(lrbp->ucd_rsp_ptr) ==
++			    UPIU_TRANSACTION_RESPONSE &&
++		    lrbp->ucd_rsp_ptr->header.lun == lrbp->lun &&
++		    !lrbp->ucd_rsp_ptr->header.ehs_length &&
++		    !lrbp->ucd_rsp_ptr->header.data_segment_length &&
++		    lrbp->ucd_rsp_ptr->header.task_tag == (u8)tag &&
++		    (lrbp->ucd_rsp_ptr->header.status == SAM_STAT_TASK_SET_FULL ||
++		     lrbp->ucd_rsp_ptr->header.status == SAM_STAT_BUSY)) {
++			scsi_status = lrbp->ucd_rsp_ptr->header.status;
++			result = scsi_status;
++			dev_warn_ratelimited(hba->dev,
++					     "tag %d: device returned status 0x%x, requeueing\n",
++					     tag, scsi_status);
++			break;
++		}
++		fallthrough;
+ 	case OCS_INVALID_CMD_TABLE_ATTR:
+ 	case OCS_INVALID_PRDT_ATTR:
+ 	case OCS_MISMATCH_DATA_BUF_SIZE:
+-	case OCS_MISMATCH_RESP_UPIU_SIZE:
+ 	case OCS_PEER_COMM_FAILURE:
+ 	case OCS_FATAL_ERROR:
+ 	case OCS_DEVICE_FATAL_ERROR:
