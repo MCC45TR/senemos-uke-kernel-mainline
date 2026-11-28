@@ -3,61 +3,46 @@ From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
 Date: Sat, 28 Nov 2026 23:10:00 +0530
 Subject: [PATCH] scsi: ufs: core: Requeue commands rejected with TASK SET FULL
 
-In the shared queueing architecture all LUs share one device queue of
-bQueueDepth entries, while each LU has its own queue depth. Even with
-the LU queue depth limited to bQueueDepth, the sum over several busy LUs
-can exceed what the device accepts. The device then answers the excess
-commands with status TASK SET FULL.
+In shared queueing, concurrent logical units can exceed the device queue
+depth even when each LU respects bQueueDepth. Treat a matching
+SCSI response with TASK SET FULL or BUSY as a requeueable completion on
+the MCQ path when the controller reports OCS_MISMATCH_RESP_UPIU_SIZE.
 
-On Qualcomm SM7675 the controller completes such a command with
-OCS_MISMATCH_RESP_UPIU_SIZE although the RESPONSE UPIU is well formed,
-e.g.:
-
-  UPIU CQE: 00000000: fffa3405 0000000f 00800080 01000001
-  UPIU CQE: 00000010: 00000004 00000000 00000000 00000000
-  UPIU RSP: 00000000: 30030021 28010000 00000000 00000000
-
-(transaction code 0x21, LUN 3, task tag 0x30, response 0x01, status
-0x28). ufshcd_transfer_rsp_status() maps this to DID_ERROR, so the
-command is retried as a host error and fails once the retries are
-exhausted.
-
-If the OCS is OCS_MISMATCH_RESP_UPIU_SIZE and the response UPIU is a
-RESPONSE for the same task tag with status TASK SET FULL or BUSY, pass
-that status to the SCSI midlayer. scsi_decide_disposition() then
-requeues the command without consuming a retry and, since the UFS host
-template sets track_queue_depth, lowers the queue depth of the LU.
+Check the response transaction, LUN, task tag and empty payload. Keep
+the normal controller error classification for other completions. Pass
+the status alone so a mismatched response payload is never consumed.
+TASK SET FULL also feeds the midlayer queue-depth tracking.
 
 Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
 ---
- drivers/ufs/core/ufshcd.c | 22 +++++++++++++++++++++-
- 1 file changed, 21 insertions(+), 1 deletion(-)
-
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
-index db4f4e7..a912151 100644
+index cc96f56..55aafbe 100644
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
-@@ -5843,10 +5843,30 @@ static inline int ufshcd_transfer_rsp_status(struct ufs_hba *hba,
+@@ -5844,10 +5844,33 @@
  		dev_warn(hba->dev, "OCS %s from controller for tag %d\n",
  			 ocs == OCS_ABORTED ? "aborted" : "invalid", tag);
  		break;
 +	case OCS_MISMATCH_RESP_UPIU_SIZE:
 +		/*
-+		 * Some controllers report this OCS for a well-formed RESPONSE
-+		 * UPIU that carries TASK SET FULL or BUSY, e.g. when the shared
-+		 * device queue (bQueueDepth) is exhausted by several LUs. Return
-+		 * the SCSI status so the midlayer requeues the command and
-+		 * adjusts the queue depth instead of failing it.
++		 * An MCQ controller can report this OCS for a RESPONSE
++		 * UPIU that carries only TASK SET FULL or BUSY. Verify the
++		 * type, LUN, tag and empty payload before letting the SCSI
++		 * midlayer requeue the command. TASK SET FULL also feeds
++		 * queue-depth tracking.
 +		 */
-+		if (ufshcd_get_req_rsp(lrbp->ucd_rsp_ptr) ==
++		if (cqe && ufshcd_get_req_rsp(lrbp->ucd_rsp_ptr) ==
 +			    UPIU_TRANSACTION_RESPONSE &&
++		    lrbp->ucd_rsp_ptr->header.lun == lrbp->lun &&
++		    !lrbp->ucd_rsp_ptr->header.ehs_length &&
++		    !lrbp->ucd_rsp_ptr->header.data_segment_length &&
 +		    lrbp->ucd_rsp_ptr->header.task_tag == (u8)tag &&
 +		    (lrbp->ucd_rsp_ptr->header.status == SAM_STAT_TASK_SET_FULL ||
 +		     lrbp->ucd_rsp_ptr->header.status == SAM_STAT_BUSY)) {
 +			scsi_status = lrbp->ucd_rsp_ptr->header.status;
-+			result = ufshcd_scsi_cmd_status(cmd, scsi_status);
++			result = scsi_status;
 +			dev_warn_ratelimited(hba->dev,
-+					     "tag %d: device queue full (status 0x%x), requeueing\n",
++					     "tag %d: device returned status 0x%x, requeueing\n",
 +					     tag, scsi_status);
 +			break;
 +		}
@@ -69,6 +54,3 @@ index db4f4e7..a912151 100644
  	case OCS_PEER_COMM_FAILURE:
  	case OCS_FATAL_ERROR:
  	case OCS_DEVICE_FATAL_ERROR:
--- 
-2.43.0
-
