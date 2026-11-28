@@ -12,6 +12,7 @@ requeue TASK SET FULL responses, so MCQ no longer needs to be avoided.
 Stop selecting UFSHCD_QUIRK_PREFER_LEGACY_DOORBELL for Uke. The quirk
 definition and its core handling remain available.
 
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
 ---
  drivers/ufs/host/ufs-qcom.c | 10 ----------
  1 file changed, 10 deletions(-)
