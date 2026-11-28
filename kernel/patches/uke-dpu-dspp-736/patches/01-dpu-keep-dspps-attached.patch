@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 02:12:08 +0530
+Subject: [PATCH] drm/msm/dpu: keep DSPPs attached to avoid color management
+ modesets
+
+dpu_crtc_get_topology() requests DSPPs only while CTM or GAMMA_LUT is
+set, so dpu_crtc_check_mode_changed() turns the first non-identity CTM
+or GAMMA_LUT on a CRTC without DSPPs into a full modeset. Without
+DRM_MODE_ATOMIC_ALLOW_MODESET the commit fails with -EINVAL; with it,
+the DSI pipeline is torn down and the panel is powered off and on.
+
+On the Xiaomi Pad 7 (7.3.6-32), a test client that sets a CTM after a
+fresh modeset saw the commit rejected without ALLOW_MODESET, and with
+ALLOW_MODESET the first CTM took 769 ms and power cycled the panel.
+Earlier kernels showed the same full modeset as a two second blank
+after about one wake in four, when KWin applied colour state.
+
+Request DSPPs on every resource assignment, and retry without them if
+the mixers that have DSPPs are taken. A CRTC that has DSPPs attached
+then only reprograms PCC and GC: with this change the same test
+accepted all 12 CTM and GAMMA_LUT set/clear commits without
+ALLOW_MODESET, in 4 to 8 ms each, with no panel power cycle. Unused
+DSPPs stay in bypass, as programmed on the modeset.
+
+On SM7675 only LM_0 to LM_2 have a DSPP. The panel now uses LM_0 and
+LM_1, so a second display gets LM_2, or the LM_2/LM_3 pair without
+two DSPPs, which was already the case whenever the panel used color
+management.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index aa81796..7ed2fc1 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1665,6 +1665,7 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
+ 	const struct drm_display_mode *panel_mode;
+ 	struct msm_display_topology topology;
+ 	bool had_dest_scaler = cstate->cliffs_dest_scaler;
++	bool dspp_optional;
+ 	int ret;
+ 
+ 	/*
+@@ -1693,8 +1694,25 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
+ 			panel_mode->hdisplay / 2 <= 2560;
+ 	}
+ 
++	/*
++	 * Reserve DSPPs even when no color management is requested yet, so
++	 * that a later CTM or GAMMA_LUT only reprograms the attached DSPPs.
++	 * Otherwise dpu_crtc_check_mode_changed() has to turn the first color
++	 * management commit into a full modeset, which blanks the display. If
++	 * the mixers with DSPPs are taken, fall back to the minimal topology.
++	 */
++	dspp_optional = !topology.num_dspp;
++	if (dspp_optional)
++		topology.num_dspp = topology.num_lm;
++
+ 	ret = dpu_rm_reserve(&dpu_kms->rm, global_state,
+ 			     crtc_state->crtc, &topology);
++	if (ret == -ENAVAIL && dspp_optional) {
++		dpu_rm_release(global_state, crtc);
++		topology.num_dspp = 0;
++		ret = dpu_rm_reserve(&dpu_kms->rm, global_state,
++				     crtc_state->crtc, &topology);
++	}
+ 	if (ret == -ENAVAIL && topology.dest_scaler) {
+ 		/* Keep the fitted scanout available with per-plane scaling. */
+ 		dpu_rm_release(global_state, crtc);
+-- 
+2.43.0
+
