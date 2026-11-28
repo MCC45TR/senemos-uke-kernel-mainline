@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 23:10:00 +0530
+Subject: [PATCH] scsi: ufs: core: Limit the LU queue depth to bQueueDepth
+
+Since commit e8ea985a8314 ("scsi: ufs: core: Rework the SCSI host queue
+depth calculation code") the MCQ queue depth (hba->nutrs) is the maximum
+number of active commands of the host controller, e.g. 64 for Qualcomm
+controllers. bQueueDepth of the device is only used to set
+shost->cmd_per_lun. However, ufshcd_lu_init() overrides the queue depth
+of every LU: in the shared queueing architecture bLUQueueDepth is zero
+and the LU queue depth falls back to hba->nutrs. With MCQ enabled each
+LU can therefore have more commands outstanding than the device
+accepts.
+
+This was observed on a Xiaomi Pad 7 (Qualcomm SM7675, MCQ enabled) with
+an SK hynix HN8T05DEHKX073 UFS 3.1 device that reports bQueueDepth = 32.
+All LUs got a queue depth of 63. Under write-heavy load the device
+answered the commands beyond its queue with response TARGET FAILURE and
+status TASK SET FULL, which the controller completed with OCS 4
+(OCS_MISMATCH_RESP_UPIU_SIZE). Each of these errors was logged with 31
+to 51 (mostly 33 or more) requests outstanding. They are mapped to
+DID_ERROR, and once the SCSI retries were exhausted ext4 got I/O errors,
+aborted its journal and remounted the root file system read-only.
+
+Limit the LU queue depth to bQueueDepth if the device uses the shared
+queueing architecture.
+
+Fixes: e8ea985a8314 ("scsi: ufs: core: Rework the SCSI host queue depth calculation code")
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ drivers/ufs/core/ufshcd.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index f7ab2b9..db4f4e7 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -5540,6 +5540,14 @@ static void ufshcd_lu_init(struct ufs_hba *hba, struct scsi_device *sdev)
+ 		 * use the smaller between UFSHCI CAP.NUTRS and UFS LU bLUQueueDepth
+ 		 */
+ 		lun_qdepth = min_t(int, desc_buf[UNIT_DESC_PARAM_LU_Q_DEPTH], hba->nutrs);
++	} else if (hba->dev_info.bqueuedepth) {
++		/*
++		 * In the shared queueing architecture bLUQueueDepth is 0 and the
++		 * device accepts at most bQueueDepth commands. In MCQ mode
++		 * hba->nutrs is the host limit (e.g. 64) and can exceed it; the
++		 * device then rejects the excess commands with TASK SET FULL.
++		 */
++		lun_qdepth = min_t(int, hba->dev_info.bqueuedepth, hba->nutrs);
+ 	}
+ 	/*
+ 	 * According to UFS device specification, the write protection mode is only supported by
+-- 
+2.43.0
+
