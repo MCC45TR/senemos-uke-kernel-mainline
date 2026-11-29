@@ -1,2 +1,3 @@
 a3b21818c0f18b9c0ec114cc987326f735ac64ad77bdd8765b70fd87f3af9498  0001-alsa-recognize-empty-drm-eld.patch
 a55c7e469262bff7609dbfa5aab9e899b987e16e8be9eb0e0ef26c398bda3f94  0002-drm-msm-publish-external-dp-ddc-adapter.patch
+6ffb1fcea14bcaaae89ea5af97b7c6e83b21ec57a89c6e3218907d6d0721abcf  0003-wifi-ath11k-use-direct-lookup-for-uke-api2.patch

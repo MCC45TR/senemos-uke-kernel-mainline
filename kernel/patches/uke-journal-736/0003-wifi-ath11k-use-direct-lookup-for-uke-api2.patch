@@ -1,0 +1,26 @@
+wifi: ath11k: Look up optional Uke API 2 firmware directly
+
+The fitted WCN6750 uses the packaged remoteproc firmware and signed
+API 1 board files. Keep the existing filename and format fallbacks.
+
+--- a/drivers/net/wireless/ath/ath11k/core.c
++++ b/drivers/net/wireless/ath/ath11k/core.c
+@@ -1598,7 +1598,17 @@
+ 
+ 	ath11k_core_create_firmware_path(ab, file, path, sizeof(path));
+ 
+-	ret = firmware_request_nowarn(&fw, path, ab->dev);
++	/*
++	 * Uke ships a separate remoteproc image and API 1 board data.
++	 * The optional API 2 lookups can fall through directly to that data.
++	 */
++	if (ab->hw_rev == ATH11K_HW_WCN6750_HW10 &&
++	    of_machine_is_compatible("xiaomi,uke") &&
++	    (!strcmp(file, ATH11K_FW_API2_FILE) ||
++	     !strcmp(file, ATH11K_BOARD_API2_FILE)))
++		ret = request_firmware_direct(&fw, path, ab->dev);
++	else
++		ret = firmware_request_nowarn(&fw, path, ab->dev);
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 

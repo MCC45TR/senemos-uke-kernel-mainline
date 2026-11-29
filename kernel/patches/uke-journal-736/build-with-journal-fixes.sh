@@ -10,9 +10,9 @@ shift
 cd "$tree"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-files=(sound/core/pcm_drm_eld.c drivers/gpu/drm/msm/dp/dp_display.c)
+files=(sound/core/pcm_drm_eld.c drivers/gpu/drm/msm/dp/dp_display.c drivers/net/wireless/ath/ath11k/core.c)
 sha256sum -- "${files[@]}" >"$work/base.sha256"
-cat "$assets"/000{1,2}-*.patch >"$work/bundle.patch"
+cat "$assets"/000{1,2,3}-*.patch >"$work/bundle.patch"
 git apply --check --whitespace=error "$work/bundle.patch"
 git apply --whitespace=error "$work/bundle.patch"
 restore() {
