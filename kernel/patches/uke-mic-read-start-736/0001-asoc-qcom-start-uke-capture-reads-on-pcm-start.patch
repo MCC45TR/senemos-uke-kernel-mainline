@@ -1,0 +1,140 @@
+Subject: [PATCH] ASoC: qcom: start Uke mic reads on PCM START
+
+On the Uke microphone frontend, ALSA prepare-only probes can queue a
+complete ring of reads and close without triggering capture. The DSP
+then returns read completions after the dynamic port has retired.
+
+Queue the initial reads on PCM START using the existing system worker
+pool. Close the submission gate on STOP or tear-down, and synchronize
+the startup work before replacing or releasing the graph buffers.
+
+---
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -87,6 +87,9 @@
+ 	spinlock_t pcm_period_lock;
+ 	struct work_struct pcm_period_work;
+ 	bool pcm_period_closed;
++	bool defer_capture_reads;
++	bool capture_active;
++	struct work_struct capture_start_work;
+ };
+ 
+ struct q6apm_dai_data {
+@@ -145,6 +148,24 @@
+ 	snd_pcm_period_elapsed(prtd->substream);
+ }
+ 
++static void q6apm_pcm_capture_start_work(struct work_struct *work)
++{
++	struct q6apm_dai_rtd *prtd = container_of(work, struct q6apm_dai_rtd,
++					       capture_start_work);
++	struct snd_pcm_substream *substream = prtd->substream;
++	unsigned int i;
++
++	for (i = 0; i < substream->runtime->periods; i++) {
++		if (!READ_ONCE(prtd->capture_active))
++			return;
++		if (q6apm_read(prtd->graph) < 0) {
++			WRITE_ONCE(prtd->capture_active, false);
++			snd_pcm_stop_xrun(substream);
++			return;
++		}
++	}
++}
++
+ static void q6apm_pcm_period_elapsed(struct q6apm_dai_rtd *prtd)
+ {
+ 	unsigned long flags;
+@@ -164,7 +185,10 @@
+ 
+ 	spin_lock_irqsave(&prtd->pcm_period_lock, flags);
+ 	prtd->pcm_period_closed = true;
++	WRITE_ONCE(prtd->capture_active, false);
+ 	spin_unlock_irqrestore(&prtd->pcm_period_lock, flags);
++	if (prtd->defer_capture_reads)
++		cancel_work_sync(&prtd->capture_start_work);
+ 	cancel_work_sync(&prtd->pcm_period_work);
+ }
+ 
+@@ -184,8 +208,11 @@
+ 
+ 		break;
+ 	case APM_CLIENT_EVENT_DATA_READ_DONE:
++		if (prtd->defer_capture_reads && !READ_ONCE(prtd->capture_active))
++			break;
+ 		q6apm_pcm_period_elapsed(prtd);
+-		if (READ_ONCE(prtd->state) == Q6APM_STREAM_RUNNING)
++		if (READ_ONCE(prtd->state) == Q6APM_STREAM_RUNNING &&
++		    (!prtd->defer_capture_reads || READ_ONCE(prtd->capture_active)))
+ 			q6apm_read(prtd->graph);
+ 
+ 		break;
+@@ -292,7 +319,10 @@
+ 			WRITE_ONCE(prtd->state, Q6APM_STREAM_STOPPED);
+ 		/* The PCM core resets appl_ptr after a successful prepare. */
+ 		prtd->queue_ptr = 0;
++		WRITE_ONCE(prtd->capture_active, false);
+ 	}
++	if (prtd->defer_capture_reads)
++		cancel_work_sync(&prtd->capture_start_work);
+ 	if (READ_ONCE(prtd->state) != Q6APM_STREAM_IDLE) {
+ 		/* clear the previous setup if any  */
+ 		q6apm_graph_stop(prtd->graph);
+@@ -353,13 +383,13 @@
+ 		dev_err(dev, "Failed to Start Graph %d\n", ret);
+ 		return ret;
+ 	}
+-	if (!q6apm_is_graph_in_push_pull_mode(prtd->graph)) {
+-		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+-			int i;
+-			/* Queue the buffers for Capture ONLY after graph is started */
+-			for (i = 0; i < runtime->periods; i++)
+-				q6apm_read(prtd->graph);
+-		}
++	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE &&
++	    !prtd->defer_capture_reads &&
++	    !q6apm_is_graph_in_push_pull_mode(prtd->graph)) {
++		unsigned int i;
++
++		for (i = 0; i < runtime->periods; i++)
++			q6apm_read(prtd->graph);
+ 	}
+ 
+ 	scoped_guard(pcm_stream_lock_irq, substream)
+@@ -423,11 +453,20 @@
+ 
+ 	switch (cmd) {
+ 	case SNDRV_PCM_TRIGGER_START:
++		if (prtd->defer_capture_reads) {
++			guard(spinlock_irqsave)(&prtd->pcm_period_lock);
++			if (!prtd->pcm_period_closed && !READ_ONCE(prtd->capture_active)) {
++				WRITE_ONCE(prtd->capture_active, true);
++				queue_work(system_dfl_wq, &prtd->capture_start_work);
++			}
++		}
++		break;
+ 	case SNDRV_PCM_TRIGGER_RESUME:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+ 		break;
+ 	case SNDRV_PCM_TRIGGER_STOP:
+ 		/* TODO support be handled via SoftPause Module */
++		WRITE_ONCE(prtd->capture_active, false);
+ 		WRITE_ONCE(prtd->state, Q6APM_STREAM_STOPPED);
+ 		prtd->queue_ptr = 0;
+ 		prtd->last_pos_index = 0;
+@@ -497,8 +536,13 @@
+ 		/* Match the restricted mono frontend without relaxing other cards. */
+ 		if (of_machine_is_compatible("xiaomi,uke") && graph_id == 2 &&
+ 		    of_device_is_compatible(soc_prtd->card->dev->of_node,
+-					"xiaomi,uke-microphone-audio-card"))
++					"xiaomi,uke-microphone-audio-card")) {
+ 			runtime->hw.channels_min = 1;
++			if (!q6apm_is_graph_in_push_pull_mode(prtd->graph)) {
++				prtd->defer_capture_reads = true;
++				INIT_WORK(&prtd->capture_start_work, q6apm_pcm_capture_start_work);
++			}
++		}
+ 	}
+ 
+ 	ret = uke_surround_fe_open(substream, graph_id);
