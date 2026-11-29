@@ -1,0 +1,23 @@
+Subject: [PATCH] drm/msm: skip GPU initialization on KMS-only opens
+
+The separate KMS device has no GPU component. Skip its lazy GPU
+initialization on file open, while retaining the DRM context and the
+existing GPU setup and failure handling on render-capable devices.
+
+---
+--- a/drivers/gpu/drm/msm/msm_drv.c
++++ b/drivers/gpu/drm/msm/msm_drv.c
+@@ -284,10 +284,9 @@
+ 
+ static int msm_open(struct drm_device *dev, struct drm_file *file)
+ {
+-	/* For now, load gpu on open.. to avoid the requirement of having
+-	 * firmware in the initrd.
+-	 */
+-	load_gpu(dev);
++	/* Load GPU firmware on demand for nodes that support rendering. */
++	if (drm_core_check_feature(dev, DRIVER_RENDER))
++		load_gpu(dev);
+ 
+ 	return context_init(dev, file);
+ }
