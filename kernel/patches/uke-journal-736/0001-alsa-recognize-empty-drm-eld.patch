@@ -1,0 +1,31 @@
+ALSA: Treat an empty DRM ELD cache as unavailable
+
+Preserve diagnostics for malformed nonempty data. Check the fixed header
+length first and clear parsed state before returning for absent data.
+
+--- a/sound/core/pcm_drm_eld.c
++++ b/sound/core/pcm_drm_eld.c
+@@ -5,6 +5,7 @@
+ #include <linux/bitfield.h>
+ #include <linux/export.h>
+ #include <linux/hdmi.h>
++#include <linux/string.h>
+ #include <linux/unaligned.h>
+ #include <drm/drm_edid.h>
+ #include <drm/drm_eld.h>
+@@ -331,6 +332,15 @@
+ 	int i;
+ 
+ 	memset(e, 0, sizeof(*e));
++	if (size < ELD_FIXED_BYTES) {
++		dev_info_ratelimited(dev, "HDMI: short ELD buffer (%d bytes)\n", size);
++		return -EINVAL;
++	}
++
++	/* DRM supplies an empty ELD cache before a sink reports its capabilities. */
++	if (!memchr_inv(buf, 0, size))
++		return -ENODATA;
++
+ 	e->eld_ver = GRAB_BITS(buf, 0, 3, 5);
+ 	if (e->eld_ver != ELD_VER_CEA_861D &&
+ 	    e->eld_ver != ELD_VER_PARTIAL) {

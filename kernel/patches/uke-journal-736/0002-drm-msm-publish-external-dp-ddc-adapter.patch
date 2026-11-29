@@ -1,0 +1,18 @@
+drm/msm/dp: Advertise the external connector AUX DDC adapter
+
+Supply the existing physical AUX adapter before creating the bridge connector.
+Remote MST connectors keep their own branch adapters and eDP keeps panel ownership.
+
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -1393,6 +1393,10 @@
+ 		return ret;
+ 	}
+ 
++	/* Give the physical external connector its existing AUX DDC bus. */
++	if (!msm_dp_display->is_edp)
++		msm_dp_display->bridge->ddc = &msm_dp_priv->aux->ddc;
++
+ 	msm_dp_display->connector = msm_dp_drm_connector_init(msm_dp_display, encoder);
+ 	if (IS_ERR(msm_dp_display->connector)) {
+ 		ret = PTR_ERR(msm_dp_display->connector);
