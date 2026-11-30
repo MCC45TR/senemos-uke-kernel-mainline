@@ -1,0 +1,155 @@
+Subject: [PATCH] drm/msm: retain bounded Uke scanout VMAs with the existing pin lock
+
+Based on issue #62 by linuxgamer and the bounded scanout source witness.
+Keep a framebuffer-owned VMA reference for at most four native Uke
+scanout framebuffers. Preserve the existing pin_lock, failure unwind,
+writeback callbacks and GEM object lifetime. The option is initially
+disabled pending physical qualification.
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+index 7b92082..be97fa3 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+@@ -662,7 +662,7 @@ static int dpu_plane_prepare_fb(struct drm_plane *plane,
+ 	 */
+ 	drm_gem_plane_helper_prepare_fb(plane, new_state);
+ 
+-	ret = msm_framebuffer_prepare(new_state->fb, pstate->needs_dirtyfb);
++	ret = msm_framebuffer_prepare_scanout(new_state->fb, pstate->needs_dirtyfb);
+ 	if (ret) {
+ 		DPU_ERROR("failed to prepare framebuffer\n");
+ 		return ret;
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index eb4bbae..9d8cc2f 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -254,6 +254,8 @@ int msm_gem_prime_pin(struct drm_gem_object *obj);
+ void msm_gem_prime_unpin(struct drm_gem_object *obj);
+ 
+ int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb);
++int msm_framebuffer_prepare_scanout(struct drm_framebuffer *fb,
++				   bool needs_dirtyfb);
+ void msm_framebuffer_cleanup(struct drm_framebuffer *fb, bool needed_dirtyfb);
+ uint32_t msm_framebuffer_iova(struct drm_framebuffer *fb, int plane);
+ struct drm_gem_object *msm_framebuffer_bo(struct drm_framebuffer *fb, int plane);
+diff --git a/drivers/gpu/drm/msm/msm_fb.c b/drivers/gpu/drm/msm/msm_fb.c
+index e95048f..135cfce 100644
+--- a/drivers/gpu/drm/msm/msm_fb.c
++++ b/drivers/gpu/drm/msm/msm_fb.c
+@@ -10,7 +10,9 @@
+ #include <drm/drm_framebuffer.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
+ #include <drm/drm_probe_helper.h>
++#include <linux/moduleparam.h>
+ #include <linux/mutex.h>
++#include <linux/of.h>
+ 
+ #include "msm_drv.h"
+ #include "msm_kms.h"
+@@ -28,6 +30,7 @@ struct msm_framebuffer {
+ 	/* Framebuffer per-plane address, if pinned, else zero: */
+ 	uint64_t iova[DRM_FORMAT_MAX_PLANES];
+ 	atomic_t prepare_count;
++	bool uke_vma_retained;
+ };
+ #define to_msm_framebuffer(x) container_of(x, struct msm_framebuffer, base)
+ 
+@@ -48,10 +51,46 @@ static int msm_framebuffer_dirtyfb(struct drm_framebuffer *fb,
+ 					 clips, num_clips);
+ }
+ 
++#define UKE_SCANOUT_VMA_LIMIT 4
++static atomic_t uke_scanout_vmas = ATOMIC_INIT(0);
++static bool uke_o82_scanout_vma;
++module_param(uke_o82_scanout_vma, bool, 0644);
++MODULE_PARM_DESC(uke_o82_scanout_vma,
++		 "Retain up to four native Uke scanout VMAs until framebuffer destruction");
++
++/* Called with pin_lock held, after every plane has a successful active pin. */
++static void msm_framebuffer_retain_uke_vma(struct msm_framebuffer *msm_fb)
++{
++	struct drm_framebuffer *fb = &msm_fb->base;
++
++	lockdep_assert_held(&msm_fb->pin_lock);
++	if (msm_fb->uke_vma_retained || !READ_ONCE(uke_o82_scanout_vma) ||
++	    fb->format->num_planes != 1 || fb->format->cpp[0] != 4 ||
++	    fb->width != 3200 || fb->height != 2136 ||
++	    fb->obj[0]->size != 3200 * 2136 * 4 ||
++	    !of_machine_is_compatible("xiaomi,uke"))
++		return;
++
++	if (!atomic_add_unless(&uke_scanout_vmas, 1, UKE_SCANOUT_VMA_LIMIT))
++		return;
++
++	/*
++	 * The framebuffer already owns the GEM object. Retain only an extra
++	 * VMA reference; the active scanout pin is still dropped at cleanup.
++	 */
++	msm_gem_vma_get(fb->obj[0]);
++	msm_fb->uke_vma_retained = true;
++}
++
+ static void msm_framebuffer_destroy(struct drm_framebuffer *fb)
+ {
+ 	struct msm_framebuffer *msm_fb = to_msm_framebuffer(fb);
+ 
++	if (msm_fb->uke_vma_retained) {
++		msm_gem_vma_put(fb->obj[0]);
++		atomic_dec(&uke_scanout_vmas);
++	}
++
+ 	mutex_destroy(&msm_fb->pin_lock);
+ 	drm_gem_fb_destroy(fb);
+ }
+@@ -94,7 +133,8 @@ static void msm_framebuffer_unpin_planes(struct drm_framebuffer *fb, int n)
+ 
+ /* prepare/pin all the fb's bo's for scanout.
+  */
+-int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
++static int msm_framebuffer_pin(struct drm_framebuffer *fb, bool needs_dirtyfb,
++			       bool scanout)
+ {
+ 	struct msm_drm_private *priv = fb->dev->dev_private;
+ 	struct drm_gpuvm *vm = priv->kms->vm;
+@@ -107,7 +147,7 @@ int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
+ 		refcount_inc(&msm_fb->dirtyfb);
+ 
+ 	if (atomic_inc_return(&msm_fb->prepare_count) > 1)
+-		return 0;
++		goto prepared;
+ 
+ 	for (i = 0; i < n; i++) {
+ 		msm_gem_vma_get(fb->obj[i]);
+@@ -125,15 +165,32 @@ int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
+ 		}
+ 	}
+ 
++prepared:
++	if (scanout)
++		msm_framebuffer_retain_uke_vma(msm_fb);
+ 	return 0;
+ }
+ 
++int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
++{
++	return msm_framebuffer_pin(fb, needs_dirtyfb, false);
++}
++
++int msm_framebuffer_prepare_scanout(struct drm_framebuffer *fb,
++				   bool needs_dirtyfb)
++{
++	return msm_framebuffer_pin(fb, needs_dirtyfb, true);
++}
++
+ void msm_framebuffer_cleanup(struct drm_framebuffer *fb, bool needed_dirtyfb)
+ {
+ 	struct msm_framebuffer *msm_fb = to_msm_framebuffer(fb);
+ 
+ 	guard(mutex)(&msm_fb->pin_lock);
+ 
++	if (WARN_ON(!atomic_read(&msm_fb->prepare_count)))
++		return;
++
+ 	if (needed_dirtyfb)
+ 		refcount_dec(&msm_fb->dirtyfb);
+ 

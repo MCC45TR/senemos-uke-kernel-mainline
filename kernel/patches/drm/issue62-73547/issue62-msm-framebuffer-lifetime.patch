@@ -1,0 +1,81 @@
+Subject: [PATCH] drm/msm: retain KMS mappings across reusable framebuffer flips
+
+KWin closes imported GEM handles after creating a framebuffer and caches
+the framebuffer for later flips. Each DPU retirement then drops the last
+KMS mapping reference. Profiling on Uke at 144 Hz spent 357 of 420 display
+worker samples invalidating ARM SMMU translations during that unmap.
+
+Tie the mapping reference to framebuffer lifetime. Keep the scanout pin
+count and address tracking in prepare and cleanup. Drop the framebuffer
+mapping reference on initialization failure or destruction, before the
+GEM framebuffer helper releases the buffer object.
+
+Base: Senemos 7.3.5-47, after its framebuffer pin-state patch (0065)
+---
+diff --git a/drivers/gpu/drm/msm/msm_fb.c b/drivers/gpu/drm/msm/msm_fb.c
+--- a/drivers/gpu/drm/msm/msm_fb.c
++++ b/drivers/gpu/drm/msm/msm_fb.c
+@@ -48,10 +48,19 @@
+ 					 clips, num_clips);
+ }
+ 
++static void msm_framebuffer_put_vmas(struct drm_framebuffer *fb)
++{
++	int i;
++
++	for (i = 0; i < fb->format->num_planes; i++)
++		msm_gem_vma_put(fb->obj[i]);
++}
++
+ static void msm_framebuffer_destroy(struct drm_framebuffer *fb)
+ {
+ 	struct msm_framebuffer *msm_fb = to_msm_framebuffer(fb);
+ 
++	msm_framebuffer_put_vmas(fb);
+ 	mutex_destroy(&msm_fb->pin_lock);
+ 	drm_gem_fb_destroy(fb);
+ }
+@@ -86,10 +95,8 @@
+ 	struct drm_gpuvm *vm = priv->kms->vm;
+ 	int i;
+ 
+-	for (i = 0; i < n; i++) {
++	for (i = 0; i < n; i++)
+ 		msm_gem_unpin_iova(fb->obj[i], vm);
+-		msm_gem_vma_put(fb->obj[i]);
+-	}
+ }
+ 
+ /* prepare/pin all the fb's bo's for scanout.
+@@ -110,12 +117,10 @@
+ 		return 0;
+ 
+ 	for (i = 0; i < n; i++) {
+-		msm_gem_vma_get(fb->obj[i]);
+ 		ret = msm_gem_get_and_pin_iova(fb->obj[i], vm, &msm_fb->iova[i]);
+ 		drm_dbg_state(fb->dev, "FB[%u]: iova[%d]: %08llx (%d)\n",
+ 			      fb->base.id, i, msm_fb->iova[i], ret);
+ 		if (ret) {
+-			msm_gem_vma_put(fb->obj[i]);
+ 			msm_framebuffer_unpin_planes(fb, i);
+ 			memset(msm_fb->iova, 0, sizeof(msm_fb->iova));
+ 			atomic_dec(&msm_fb->prepare_count);
+@@ -230,9 +235,18 @@
+ 	refcount_set(&msm_fb->dirtyfb, 1);
+ 	mutex_init(&msm_fb->pin_lock);
+ 
++	/*
++	 * A compositor can close the GEM handles after creating the fb and
++	 * reuse the fb for later flips. Keep its KMS mappings alive until fb
++	 * destruction. Scanout pinning still follows prepare and cleanup.
++	 */
++	for (i = 0; i < n; i++)
++		msm_gem_vma_get(fb->obj[i]);
++
+ 	ret = drm_framebuffer_init(dev, fb, &msm_framebuffer_funcs);
+ 	if (ret) {
+ 		DRM_DEV_ERROR(dev->dev, "framebuffer init failed: %d\n", ret);
++		msm_framebuffer_put_vmas(fb);
+ 		mutex_destroy(&msm_fb->pin_lock);
+ 		goto fail;
+ 	}
