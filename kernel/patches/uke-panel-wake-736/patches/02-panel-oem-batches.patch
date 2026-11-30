@@ -1,107 +1,65 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From a272c3e28242b481fc889dfa2968762f0c85e635 Mon Sep 17 00:00:00 2001
 From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
-Date: Mon, 30 Nov 2026 17:13:59 +0530
-Subject: [PATCH] drm/panel: xiaomi-o82: send the 36-02-0A ON sequence in OEM
- batches
+Date: Mon, 30 Nov 2026 22:02:26 +0300
+Subject: [PATCH] drm/panel: start O82-36 with the OEM ON batches
 
-The stock HyperOS panel node for 36-02-0A marks all 171 ON commands with
-the batch flag; the only wait is 120 ms after sleep out. o82_on_batch()
-already reproduces those DMA chunks, but normal operation sends them
-serially. Traced on the Xiaomi Pad 7, o82_prepare() takes 250 ms with
-serial commands (344 transfers, 80 ms) and 181 ms in batches, and the
-first-frame timing switch drops from about 43 ms to 19 ms.
-
-Use the batch paths for 36-02-0A by default; batched_on=N keeps the
-serial sequence. Replace msleep() for the command settle delays with
-usleep_range(): msleep(120) lasted 124.8 ms at HZ=250.
+Use the existing OEM batch helpers for O82-36 ON and the first-frame timing switch while OEM refresh modes are selected. Keep the serial option read-only after load so preparation and first-frame work follow the same setting. Retain the original settle delays and O82-42 batching.
 
 Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Signed-off-by: MCC45TR <75160848+MCC45TR@users.noreply.github.com>
 ---
- drivers/gpu/drm/panel/panel-xiaomi-o82.c | 36 ++++++++++++++++++------
- 1 file changed, 28 insertions(+), 8 deletions(-)
+ drivers/gpu/drm/panel/panel-xiaomi-o82.c | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/gpu/drm/panel/panel-xiaomi-o82.c b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
-index eeea847..7ffde51 100644
+index eec02138328941cd05064b6099b4bfd1ab567dd3..2f8479897cf026cbe4c0a99856e967b16c8c4ed2 100644
 --- a/drivers/gpu/drm/panel/panel-xiaomi-o82.c
 +++ b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
-@@ -48,6 +48,18 @@
+@@ -48,6 +48,11 @@
  #include <drm/uke-o82-fit.h>
  #include <video/mipi_display.h>
  
 +static bool batched_on = true;
-+module_param(batched_on, bool, 0644);
++module_param(batched_on, bool, 0444);
 +MODULE_PARM_DESC(batched_on,
-+		 "Send the 36-02-0A ON and timing-switch commands in OEM DMA batches (default: on)");
-+
-+/* msleep() rounds up to the next jiffy (4 ms at HZ=250); keep the exact wait. */
-+static void o82_settle(unsigned int ms)
-+{
-+	if (ms)
-+		usleep_range(ms * 1000, ms * 1000 + 200);
-+}
++		 "Use OEM ON and timing-switch batches on O82-36 (default: on)");
 +
  static bool compression_status_probe;
  module_param(compression_status_probe, bool, 0444);
  MODULE_PARM_DESC(compression_status_probe,
-@@ -409,8 +421,7 @@ static int o82_send(struct o82_panel *ctx, const struct o82_command *cmd, bool l
- 		}
- 	}
- 	/* A failed transfer may have reached the panel: preserve settle delays. */
--	if (cmd->delay_ms)
--		msleep(cmd->delay_ms);
-+	o82_settle(cmd->delay_ms);
- 	return ret < 0 ? ret : 0;
- }
- 
-@@ -515,6 +526,18 @@ static void o82_abm_first_frame_complete(struct o82_panel *ctx)
+@@ -515,6 +520,14 @@ static void o82_abm_first_frame_complete(struct o82_panel *ctx)
  	mutex_unlock(&ctx->abm_lock);
  }
  
-+/*
-+ * Use the OEM command batches for the ON sequence and the first-frame
-+ * timing switch. The 36-02-0A panel keeps the serial path unless
-+ * batched_on is set.
-+ */
-+static bool o82_use_batches(const struct o82_panel *ctx)
++static bool o82_use_on_batches(const struct o82_panel *ctx)
 +{
 +	return ctx->initial_120hz_only ||
-+		(ctx->oem_refresh_modes && (ctx->profiles == o82_42_02_0b_profiles ||
-+		 (READ_ONCE(batched_on) && ctx->profiles == o82_36_02_0a_profiles)));
++		(ctx->oem_refresh_modes &&
++		 (ctx->profiles == o82_42_02_0b_profiles ||
++		  (ctx->profiles == o82_36_02_0a_profiles && batched_on)));
 +}
 +
  static int o82_lp_batch(struct o82_panel *ctx,
  			const struct o82_command *commands, unsigned int count)
  {
-@@ -626,8 +649,7 @@ static int o82_on_batch(struct o82_panel *ctx, bool raw)
- 		if (!(cmd->downstream_flags & BIT(6)) || bytes > 240) {
- 			ret = qcom_uke_dsi_on_batch(ctx->dsi[0], msgs, count);
- 			/* A failed DMA may still reach the panel; preserve its settle delay. */
--			if (cmd->delay_ms)
--				msleep(cmd->delay_ms);
-+			o82_settle(cmd->delay_ms);
- 			if (ret) {
- 				dev_err(&ctx->dsi[0]->dev,
- 					"O82 ON batch failed: command=%u chunk=%u bytes=%u result=%d\n",
-@@ -902,8 +924,7 @@ static int o82_prepare_locked(struct drm_panel *panel)
+@@ -907,9 +920,7 @@ static int o82_prepare_locked(struct drm_panel *panel)
+ 	o82_wait_power_up(ctx, 3000, 100);
  	gpiod_set_value_cansleep(ctx->reset, 1);
- 	usleep_range(15000, 15200);
- 	/* Tianma retains the serial supplier startup used by the working r1. */
+ 	o82_wait_power_up(ctx, 15000, 200);
+-	/* Tianma retains the serial supplier startup used by the working r1. */
 -	if (ctx->initial_120hz_only ||
 -	    (ctx->oem_refresh_modes && ctx->profiles == o82_42_02_0b_profiles)) {
-+	if (o82_use_batches(ctx)) {
++	if (o82_use_on_batches(ctx)) {
  		ret = o82_on_batch(ctx, raw && !stock_receiver);
  		if (ret)
  			goto failed_on;
-@@ -1012,8 +1033,7 @@ static void o82_first_frame(struct kthread_work *work)
+@@ -1018,8 +1029,7 @@ static void o82_first_frame(struct kthread_work *work)
  	}
  	/* OEM starts DPU timing before its four HS TP-FPS updates. */
  	stage = "timing-switch";
 -	if (ctx->initial_120hz_only ||
 -	    (ctx->oem_refresh_modes && ctx->profiles == o82_42_02_0b_profiles)) {
-+	if (o82_use_batches(ctx)) {
++	if (o82_use_on_batches(ctx)) {
  		struct mipi_dsi_msg msgs[4] = { };
  
  		if (ctx->active->switch_count != ARRAY_SIZE(msgs)) {
--- 
-2.43.0
-

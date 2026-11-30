@@ -10,17 +10,17 @@ shift 2
 [[ $tree != "$assets" ]]
 (cd "$assets"; sha256sum --strict -c SHA256SUMS)
 cd "$tree"
+sha256sum --strict -c "$assets/preimages.sha256"
 merged=$(mktemp)
-trap 'rm -f -- "$merged"' EXIT
-while IFS= read -r patch; do cat "$assets/$patch"; done < "$assets/series" > "$merged"
-git apply --check --whitespace=error "$merged"
-git apply --whitespace=error "$merged"
+applied=false
 restore() {
     local status=$?
+
     trap - EXIT
-    git apply --reverse --whitespace=error "$merged" || status=44
-    if [[ $status == 44 ]]; then
+    if [[ $applied == true ]] &&
+        ! (git apply --reverse "$merged" && sha256sum --strict -c "$assets/preimages.sha256"); then
         printf 'Source reversal needs examination with %s\n' "$merged" >&2
+        status=44
     else
         rm -f -- "$merged"
     fi
@@ -29,5 +29,12 @@ restore() {
 trap restore EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-grep -Fq 'backlight_is_blank(ctx->backlight)' drivers/gpu/drm/panel/panel-xiaomi-o82.c
+while IFS= read -r patch; do
+    cat "$assets/$patch"
+done < "$assets/series" > "$merged"
+git apply --check --whitespace=error-all "$merged"
+git apply --whitespace=error-all "$merged"
+applied=true
+sha256sum --strict -c "$assets/postimages.sha256"
 "$@"
+sha256sum --strict -c "$assets/postimages.sha256"
