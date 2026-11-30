@@ -1,3 +1,0 @@
-5f9e51d833fa902c468c719b959a8fffda46a9c3022338e4f419fa6124044877  Documentation/devicetree/bindings/i2c/qcom,i2c-cci.yaml
-846619a728eb6780ce60b01d9510e40589f420b347012da6cc4283952409386b  arch/arm64/kernel/uke-cci0-dt.h
-7f829fd1490dda00a3f76b216e3b2fd24e7303a908dbd3b8b3062585439f4556  drivers/i2c/busses/i2c-qcom-cci.c
