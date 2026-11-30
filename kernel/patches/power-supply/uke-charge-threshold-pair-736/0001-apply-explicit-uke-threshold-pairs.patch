@@ -1,0 +1,45 @@
+diff --git a/drivers/power/supply/qcom_battmgr_uke_control.h b/drivers/power/supply/qcom_battmgr_uke_control.h
+index 11aef16d822ee4406ec8e29755d72ec0581d7a1b..276eb3fb349fbc4e521239d105509df99d127a76 100644
+--- a/drivers/power/supply/qcom_battmgr_uke_control.h
++++ b/drivers/power/supply/qcom_battmgr_uke_control.h
+@@ -727,7 +727,8 @@ static void qcom_battmgr_uke_threshold_record(struct qcom_battmgr *battmgr)
+ }
+ 
+ static int qcom_battmgr_uke_threshold_pair(struct qcom_battmgr *battmgr,
+-					 unsigned int start, unsigned int end)
++					 unsigned int start, unsigned int end,
++					 bool reapply)
+ {
+ 	struct qcom_battmgr_property_request enable = {
+ 		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
+@@ -771,8 +772,10 @@ static int qcom_battmgr_uke_threshold_pair(struct qcom_battmgr *battmgr,
+ 		qcom_battmgr_uke_threshold_record(battmgr);
+ 		return battmgr->control.verified ? 0 : -ESTALE;
+ 	}
+-	/* Idempotence is proven by fresh GETs, never by an AP cache. */
+-	if (battmgr->control.enabled && battmgr->info.charge_ctrl_start == start &&
++	/* Repeated standard property writes can reuse fresh settings. An
++	 * explicit pair request must reach the firmware even when they match.
++	 */
++	if (!reapply && battmgr->control.enabled && battmgr->info.charge_ctrl_start == start &&
+ 	    battmgr->info.charge_ctrl_end == end) {
+ 		qcom_battmgr_uke_threshold_record(battmgr);
+ 		return battmgr->control.verified ? 0 : -ESTALE;
+@@ -824,7 +827,7 @@ static int qcom_battmgr_uke_standard_threshold(struct qcom_battmgr *battmgr,
+ 		last = start ? (battmgr->control.enabled ? battmgr->info.charge_ctrl_end : 100) : value;
+ 		if (!start && value == 100 && !battmgr->control.enabled)
+ 			first = 0;
+-		ret = qcom_battmgr_uke_threshold_pair(battmgr, first, last);
++		ret = qcom_battmgr_uke_threshold_pair(battmgr, first, last, false);
+ 	}
+ 	battmgr->control.last_error = ret;
+ 	if (ret)
+@@ -1474,7 +1477,7 @@ static ssize_t uke_charge_thresholds_store(struct device *dev, struct device_att
+ 	    kstrtou32(word[0], 10, &start) || kstrtou32(word[1], 10, &end))
+ 		return -EINVAL;
+ 	mutex_lock(&battmgr->lock);
+-	ret = qcom_battmgr_uke_threshold_pair(battmgr, start, end);
++	ret = qcom_battmgr_uke_threshold_pair(battmgr, start, end, true);
+ 	battmgr->control.last_error = ret;
+ 	if (ret)
+ 		battmgr->control.verified = false;
