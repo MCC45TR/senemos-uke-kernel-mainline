@@ -1,0 +1,55 @@
+--- a/senemos-uke-linux-kernel-mainline-unstable.spec
++++ b/senemos-uke-linux-kernel-mainline-unstable.spec
+@@ -18,7 +18,7 @@
+ %global senemos_build_release 13
+ %endif
+ %global source_krel %{uke_seed_version}-%{senemos_build_release}-unstable
+-%global normal_rpm_release 49
++%global normal_rpm_release 50
+ %global normal_parent_copr 11386885
+ %global krel %{version}-%{normal_rpm_release}-unstable
+ %global uke_audio_driver %(printf 'uke%%s' '%{uke_seed_version}-%{senemos_build_release}u' | tr '.' '_')
+@@ -323,6 +323,7 @@
+ Source512: uke-touch-motion-736.tar.xz
+ Source513: uke-wlan-ppdu-736.tar.xz
+ Source514: uke-camera-cpas-ahb-736.tar.xz
++Source515: uke-camera-crm-timeout-736.tar.xz
+ 
+ %description
+ Source-built kernel with the reviewed O82 native display profile.
+@@ -1997,10 +1998,12 @@
+ printf "%%s  %%s\n" cf00413dad6eb29d0302fb4ad4a984e1532fd405b8169d2c5e57e5a7c52246b9 "%{SOURCE502}" | sha256sum -c --strict
+ mkdir "$camera_cpas_fabric"
+ tar -xJf "%{SOURCE502}" -C "$camera_cpas_fabric"
+-camera_cpas_ahb=$PWD/native-generated/camera-cpas-ahb
++# Retain the withdrawn CAM_CFG trial as signed source evidence.
+ printf "%%s  %%s\n" 58273792974d7c37c86d3f16896d82fedfe309a2d565dbc714c463d3dca69145 "%{SOURCE514}" | sha256sum -c --strict
+-mkdir "$camera_cpas_ahb"
+-tar -xJf "%{SOURCE514}" -C "$camera_cpas_ahb"
++camera_crm_timeout=$PWD/native-generated/camera-crm-timeout
++printf "%%s  %%s\n" e51c11bd08266e45edc9dd0d88b653211686e68908ff6e4ea569f79b8701ff17 "%{SOURCE515}" | sha256sum -c --strict
++mkdir "$camera_crm_timeout"
++tar -xJf "%{SOURCE515}" -C "$camera_crm_timeout"
+ wake_reliability=$PWD/native-generated/uke-wake-reliability-assets
+ printf "%%s  %%s\n" 3995195a2e4023664b2364ef82577caa281de21ef7eae1a5f73c0bc38c8c9ca2 "%{SOURCE503}" | sha256sum -c --strict
+ mkdir "$wake_reliability"
+@@ -2058,7 +2061,7 @@
+         bash "$camera_crm_ack/camera-crm-ack.sh" run "$PWD" %{_uke_out} \
+         bash "$camera_cci_cpas/camera-cci-cpas.sh" run "$PWD" %{_uke_out} \
+         bash "$camera_cpas_fabric/camera-cpas-fabric.sh" run "$PWD" %{_uke_out} \
+-        bash "$camera_cpas_ahb/camera-cpas-ahb.sh" run "$PWD" %{_uke_out} \
++        bash "$camera_crm_timeout/camera-crm-timeout.sh" run "$PWD" %{_uke_out} \
+         bash "$ufs_mcq/build-with-ufs-mcq.sh" "$PWD" "$ufs_mcq" \
+         bash "$offline_switch_root/with-offline-switch-root.sh" "$PWD/boot-recipe" "$offline_switch_root" \
+         bash "$wake_reliability/build-with-wake-reliability.sh" "$PWD" %{_uke_out} \
+@@ -3253,8 +3256,8 @@
+ install -Dm644 %{_uke_out}/uke-camera-cci-cpas/source.sha256 "$identity/camera-cci-cpas-source.sha256"
+ install -Dm644 %{_uke_out}/uke-camera-cpas-fabric/objects.sha256 "$identity/camera-cpas-fabric-objects.sha256"
+ install -Dm644 %{_uke_out}/uke-camera-cpas-fabric/source.sha256 "$identity/camera-cpas-fabric-source.sha256"
+-install -Dm644 %{_uke_out}/uke-camera-cpas-ahb/objects.sha256 "$identity/camera-cpas-ahb-objects.sha256"
+-install -Dm644 %{_uke_out}/uke-camera-cpas-ahb/source.sha256 "$identity/camera-cpas-ahb-source.sha256"
++install -Dm644 %{_uke_out}/uke-camera-crm-timeout/objects.sha256 "$identity/camera-crm-timeout-objects.sha256"
++install -Dm644 %{_uke_out}/uke-camera-crm-timeout/source.sha256 "$identity/camera-crm-timeout-source.sha256"
+ install -Dm644 %{_uke_out}/uke-gem-folio-policy/source.sha256 "$identity/uke-gem-folio-policy-source.sha256"
+ install -Dm644 %{_uke_out}/uke-journal-736/source.sha256 "$identity/uke-journal-736-source.sha256"
+ install -Dm644 %{_uke_out}/uke-journal-736/objects.sha256 "$identity/uke-journal-736-objects.sha256"

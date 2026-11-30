@@ -1,0 +1,46 @@
+diff --git a/drivers/clk/qcom/provider/camcc-sm7675-crm-owner.h b/drivers/clk/qcom/provider/camcc-sm7675-crm-owner.h
+index 434a0eb..4c79e05 100644
+--- a/drivers/clk/qcom/provider/camcc-sm7675-crm-owner.h
++++ b/drivers/clk/qcom/provider/camcc-sm7675-crm-owner.h
+@@ -5,11 +5,41 @@
+ 
+ static struct cam_cc_crm_transport cam_cc_crm_owner_transport;
+ 
++/* Snapshot the fitted CAMNOC row while the transport still owns power. */
++static void cam_cc_crm_owner_timeout_snapshot(struct cam_cc_crm_transport *transport)
++{
++	/*
++	 * Cliffs CAMCC assigns CAMNOC to CRMC row 8. The OEM CRM driver
++	 * documents the row stride and the current level and sequence status.
++	 */
++	const u32 camnoc_row = 8 * 0x200;
++	u32 enabled, current_level, sequence;
++
++	if (!transport->pending || transport->pending_kind != CAM_CC_CRM_BW ||
++	    transport->pending_resource != 0 || !cam_cc_crm_guard.owned ||
++	    !cam_cc_crm_guard.checked || !cam_cc_crm_guard.firmware_enabled ||
++	    !transport->base || transport->base != cam_cc_crm_guard.base ||
++	    !cam_cc_crmc_resource.owned || !cam_cc_crmc_resource.base ||
++	    cam_cc_crmc_resource.dev != cam_cc_power.dev ||
++	    cam_cc_power_access(&cam_cc_power, 0))
++		return;
++
++	enabled = readl(transport->base + 0xc);
++	current_level = readl(cam_cc_crmc_resource.base + camnoc_row + 0xc);
++	sequence = readl(cam_cc_crmc_resource.base + camnoc_row + 0x1a0);
++	dev_err(cam_cc_power.dev,
++		"CAMNOC timeout state: enabled=%#x current=%#x sequence=%#x\n",
++		enabled, current_level, sequence);
++}
++
+ /* IRQ-safe quarantine only: never release a clock, rail or mapping here. */
+ static void cam_cc_crm_owner_fault(void *context, int error)
+ {
+ 	if (context != &cam_cc_power || READ_ONCE(cam_cc_power.fault))
+ 		return;
++	/* The transport still holds its lock and has yet to clear pending. */
++	if (error == -ETIMEDOUT)
++		cam_cc_crm_owner_timeout_snapshot(&cam_cc_crm_owner_transport);
+ 	WRITE_ONCE(cam_cc_power.primary_error, error < 0 ? error : -EIO);
+ 	WRITE_ONCE(cam_cc_power.fault, -EIO);
+ }
