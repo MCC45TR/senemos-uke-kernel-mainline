@@ -20,6 +20,14 @@ and in 344 serial DSI transfers (80 ms); both DSI links also hold reset for
 The series applies without fuzz on the 7.3.6-32 source after all other layers.
 It does not change the default build recipe.
 
+## What follows stock and what does not
+
+From stock HyperOS: sending the 36-02-0A ON commands in batches. The stock panel
+node marks all 171 with the batch flag and waits only 120 ms after sleep out.
+
+Not from stock: the exact waits, the skipped backlight update and the 1 ms DSI
+reset hold.
+
 ## Validation
 
 Device: Xiaomi Pad 7 (uke), panel 36-02-0A, Fedora Rawhide KDE, kernel 7.3.6-32
@@ -29,10 +37,18 @@ RAM-booted on 30 November 2026. Times are measured from a `kscreen-doctor`
 screen-on request and include about 200 ms before KWin commits. The two layers
 were measured together, not separately.
 
-| Kernel (10 screen wakes each, mean) | Touch ready | First report |
-|---|---|---|
-| 7.3.6-32 | 1506 ms | 1294 ms |
-| 7.3.6-32 with the touch and panel layers | 596 ms (563-652) | 570 ms |
+| 10-wake means | 7.3.6-32 | Stock HyperOS | 7.3.6-32 with both layers (20 wakes) |
+|---|---|---|---|
+| Start of timing | `kscreen-doctor` screen-on | power-key event | `kscreen-doctor` screen-on |
+| Panel | first frame at about 450 ms | `DSI_CMD_SET_ON` at 195 ms (not a first-frame time) | first frame at 305 ms (10 wakes) |
+| Touch starts responding | first report 1294 ms | interrupt enabled 339 ms | first report 575 ms (543-608) |
+| Touch fully ready | 1506 ms | resume finished 445 ms | 610 ms (563-710) |
+| Touch firmware on wake | download and full read-back | download, no read-back | download, no read-back |
+
+Stock was OS3.0.304.0 (kernel 6.1.138) on the same tablet, with the power key
+sent through `sendevent`. The start points differ, so the stock column shows
+the remaining gap only roughly. The 305 ms uses kernel-log times corrected by
+a measured 243 ms clock offset. The two layers were measured together.
 
 In a trace of an earlier build, `o82_prepare()` took 250 ms with serial
 commands and 181 ms in batches. The batching was compared in 10 A/B wakes per
