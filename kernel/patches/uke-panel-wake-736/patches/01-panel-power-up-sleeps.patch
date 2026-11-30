@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 14:37:14 +0530
+Subject: [PATCH] drm/panel: xiaomi-o82: drop avoidable sleeps from panel
+ power-up
+
+Panel power-up after a screen-off took 263 ms on the Xiaomi Pad 7, of
+which about 50 ms were avoidable:
+
+- o82_power_off() waits msleep(2) after each of three supplies; at
+  HZ=250 each wait lasts 8-12 ms (28 ms in total).
+- o82_prepare_locked() calls backlight_disable() although disable and
+  unprepare already blanked the backlight; the KTZ8866 status update
+  costs about 18 ms of I2C reads.
+- fsleep() adds up to 25 % slack to the supply and RESX waits
+  (10/3/3/15 ms became about 12.5/3.8/3.8/19.7 ms).
+
+Use usleep_range() with the existing minima, and skip the backlight
+update when it is already blank.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ drivers/gpu/drm/panel/panel-xiaomi-o82.c | 17 ++++++++++-------
+ 1 file changed, 10 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-xiaomi-o82.c b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+index 46d2dd4..eeea847 100644
+--- a/drivers/gpu/drm/panel/panel-xiaomi-o82.c
++++ b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+@@ -668,7 +668,8 @@ static int o82_power_off(struct o82_panel *ctx)
+ 			if (!ret)
+ 				ctx->loaded_supplies &= ~BIT(i);
+ 		}
+-		msleep(2);
++		/* msleep(2) waits 8-12 ms at HZ=250; keep the intended 2 ms. */
++		usleep_range(2000, 2200);
+ 	}
+ 	return first_error;
+ }
+@@ -862,7 +863,9 @@ static int o82_prepare_locked(struct drm_panel *panel)
+ 	/* Do not accumulate enable references after a failed power-down. */
+ 	if (ctx->enabled_supplies || ctx->loaded_supplies)
+ 		return -EBUSY;
+-	ret = backlight_disable(ctx->backlight);
++	/* Disable and unprepare already blanked it; the status read costs ~18 ms. */
++	ret = ctx->backlight && backlight_is_blank(ctx->backlight) ? 0 :
++	      backlight_disable(ctx->backlight);
+ 	if (ret)
+ 		return ret;
+ 	ctx->active = profile;
+@@ -880,7 +883,7 @@ static int o82_prepare_locked(struct drm_panel *panel)
+ 			goto rollback_supplies;
+ 		}
+ 		ctx->enabled_supplies |= BIT(i);
+-		fsleep(2000);
++		usleep_range(2000, 2100);
+ 	}
+ 	/* ASIS at probe preserves splash; establish direction before first toggle. */
+ 	/* O82 RESX is also the NT36532 reset; firmware must follow completed DSI setup. */
+@@ -891,13 +894,13 @@ static int o82_prepare_locked(struct drm_panel *panel)
+ 		goto rollback_supplies;
+ 	}
+ 	ctx->reset_output = true;
+-	fsleep(10000);
++	usleep_range(10000, 10200);
+ 	gpiod_set_value_cansleep(ctx->reset, 1);
+-	fsleep(3000);
++	usleep_range(3000, 3100);
+ 	gpiod_set_value_cansleep(ctx->reset, 0);
+-	fsleep(3000);
++	usleep_range(3000, 3100);
+ 	gpiod_set_value_cansleep(ctx->reset, 1);
+-	fsleep(15000);
++	usleep_range(15000, 15200);
+ 	/* Tianma retains the serial supplier startup used by the working r1. */
+ 	if (ctx->initial_120hz_only ||
+ 	    (ctx->oem_refresh_modes && ctx->profiles == o82_42_02_0b_profiles)) {
+-- 
+2.43.0
+

@@ -1,0 +1,3 @@
+patches/01-panel-power-up-sleeps.patch
+patches/02-panel-oem-batches.patch
+patches/03-dsi-short-reset-hold.patch

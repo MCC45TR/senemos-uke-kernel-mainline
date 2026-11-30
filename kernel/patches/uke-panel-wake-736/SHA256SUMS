@@ -1,0 +1,6 @@
+ec9016f6ff3d01c37ddc03df28958d2e7142b831e6b8ca1e3a8fdf0eca979925  README.md
+05aff3ac3dc33c14db162b111c9f0247ba4113ed124f79635e8926ceb1ea2b2f  series
+d330801998e956cd14fb6f28bd7c3318547c70bb907a604ee6aeede932052ebc  build-with-layer.sh
+975f2c4f596c16b8613fbe72b2c808a4fada001540ed321d0a9ad35f290e89b6  patches/01-panel-power-up-sleeps.patch
+2b58c2e7527974c7132d52a34ddafe857dd0b3f3b6658bcb64e31682bd61667d  patches/02-panel-oem-batches.patch
+b92b8e00571db511bdfbd4951c6ba0c1bf7b79a2f1b08397992b6ece12e6872a  patches/03-dsi-short-reset-hold.patch
