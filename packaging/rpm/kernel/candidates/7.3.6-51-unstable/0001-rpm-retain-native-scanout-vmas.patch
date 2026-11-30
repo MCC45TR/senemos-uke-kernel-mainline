@@ -1,0 +1,65 @@
+--- a/senemos-uke-linux-kernel-mainline-unstable.spec
++++ b/senemos-uke-linux-kernel-mainline-unstable.spec
+@@ -18,7 +18,7 @@
+ %global senemos_build_release 13
+ %endif
+ %global source_krel %{uke_seed_version}-%{senemos_build_release}-unstable
+-%global normal_rpm_release 50
++%global normal_rpm_release 51
+ %global normal_parent_copr 11386885
+ %global krel %{version}-%{normal_rpm_release}-unstable
+ %global uke_audio_driver %(printf 'uke%%s' '%{uke_seed_version}-%{senemos_build_release}u' | tr '.' '_')
+@@ -324,6 +324,8 @@
+ Source513: uke-wlan-ppdu-736.tar.xz
+ Source514: uke-camera-cpas-ahb-736.tar.xz
+ Source515: uke-camera-crm-timeout-736.tar.xz
++Source516: uke-charge-threshold-pair-736.tar.xz
++Source517: uke-msm-fb-lifetime-736.tar.xz
+ 
+ %description
+ Source-built kernel with the reviewed O82 native display profile.
+@@ -2048,6 +2050,14 @@
+ printf "%%s  %%s\n" c8450a31ec535205ff2c963e888bfc3a6b447542ac13819de8bdca1cd45a1881 "%{SOURCE513}" | sha256sum --strict --check
+ mkdir "$wlan_ppdu"
+ tar -xJf "%{SOURCE513}" -C "$wlan_ppdu"
++charge_pair_assets=$PWD/native-generated/uke-charge-threshold-pair-736
++echo 1a9ed0e75d52b5d0ca9d0b2f6d08d97579d05c066e192c2a71538a7eb35a8603 "%{SOURCE516}" | sha256sum -c --strict
++mkdir "$charge_pair_assets"
++tar -xJf "%{SOURCE516}" -C "$charge_pair_assets"
++msm_lifetime_assets=$PWD/native-generated/uke-msm-fb-lifetime
++printf "%%s  %%s\n" a49c276a88125ad7c292f74b196ea849477359d0b1e05248688b58c29001d016 "%{SOURCE517}" | sha256sum -c --strict
++mkdir "$msm_lifetime_assets"
++tar -xJf "%{SOURCE517}" -C "$msm_lifetime_assets"
+ bash "$runtime_736_assets/build-with-runtime-layer.sh" "$PWD" %{_uke_out} "$runtime_736_assets" %{SOURCE0} %{SOURCE485} \
+     bash "$candidate_assets/build-with-73629.sh" "$PWD" %{_uke_out} "$candidate_assets" \
+         bash "$candidate_73630/build-with-73630.sh" "$PWD" %{_uke_out} "$candidate_73630" \
+@@ -2075,6 +2085,8 @@
+         bash "$cliffs_rgb/with-cliffs-rgb.sh" "$PWD" %{_uke_out} \
+         bash "$wlan_ppdu/build-with-journal-fixes.sh" "$PWD" --ppdu-only \
+         bash "$touch_motion/with-touch-motion.sh" "$PWD" %{_uke_out} \
++        bash "$charge_pair_assets/build-with-charge-threshold-pair.sh" "$PWD" \
++        bash "$msm_lifetime_assets/build-with-retention.sh" "$PWD" %{_uke_out} \
+         bash boot-recipe/src/boot/build-payload.sh "$PWD" %{_uke_out} %{uke_boot_userspace}/base '%{krel}' "$jobs" fs19xx-vi-diagnostic
+ journal_out=%{_uke_out}/uke-journal-736
+ mkdir -p "$journal_out"
+@@ -3263,6 +3275,9 @@
+ install -Dm644 %{_uke_out}/uke-journal-736/objects.sha256 "$identity/uke-journal-736-objects.sha256"
+ install -Dm644 %{_uke_out}/uke-journal-736/msm-kms-open-source.sha256 "$identity/uke-msm-kms-open-source.sha256"
+ install -Dm644 %{_uke_out}/uke-journal-736/msm-kms-open-object.sha256 "$identity/uke-msm-kms-open-object.sha256"
++for receipt in pre.sha256 post.sha256 objects.sha256 validation.txt; do
++    install -Dm644 "%{_uke_out}/uke-msm-fb-lifetime/$receipt" "$identity/uke-msm-fb-lifetime-$receipt"
++done
+ install -Dm644 %{_uke_out}/uke-journal-736/fm19511-workqueue-source.sha256 "$identity/uke-fm19511-workqueue-source.sha256"
+ install -Dm644 %{_uke_out}/uke-journal-736/fm19511-workqueue-object.sha256 "$identity/uke-fm19511-workqueue-object.sha256"
+ install -Dm644 %{_uke_out}/uke-journal-736/mic-read-start-source.sha256 "$identity/uke-mic-read-start-source.sha256"
+@@ -3403,6 +3418,10 @@
+ /usr/lib/senemos/default-boot.img
+ 
+ %changelog
++* Mon Nov 30 2026 Uke Linux Maintainers - 7.3.6-51
++- Retain a bounded set of native scanout VMA references for framebuffer lifetime (opt-in).
++- Preserve the explicit fitted charging pair source qualification.
++
+ * Mon Nov 30 2026 Uke Linux Maintainers - 7.3.6-48
+ - Recognize the ath11k PPDU ID layout indication.
+ 
