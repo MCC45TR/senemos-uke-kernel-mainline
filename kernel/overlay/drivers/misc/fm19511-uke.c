@@ -329,7 +329,7 @@ static irqreturn_t fm19511_irq(int irq, void *data)
 	wake_up_interruptible(&tag->wait);
 	/* Retain the OEM RF transaction settling interval before IRQ clear. */
 	if (!READ_ONCE(tag->suspended))
-		mod_delayed_work(system_percpu_wq, &tag->clear_irq, msecs_to_jiffies(150));
+		mod_delayed_work(system_wq, &tag->clear_irq, msecs_to_jiffies(150));
 	return IRQ_HANDLED;
 }
 
@@ -432,7 +432,7 @@ static int fm19511_resume(struct device *dev)
 	tag->suspended = false;
 	mutex_unlock(&tag->lock);
 	/* Drain a latched status after sleep; retain the rail and EEPROM contents. */
-	mod_delayed_work(system_percpu_wq, &tag->clear_irq, msecs_to_jiffies(150));
+	mod_delayed_work(system_wq, &tag->clear_irq, msecs_to_jiffies(150));
 	return 0;
 }
 
