@@ -6,14 +6,14 @@ tree=$(realpath -e "$1")
 out=$(realpath -m "$2")
 shift 2
 assets=$(realpath -e "$(dirname -- "$0")")
-patch=$assets/0001-msm-retain-uke-scanout-vmas.patch
+patches=("$assets"/0001-msm-retain-uke-scanout-vmas.patch "$assets"/0002-msm-recheck-kms-vma-owner.patch)
 [[ $# -gt 0 && $tree != "$out" ]]
 cd "$tree"
 (cd "$assets"; sha256sum -c --strict SHA256SUMS)
 sha256sum -c --strict "$assets/pre-fb.sha256"
-git apply --check --whitespace=error "$patch"
+for patch in "${patches[@]}"; do git apply --check --whitespace=error "$patch"; done
 backup=$(mktemp -d)
-paths=(drivers/gpu/drm/msm/msm_fb.c drivers/gpu/drm/msm/msm_drv.h drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c)
+paths=(drivers/gpu/drm/msm/msm_gem.c drivers/gpu/drm/msm/msm_fb.c drivers/gpu/drm/msm/msm_drv.h drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c)
 for path in "${paths[@]}"; do
     [[ -f $path && ! -L $path ]]
     install -D -p -m "$(stat -c %a -- "$path")" -- "$path" "$backup/$path"
@@ -36,16 +36,17 @@ restore_sources() {
 trap restore_sources EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-git apply --whitespace=error "$patch"
+for patch in "${patches[@]}"; do git apply --whitespace=error "$patch"; done
 sha256sum -c --strict "$assets/post-fb.sha256"
 receipt=$out/uke-msm-fb-lifetime
 mkdir -p "$receipt"
 cp "$backup/pre.sha256" "$receipt/pre.sha256"
 sha256sum "${paths[@]}" > "$receipt/post.sha256"
 bash "$assets/test-retention.sh" drivers/gpu/drm/msm/msm_fb.c drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c "$backup/fixture" | tee "$receipt/validation.txt"
+bash "$assets/test-last-put.sh" drivers/gpu/drm/msm/msm_gem.c "$backup/last-put" | tee -a "$receipt/validation.txt"
 "$@"
 sha256sum -c --strict "$receipt/post.sha256"
-objects=(drivers/gpu/drm/msm/msm_fb.o drivers/gpu/drm/msm/disp/dpu1/dpu_plane.o)
+objects=(drivers/gpu/drm/msm/msm_fb.o drivers/gpu/drm/msm/disp/dpu1/dpu_plane.o drivers/gpu/drm/msm/msm_gem.o)
 for object in "${objects[@]}"; do
     llvm-readelf -h "$out/$object" | grep -E 'Machine:.*AArch64'
 done

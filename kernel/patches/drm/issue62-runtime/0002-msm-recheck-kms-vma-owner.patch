@@ -1,0 +1,21 @@
+Subject: [PATCH] drm/msm: recheck KMS VMA ownership after locking
+
+A final put can wait for the object and VM locks while another
+framebuffer acquires and pins the same GEM object. Recheck the
+reference count under those locks before retiring the mapping.
+
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index c4cff3d..ed2d379 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -109,7 +109,9 @@ void msm_gem_vma_put(struct drm_gem_object *obj)
+ 	struct drm_exec exec;
+ 
+ 	msm_gem_lock_vm_and_obj(&exec, obj, priv->kms->vm);
+-	put_iova_spaces(obj, priv->kms->vm, true, "vma_put");
++	/* A new KMS owner can acquire a reference while we wait. */
++	if (!atomic_read(&to_msm_bo(obj)->vma_ref))
++		put_iova_spaces(obj, priv->kms->vm, true, "vma_put");
+ 	drm_exec_fini(&exec);     /* drop locks */
+ #endif
+ }
