@@ -1,0 +1,61 @@
+From 0ed8cf9501926e4241f9be5711df0e881ee80f84 Mon Sep 17 00:00:00 2001
+From: MCC45TR <75160848+MCC45TR@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 22:02:03 +0300
+Subject: [PATCH] drm/panel: tighten O82-42 power-up timer ranges
+
+Preserve the supply and panel reset minimum waits. Use the narrower timer ranges on the fitted OEM-refresh profile only. Keep the backlight update, supply discharge waits and host reset sequence.
+
+Adapted from the power-up timing changes in PR #64.
+
+Signed-off-by: MCC45TR <75160848+MCC45TR@users.noreply.github.com>
+---
+ drivers/gpu/drm/panel/panel-xiaomi-o82.c | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-xiaomi-o82.c b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+index 46d2dd4b7481a600c0449ad6b77889f92182bcac..eec02138328941cd05064b6099b4bfd1ab567dd3 100644
+--- a/drivers/gpu/drm/panel/panel-xiaomi-o82.c
++++ b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+@@ -794,6 +794,15 @@ static int o82_read_initial_mode(struct o82_panel *ctx, struct device_node *node
+ 	return 0;
+ }
+ 
++static void o82_wait_power_up(const struct o82_panel *ctx, unsigned long usecs,
++			      unsigned long slack)
++{
++	if (ctx->oem_refresh_modes && ctx->profiles == o82_42_02_0b_profiles)
++		usleep_range(usecs, usecs + slack);
++	else
++		fsleep(usecs);
++}
++
+ static int o82_prepare_locked(struct drm_panel *panel)
+ {
+ 	struct o82_panel *ctx = container_of(panel, struct o82_panel, panel);
+@@ -880,7 +889,7 @@ static int o82_prepare_locked(struct drm_panel *panel)
+ 			goto rollback_supplies;
+ 		}
+ 		ctx->enabled_supplies |= BIT(i);
+-		fsleep(2000);
++		o82_wait_power_up(ctx, 2000, 100);
+ 	}
+ 	/* ASIS at probe preserves splash; establish direction before first toggle. */
+ 	/* O82 RESX is also the NT36532 reset; firmware must follow completed DSI setup. */
+@@ -891,13 +900,13 @@ static int o82_prepare_locked(struct drm_panel *panel)
+ 		goto rollback_supplies;
+ 	}
+ 	ctx->reset_output = true;
+-	fsleep(10000);
++	o82_wait_power_up(ctx, 10000, 200);
+ 	gpiod_set_value_cansleep(ctx->reset, 1);
+-	fsleep(3000);
++	o82_wait_power_up(ctx, 3000, 100);
+ 	gpiod_set_value_cansleep(ctx->reset, 0);
+-	fsleep(3000);
++	o82_wait_power_up(ctx, 3000, 100);
+ 	gpiod_set_value_cansleep(ctx->reset, 1);
+-	fsleep(15000);
++	o82_wait_power_up(ctx, 15000, 200);
+ 	/* Tianma retains the serial supplier startup used by the working r1. */
+ 	if (ctx->initial_120hz_only ||
+ 	    (ctx->oem_refresh_modes && ctx->profiles == o82_42_02_0b_profiles)) {
