@@ -1,0 +1,201 @@
+diff --git a/Documentation/devicetree/bindings/i2c/qcom,i2c-cci.yaml b/Documentation/devicetree/bindings/i2c/qcom,i2c-cci.yaml
+index e342877..8f1838b 100644
+--- a/Documentation/devicetree/bindings/i2c/qcom,i2c-cci.yaml
++++ b/Documentation/devicetree/bindings/i2c/qcom,i2c-cci.yaml
+@@ -65,6 +65,13 @@ properties:
+   interrupts:
+     maxItems: 1
+ 
++  interconnects:
++    maxItems: 1
++
++  interconnect-names:
++    items:
++      - const: cam_ahb
++
+   power-domains:
+     maxItems: 1
+ 
+@@ -322,8 +329,13 @@ allOf:
+                 - const: camnoc_axi
+                 - const: cci_src
+                 - const: cci
++      dependencies:
++        interconnects: [interconnect-names]
++        interconnect-names: [interconnects]
+     else:
+       properties:
++        interconnects: false
++        interconnect-names: false
+         clocks:
+           maxItems: 6
+         clock-names:
+diff --git a/arch/arm64/kernel/uke-cci0-dt.h b/arch/arm64/kernel/uke-cci0-dt.h
+index 8b3e6d4..6c3e2c2 100644
+--- a/arch/arm64/kernel/uke-cci0-dt.h
++++ b/arch/arm64/kernel/uke-cci0-dt.h
+@@ -9,6 +9,9 @@
+ #define UKE_CCI0_NATIVE "i2c@ac15000"
+ #define UKE_CCI0_CAMCC "/soc/clock-controller@ade0000"
+ #define UKE_CCI0_GCC "/soc/clock-controller@100000"
++#define UKE_CCI0_CPAS "/soc/qcom,cam-cpas@ac13000"
++#define UKE_CCI0_GEM "/soc/interconnect@24100000"
++#define UKE_CCI0_CNOC "/soc/interconnect@1600000"
+ #define UKE_CCI0_TLMM "/soc/pinctrl@f000000"
+ #define UKE_CCI0_GIC "/soc/interrupt-controller@17100000"
+ #define UKE_CCI0_TOP "/soc/qcom,gdsc@adf32bc"
+@@ -64,9 +67,10 @@ static int UKE_INIT uke_cci0_graph(void *fdt)
+ 	};
+ 	const fdt32_t irq[] = { 0, cpu_to_fdt32(426), cpu_to_fdt32(1) };
+ 	const fdt32_t legacy_rates[] = { cpu_to_fdt32(UKE_CCI0_RATE), 0 };
+-	fdt32_t legacy_clocks[4], clocks[18], domain[2], pins_default[2], pins_sleep[2];
++	fdt32_t legacy_clocks[4], clocks[18], domain[2], pins_default[2], pins_sleep[2], ahb[5];
+ 	int soc, old, camcc, gcc, top, gic, owner, parent, fast, bus, node, i, len, ret;
+-	unsigned int clk, gcc_clk, intr;
++	int cpas, gem, cnoc;
++	unsigned int clk, gcc_clk, intr, gem_phandle, cnoc_phandle;
+ 	const fdt32_t *reg;
+ 
+ 	if (fdt_node_check_compatible(fdt, 0, "xiaomi,uke") ||
+@@ -79,6 +83,9 @@ static int UKE_INIT uke_cci0_graph(void *fdt)
+ 	gcc = fdt_path_offset(fdt, UKE_CCI0_GCC);
+ 	top = fdt_path_offset(fdt, UKE_CCI0_TOP);
+ 	gic = fdt_path_offset(fdt, UKE_CCI0_GIC);
++	cpas = fdt_path_offset(fdt, UKE_CCI0_CPAS);
++	gem = fdt_path_offset(fdt, UKE_CCI0_GEM);
++	cnoc = fdt_path_offset(fdt, UKE_CCI0_CNOC);
+ 	if (soc < 0 || old < 0 || camcc < 0 || gcc < 0 || top < 0 || gic < 0 ||
+ 	    fdt_node_check_compatible(fdt, gcc, "qcom,cliffs-gcc") ||
+ 	    uke_front_disabled(fdt, gcc) || !uke_front_u32(fdt, gcc, "#clock-cells", 1) ||
+@@ -100,6 +107,29 @@ static int UKE_INIT uke_cci0_graph(void *fdt)
+ 	    !uke_front_u32(fdt, gic, "#interrupt-cells", 3))
+ 		return 0;
+ 
++	/* Match the fitted CPAS CAM_CFG route, including the HLOS master tag. */
++	if (cpas < 0 || gem < 0 || cnoc < 0 ||
++	    fdt_node_check_compatible(fdt, cpas, "qcom,cam-cpas") ||
++	    !uke_front_disabled(fdt, cpas) ||
++	    fdt_node_check_compatible(fdt, gem, "qcom,cliffs-gem_noc") ||
++	    fdt_node_check_compatible(fdt, cnoc, "qcom,cliffs-cnoc_cfg") ||
++	    uke_front_disabled(fdt, gem) || uke_front_disabled(fdt, cnoc) ||
++	    !uke_front_u32(fdt, gem, "#interconnect-cells", 2) ||
++	    !uke_front_u32(fdt, cnoc, "#interconnect-cells", 1))
++		return 0;
++	gem_phandle = fdt_get_phandle(fdt, gem);
++	cnoc_phandle = fdt_get_phandle(fdt, cnoc);
++	if (!gem_phandle || !cnoc_phandle)
++		return 0;
++	ahb[0] = cpu_to_fdt32(gem_phandle);
++	ahb[1] = cpu_to_fdt32(2); /* MASTER_APPSS_PROC */
++	ahb[2] = 0;
++	ahb[3] = cpu_to_fdt32(cnoc_phandle);
++	ahb[4] = cpu_to_fdt32(516); /* SLAVE_CAMERA_CFG */
++	if (!uke_front_bytes(fdt, cpas, "interconnects", ahb, sizeof(ahb)) ||
++	    !uke_front_bytes(fdt, cpas, "interconnect-names", "cam_ahb", sizeof("cam_ahb")))
++		return 0;
++
+ 	clk = fdt_get_phandle(fdt, camcc);
+ 	gcc_clk = fdt_get_phandle(fdt, gcc);
+ 	intr = fdt_get_phandle(fdt, gic);
+@@ -177,6 +207,8 @@ static int UKE_INIT uke_cci0_graph(void *fdt)
+ 	    (ret = fdt_setprop_u32(fdt, node, "interrupt-parent", intr)) ||
+ 	    (ret = fdt_setprop(fdt, node, "interrupts", irq, sizeof(irq))) ||
+ 	    (ret = fdt_setprop(fdt, node, "power-domains", domain, sizeof(domain))) ||
++	    (ret = fdt_setprop(fdt, node, "interconnects", ahb, sizeof(ahb))) ||
++	    (ret = fdt_setprop_string(fdt, node, "interconnect-names", "cam_ahb")) ||
+ 	    (ret = fdt_setprop(fdt, node, "clocks", clocks, sizeof(clocks))) ||
+ 	    (ret = fdt_setprop(fdt, node, "clock-names", clock_names, sizeof(clock_names))) ||
+ 	    (ret = fdt_setprop(fdt, node, "assigned-clocks", legacy_clocks, 2 * sizeof(fdt32_t))) ||
+diff --git a/drivers/i2c/busses/i2c-qcom-cci.c b/drivers/i2c/busses/i2c-qcom-cci.c
+index 7f5a405..6d424eb 100644
+--- a/drivers/i2c/busses/i2c-qcom-cci.c
++++ b/drivers/i2c/busses/i2c-qcom-cci.c
+@@ -5,6 +5,7 @@
+ #include <linux/clk.h>
+ #include <linux/completion.h>
+ #include <linux/i2c.h>
++#include <linux/interconnect.h>
+ #include <linux/io.h>
+ #include <linux/interrupt.h>
+ #include <linux/minmax.h>
+@@ -15,6 +16,7 @@
+ #include <linux/string.h>
+ 
+ #define CCI_HW_VERSION				0x0
++#define CCI_SM7675_AHB_PEAK_KBPS			76800
+ #define CCI_RESET_CMD				0x004
+ #define CCI_RESET_CMD_MASK			0x0f73f3f7
+ #define CCI_RESET_CMD_M0_MASK			0x000003f1
+@@ -131,6 +133,7 @@ struct cci {
+ 	struct clk_bulk_data *clocks;
+ 	int nclocks;
+ 	int nbus_clocks;
++	struct icc_path *cam_ahb;
+ 	struct cci_master master[NUM_MASTERS];
+ };
+ 
+@@ -527,20 +530,36 @@ static int cci_sm7675_clock_boundary(struct cci *cci)
+ 	return 1;
+ }
+ 
+-/* Enable and hold the Cliffs CPAS fabric around the CAMNOC vote. */
++static void cci_drop_ahb_vote(struct cci *cci)
++{
++	int ret;
++
++	ret = icc_set_bw(cci->cam_ahb, 0, 0);
++	if (ret)
++		dev_err_ratelimited(cci->dev, "failed to release CAM_CFG vote: %d\n", ret);
++}
++
++/* Hold the Cliffs CPAS configuration path and gates around the CAMNOC vote. */
+ static int cci_enable_clocks(struct cci *cci)
+ {
+ 	int ret;
+ 
++	ret = icc_set_bw(cci->cam_ahb, 0, CCI_SM7675_AHB_PEAK_KBPS);
++	if (ret)
++		return dev_err_probe(cci->dev, ret, "failed to vote for CAM_CFG\n");
++
+ 	ret = clk_bulk_prepare_enable(cci->nbus_clocks, cci->clocks);
+ 	if (ret)
+-		return ret;
++		goto drop_ahb;
+ 
+ 	ret = clk_bulk_prepare_enable(cci->nclocks - cci->nbus_clocks,
+ 				      cci->clocks + cci->nbus_clocks);
+-	if (ret)
+-		clk_bulk_disable_unprepare(cci->nbus_clocks, cci->clocks);
++	if (!ret)
++		return 0;
+ 
++	clk_bulk_disable_unprepare(cci->nbus_clocks, cci->clocks);
++drop_ahb:
++	cci_drop_ahb_vote(cci);
+ 	return ret;
+ }
+ 
+@@ -549,6 +568,7 @@ static void cci_disable_clocks(struct cci *cci)
+ 	clk_bulk_disable_unprepare(cci->nclocks - cci->nbus_clocks,
+ 				   cci->clocks + cci->nbus_clocks);
+ 	clk_bulk_disable_unprepare(cci->nbus_clocks, cci->clocks);
++	cci_drop_ahb_vote(cci);
+ }
+ 
+ static int __maybe_unused cci_suspend_runtime(struct device *dev)
+@@ -677,6 +697,15 @@ static int cci_probe(struct platform_device *pdev)
+ 		if (ret < 0)
+ 			return dev_err_probe(dev, ret, "invalid Cliffs CPAS clock order\n");
+ 		cci->nbus_clocks = ret;
++
++		if (of_property_present(dev->of_node, "interconnects")) {
++			cci->cam_ahb = devm_of_icc_get(dev, "cam_ahb");
++			if (IS_ERR(cci->cam_ahb))
++				return dev_err_probe(dev, PTR_ERR(cci->cam_ahb),
++						     "failed to get CAM_CFG path\n");
++			if (!cci->cam_ahb)
++				return dev_err_probe(dev, -ENODEV, "CAM_CFG path unavailable\n");
++		}
+ 	}
+ 
+ 	ret = cci_enable_clocks(cci);
