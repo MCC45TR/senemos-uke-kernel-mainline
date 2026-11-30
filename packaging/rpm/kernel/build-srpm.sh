@@ -69,7 +69,24 @@ if ! grep -Fxq "    $contract_hash %{SOURCE398} | sha256sum -c --strict --quiet 
     exit 1
 fi
 install -m644 "$assets/inputs/uke-rtc-counter-boot73546.tar.xz" "$work/SOURCES/"
-bash "$root/tests/contracts/check-source-layout.sh" "$work/SOURCES"
+# The layout also exposes camera layers from the unstable kernel. Verify their
+# pinned checkout archives when they are absent from this normal SRPM, without
+# adding them to the normal package or replacing any inherited source.
+layout_sources="$work/layout-sources"
+mkdir "$layout_sources"
+while IFS= read -r source; do
+    original="$work/SOURCES/$source"
+    case "$source" in
+        uke-camera-discovery-736.tar.xz|uke-camera-streams-736.tar.xz)
+            if [[ ! -e $original ]]; then
+                original="$assets/inputs/$source"
+            fi
+            ;;
+    esac
+    [[ -f $original ]]
+    ln -s -- "$original" "$layout_sources/$source"
+done < <(cut -f3 "$root/kernel/source-layout.tsv" | sort -u)
+bash "$root/tests/contracts/check-source-layout.sh" "$layout_sources"
 read -r version revision release < <(bash "$version_script" \
     "$work/SOURCES/linux-$parent_version.tar.xz" "$parent_version" "$parent_release")
 [[ $release == "$version-$revision" && $version == "$parent_version" ]]
