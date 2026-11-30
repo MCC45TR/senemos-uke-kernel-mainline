@@ -68,6 +68,19 @@ rejected approaches are in the patch descriptions.
 - Wakes were not started with the power key.
 - `Touch matrix packet rejected: -74` still appears. It is not new: the 7.3.6-32
   log has it as well, and stock logs a similar CRC message after a wake.
+- **Open problem, do not merge yet:** touch stopped reporting until the next
+  screen wake. This was reported as recurring and captured once, on the build
+  above at 18:07 on 30 November. Frames still arrived at about 147 per second
+  with no I/O errors, all 2400 nodes read 42 to 96 counts above the baseline
+  and no contact was reported. The signal was at its usual level (about 10000)
+  and the stored baseline was low (about 9932). With more than
+  `NVT_UKE_CONTACTS` peaks, `nvt_uke_matrix_process()` returns before the
+  baseline tracking, so it does not recover. That early return is also in
+  7.3.6-32. What moved the level is not known, and neither is whether 7.3.6-32
+  shows the problem. The baseline reuse in this series is not ruled out.
+  Not reproduced by a charger unplug and replug, 1-100% brightness, or 60/144 Hz
+  switching; applying the charger filter moved the level by only a few counts in
+  three wakes.
 - The `wake_drift` attribute is diagnostic and can be dropped.
 
 ## Development note
