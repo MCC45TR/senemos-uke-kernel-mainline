@@ -22,6 +22,18 @@ off by 50-90 counts after a firmware reload.
 The series applies without fuzz on the 7.3.6-32 source after all other layers.
 It does not change the default build recipe.
 
+## What follows stock and what does not
+
+From stock HyperOS (logs of the stock driver on this tablet): no read-back of
+the firmware after a wake, the interrupt enabled as soon as the firmware runs,
+and the slow extended commands sent afterwards. Stock also starts touch after
+the display commit, as 7.3.6-32 already does. The stock driver has checksum
+checks that this series does not reproduce; it relies on the reset-state and
+metadata checks.
+
+Not from stock: the baseline reuse, the unbound workqueue, the exact waits and
+the 8-frame calibration.
+
 ## Validation
 
 Device: Xiaomi Pad 7 (uke), panel 36-02-0A, Fedora Rawhide KDE, kernel 7.3.6-32
@@ -31,12 +43,21 @@ RAM-booted on 30 November 2026. Times are measured from a `kscreen-doctor`
 screen-on request and include about 200 ms before KWin commits. The two layers
 were measured together, not separately.
 
-| Kernel (10 screen wakes each, mean) | Touch ready | First report |
-|---|---|---|
-| 7.3.6-32 | 1506 ms | 1294 ms |
-| 7.3.6-32 with the touch and panel layers | 596 ms (563-652) | 570 ms |
+| 10-wake means | 7.3.6-32 | Stock HyperOS | 7.3.6-32 with both layers (20 wakes) |
+|---|---|---|---|
+| Start of timing | `kscreen-doctor` screen-on | power-key event | `kscreen-doctor` screen-on |
+| Panel | first frame at about 450 ms | `DSI_CMD_SET_ON` at 195 ms (not a first-frame time) | first frame at 305 ms (10 wakes) |
+| Touch starts responding | first report 1294 ms | interrupt enabled 339 ms | first report 575 ms (543-608) |
+| Touch fully ready | 1506 ms | resume finished 445 ms | 610 ms (563-710) |
+| Touch firmware on wake | download and full read-back | download, no read-back | download, no read-back |
 
-The saved baseline was reused on 9 of those 10 wakes. Earlier traces and the
+Stock was OS3.0.304.0 (kernel 6.1.138) on the same tablet, with the power key
+sent through `sendevent`. The start points differ, so the stock column shows
+the remaining gap only roughly. The 305 ms uses kernel-log times corrected by
+a measured 243 ms clock offset. The two layers were measured together.
+
+The saved baseline was reused on 9 of the first 10 wakes; it was not counted
+in the second 10. Earlier traces and the
 rejected approaches are in the patch descriptions.
 
 ## Limits
@@ -45,9 +66,8 @@ rejected approaches are in the patch descriptions.
 - Waking with a finger already on the screen was not part of these 10 wakes.
   It should fall back to calibration but needs a physical test.
 - Wakes were not started with the power key.
-- Three `Touch matrix packet rejected: -74` messages appeared in that session,
-  after the first minute of uptime. It is not known whether they also occur
-  without the series.
+- `Touch matrix packet rejected: -74` still appears. It is not new: the 7.3.6-32
+  log has it as well, and stock logs a similar CRC message after a wake.
 - The `wake_drift` attribute is diagnostic and can be dropped.
 
 ## Development note
