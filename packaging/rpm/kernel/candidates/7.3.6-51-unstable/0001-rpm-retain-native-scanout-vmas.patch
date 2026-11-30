@@ -27,7 +27,7 @@
 +mkdir "$charge_pair_assets"
 +tar -xJf "%{SOURCE516}" -C "$charge_pair_assets"
 +msm_lifetime_assets=$PWD/native-generated/uke-msm-fb-lifetime
-+printf "%%s  %%s\n" a49c276a88125ad7c292f74b196ea849477359d0b1e05248688b58c29001d016 "%{SOURCE517}" | sha256sum -c --strict
++printf "%%s  %%s\n" acc64cb18d321dd3eaf78c0a9e21fcfc6e741867e4d78c87154d6fbcba3af59c "%{SOURCE517}" | sha256sum -c --strict
 +mkdir "$msm_lifetime_assets"
 +tar -xJf "%{SOURCE517}" -C "$msm_lifetime_assets"
  bash "$runtime_736_assets/build-with-runtime-layer.sh" "$PWD" %{_uke_out} "$runtime_736_assets" %{SOURCE0} %{SOURCE485} \
@@ -52,12 +52,13 @@
  install -Dm644 %{_uke_out}/uke-journal-736/fm19511-workqueue-source.sha256 "$identity/uke-fm19511-workqueue-source.sha256"
  install -Dm644 %{_uke_out}/uke-journal-736/fm19511-workqueue-object.sha256 "$identity/uke-fm19511-workqueue-object.sha256"
  install -Dm644 %{_uke_out}/uke-journal-736/mic-read-start-source.sha256 "$identity/uke-mic-read-start-source.sha256"
-@@ -3403,6 +3418,10 @@
+@@ -3403,6 +3418,11 @@
  /usr/lib/senemos/default-boot.img
  
  %changelog
 +* Mon Nov 30 2026 Uke Linux Maintainers - 7.3.6-51
 +- Retain a bounded set of native scanout VMA references for framebuffer lifetime (opt-in).
++- Recheck KMS VMA ownership after waiting for the GEM and VM locks.
 +- Preserve the explicit fitted charging pair source qualification.
 +
  * Mon Nov 30 2026 Uke Linux Maintainers - 7.3.6-48
