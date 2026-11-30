@@ -271,6 +271,8 @@ int main(void)
 	assert(!retry.prepare_count && retry.dirtyfb == 1);
 	assert(!obj[0].pins && !obj[0].vmas && !obj[1].pins && !obj[1].vmas);
 	assert(!retry.uke_vma_retained && !uke_scanout_vmas);
+	msm_framebuffer_cleanup(&retry.base, false);
+	assert(!retry.prepare_count && retry.dirtyfb == 1);
 	msm_framebuffer_destroy(&retry.base);
 
 	struct msm_framebuffer shared_a = { .base = { .dev = &dev, .format = &rgb, .obj = { &obj[0] }, .width = 3200, .height = 2136 }, .dirtyfb = 1 };
@@ -287,8 +289,6 @@ int main(void)
 	assert(obj[0].mapped && obj[0].vmas == 1 && uke_scanout_vmas == 1);
 	msm_framebuffer_destroy(&shared_b.base);
 	assert(!obj[0].mapped && !obj[0].vmas && !uke_scanout_vmas);
-	msm_framebuffer_cleanup(&retry.base, false);
-	assert(!retry.prepare_count && retry.dirtyfb == 1);
 	check_writeback();
 	puts("Native scanout VMA ownership, limits, release, and retry passed.");
 	return 0;
