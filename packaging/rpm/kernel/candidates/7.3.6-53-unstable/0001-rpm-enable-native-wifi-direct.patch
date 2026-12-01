@@ -1,0 +1,66 @@
+--- a/senemos-uke-linux-kernel-mainline-unstable.spec
++++ b/senemos-uke-linux-kernel-mainline-unstable.spec
+@@ -18,7 +18,7 @@
+ %global senemos_build_release 13
+ %endif
+ %global source_krel %{uke_seed_version}-%{senemos_build_release}-unstable
+-%global normal_rpm_release 52
++%global normal_rpm_release 53
+ %global normal_parent_copr 11386885
+ %global krel %{version}-%{normal_rpm_release}-unstable
+ %global uke_audio_driver %(printf 'uke%%s' '%{uke_seed_version}-%{senemos_build_release}u' | tr '.' '_')
+@@ -327,6 +327,7 @@
+ Source516: uke-charge-threshold-pair-736.tar.xz
+ Source517: uke-msm-fb-lifetime-736.tar.xz
+ Source518: uke-o82-panel-wake-736.tar.xz
++Source519: uke-wifi-direct-736.tar.xz
+ 
+ %description
+ Source-built kernel with the reviewed O82 native display profile.
+@@ -2063,6 +2064,10 @@
+ printf "%%s  %%s\n" 63ce2f69d909dedd2c9a543a61d53024a16bea9e9483d1efd3d13aac67a74c6d "%{SOURCE518}" | sha256sum -c --strict
+ mkdir "$panel_wake_assets"
+ tar -xJf "%{SOURCE518}" -C "$panel_wake_assets"
++wifi_direct_assets=$PWD/native-generated/uke-wifi-direct
++echo b5ffdc16af38de77b5c11f4e38776bcca545d3f74a12508802185ebd9a1839b7 "%{SOURCE519}" | sha256sum --strict --check
++mkdir "$wifi_direct_assets"
++tar -xJf "%{SOURCE519}" -C "$wifi_direct_assets"
+ bash "$runtime_736_assets/build-with-runtime-layer.sh" "$PWD" %{_uke_out} "$runtime_736_assets" %{SOURCE0} %{SOURCE485} \
+     bash "$candidate_assets/build-with-73629.sh" "$PWD" %{_uke_out} "$candidate_assets" \
+         bash "$candidate_73630/build-with-73630.sh" "$PWD" %{_uke_out} "$candidate_73630" \
+@@ -2093,8 +2098,16 @@
+         bash "$charge_pair_assets/build-with-charge-threshold-pair.sh" "$PWD" \
+         bash "$msm_lifetime_assets/build-with-retention.sh" "$PWD" %{_uke_out} \
+         bash "$panel_wake_assets/build-with-layer.sh" "$PWD" "$panel_wake_assets" \
++        bash "$wifi_direct_assets/build-with-layer.sh" "$PWD" "$wifi_direct_assets" \
+         bash boot-recipe/src/boot/build-payload.sh "$PWD" %{_uke_out} %{uke_boot_userspace}/base '%{krel}' "$jobs" fs19xx-vi-diagnostic
+ journal_out=%{_uke_out}/uke-journal-736
++wifi_direct_out=%{_uke_out}/uke-wifi-direct
++wifi_direct_object=drivers/net/wireless/ath/ath11k/mac.o
++mkdir -p "$wifi_direct_out"
++readelf -h "%{_uke_out}/$wifi_direct_object" | grep -E 'Machine:.*AArch64'
++llvm-strings "%{_uke_out}/$wifi_direct_object" > "$wifi_direct_out/mac.strings"
++grep -Fxq 'WLAN.MSL.3.0-00642-QCABMSLSWPLZ-1.81982.7.102970.2' "$wifi_direct_out/mac.strings"
++(cd "%{_uke_out}"; sha256sum "$wifi_direct_object") > "$wifi_direct_out/objects.sha256"
+ panel_wake_out=%{_uke_out}/uke-o82-panel-wake
+ mkdir -p "$panel_wake_out"
+ panel_wake_object=drivers/gpu/drm/panel/panel-xiaomi-o82.o
+@@ -3288,6 +3301,7 @@
+ done
+ install -Dm644 %{_uke_out}/uke-journal-736/source.sha256 "$identity/uke-journal-736-source.sha256"
+ install -Dm644 %{_uke_out}/uke-journal-736/objects.sha256 "$identity/uke-journal-736-objects.sha256"
++install -Dm644 "%{_uke_out}/uke-wifi-direct/objects.sha256" "$identity/uke-wifi-direct-objects.sha256"
+ install -Dm644 %{_uke_out}/uke-journal-736/msm-kms-open-source.sha256 "$identity/uke-msm-kms-open-source.sha256"
+ install -Dm644 %{_uke_out}/uke-journal-736/msm-kms-open-object.sha256 "$identity/uke-msm-kms-open-object.sha256"
+ for receipt in pre.sha256 post.sha256 objects.sha256 validation.txt; do
+@@ -3433,6 +3447,10 @@
+ /usr/lib/senemos/default-boot.img
+ 
+ %changelog
++* Tue Dec 01 2026 Uke Linux Maintainers - 7.3.6-53
++- Enable bounded Wi-Fi Direct on the fitted Uke WCN6750 firmware.
++- Release the reserved scan state if a remain-on-channel allocation fails.
++
+ * Tue Dec 01 2026 Uke Linux Maintainers - 7.3.6-52
+ - Narrow O82-42 power-up timer ranges at the existing minimum delays.
+ - Use the qualified OEM batch path for O82-36 and retain serial selection.

@@ -1,0 +1,214 @@
+From: Uke Linux Maintainers <75160848+MCC45TR@users.noreply.github.com>
+Subject: [PATCH] wifi: ath11k: enable bounded Wi-Fi Direct on Uke WCN6750
+
+Advertise a single P2P group alongside a station on xiaomi,uke with the
+identified WCN6750 MSL firmware. Discovery shares the station interface.
+Keep AP operation in its own existing combination and cap that
+combination at the hardware's vdev budget on Uke.
+
+Ensure the address list contains valid, distinct individual addresses
+even if the radio supplied no base address. If list allocation fails,
+publish the ordinary STA/AP modes. Keep address allocation one-time and
+use the existing mac80211 and WMI data paths.
+
+Release the reserved scan state when remain-on-channel cannot allocate
+its request. No firmware completion arrives for this failure.
+
+Based on Wi-Fi Direct support contributed by Shantil Khadatkar.
+Link: https://github.com/MCC45TR/senemos-uke-kernel-mainline/pull/66
+Signed-off-by: Uke Linux Maintainers <75160848+MCC45TR@users.noreply.github.com>
+---
+ drivers/net/wireless/ath/ath11k/mac.c | 82 ++++++++++++++++++++++++++++++-----
+ 1 file changed, 70 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
+index 1a237ad..9f1ee1b 100644
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -9,6 +9,7 @@
+ #include <linux/etherdevice.h>
+ #include <linux/bitfield.h>
+ #include <linux/inetdevice.h>
++#include <linux/of.h>
+ #include <net/if_inet6.h>
+ #include <net/ipv6.h>
+ 
+@@ -25,6 +26,9 @@
+ #include "hif.h"
+ #include "wow.h"
+ 
++#define ATH11K_UKE_P2P_MODES (BIT(NL80211_IFTYPE_P2P_CLIENT) | \
++			     BIT(NL80211_IFTYPE_P2P_GO))
++
+ #define CHAN2G(_channel, _freq, _flags) { \
+ 	.band                   = NL80211_BAND_2GHZ, \
+ 	.hw_value               = (_channel), \
+@@ -9745,6 +9749,8 @@ static int ath11k_mac_op_remain_on_channel(struct ieee80211_hw *hw,
+ 
+ 	arg = kzalloc_flex(*arg, chan_list, 1);
+ 	if (!arg) {
++		/* No WMI command was sent, so no scan event will clear STARTING. */
++		ath11k_mac_scan_finish(ar);
+ 		ret = -ENOMEM;
+ 		goto exit;
+ 	}
+@@ -10269,19 +10275,36 @@ static int ath11k_mac_setup_channels_rates(struct ath11k *ar,
+ 	return 0;
+ }
+ 
+-static void ath11k_mac_setup_mac_address_list(struct ath11k *ar)
++static bool ath11k_mac_uke_p2p_supported(const struct ath11k_base *ab)
++{
++	const char *id = ab->qmi.target.fw_build_id;
++
++	if (ab->hw_rev != ATH11K_HW_WCN6750_HW10 ||
++	    !of_machine_is_compatible("xiaomi,uke"))
++		return false;
++
++	id += str_has_prefix(id, "QC_IMAGE_VERSION_STRING=");
++	return ab->qmi.target.fw_version == 0x30088282 &&
++	       !strcmp(id, "WLAN.MSL.3.0-00642-QCABMSLSWPLZ-1.81982.7.102970.2");
++}
++
++static void ath11k_mac_setup_mac_address_list(struct ath11k *ar, bool uke_p2p)
+ {
++	struct wiphy *wiphy = ar->hw->wiphy;
+ 	struct mac_address *addresses;
+ 	u16 n_addresses;
+ 	int i;
+ 
+-	if (!ar->ab->hw_params.support_dual_stations)
++	if (!ar->ab->hw_params.support_dual_stations && !uke_p2p)
+ 		return;
+ 
+ 	n_addresses = ar->ab->hw_params.num_vdevs;
+ 	addresses = kzalloc_objs(*addresses, n_addresses);
+-	if (!addresses)
++	if (!addresses) {
++		if (uke_p2p)
++			wiphy->interface_modes &= ~ATH11K_UKE_P2P_MODES;
+ 		return;
++	}
+ 
+ 	memcpy(addresses[0].addr, ar->mac_addr, ETH_ALEN);
+ 	for (i = 1; i < n_addresses; i++) {
+@@ -10289,24 +10312,34 @@ static void ath11k_mac_setup_mac_address_list(struct ath11k *ar)
+ 		/* set Local Administered Address bit */
+ 		addresses[i].addr[0] |= 0x2;
+ 
+-		addresses[i].addr[0] += (i - 1) << 4;
++		if (uke_p2p)
++			addresses[i].addr[ETH_ALEN - 1] += i;
++		else
++			addresses[i].addr[0] += (i - 1) << 4;
+ 	}
+ 
+-	ar->hw->wiphy->addresses = addresses;
+-	ar->hw->wiphy->n_addresses = n_addresses;
++	wiphy->addresses = addresses;
++	wiphy->n_addresses = n_addresses;
+ }
+ 
++static const struct ieee80211_iface_limit ath11k_uke_p2p_limits[] = {
++	{ .max = 1, .types = BIT(NL80211_IFTYPE_STATION) },
++	{ .max = 1, .types = ATH11K_UKE_P2P_MODES },
++};
++
+ static int ath11k_mac_setup_iface_combinations(struct ath11k *ar)
+ {
+ 	struct ath11k_base *ab = ar->ab;
+ 	struct ieee80211_iface_combination *combinations;
+ 	struct ieee80211_iface_limit *limits;
+ 	int n_limits, n_combos;
+-	bool p2p;
++	bool p2p, uke_p2p;
+ 
+ 	p2p = ab->hw_params.interface_modes & BIT(NL80211_IFTYPE_P2P_DEVICE);
++	uke_p2p = ab->hw_rev == ATH11K_HW_WCN6750_HW10 &&
++		  (ar->hw->wiphy->interface_modes & ATH11K_UKE_P2P_MODES);
+ 
+-	if (ab->hw_params.support_dual_stations)
++	if (ab->hw_params.support_dual_stations || uke_p2p)
+ 		n_combos = 2;
+ 	else
+ 		n_combos = 1;
+@@ -10358,6 +10391,16 @@ static int ath11k_mac_setup_iface_combinations(struct ath11k *ar)
+ 		combinations[1].num_different_channels = 2;
+ 	}
+ 
++	if (uke_p2p) {
++		/* Keep infrastructure AP operation separate from the P2P group. */
++		limits[1].max = ab->hw_params.num_vdevs;
++		combinations[0].max_interfaces = ab->hw_params.num_vdevs;
++		combinations[1] = combinations[0];
++		combinations[1].limits = ath11k_uke_p2p_limits;
++		combinations[1].n_limits = ARRAY_SIZE(ath11k_uke_p2p_limits);
++		combinations[1].max_interfaces = 2;
++	}
++
+ 	if (p2p) {
+ 		limits[1].types |= BIT(NL80211_IFTYPE_P2P_CLIENT) |
+ 			BIT(NL80211_IFTYPE_P2P_GO);
+@@ -10456,6 +10499,7 @@ static int __ath11k_mac_register(struct ath11k *ar)
+ {
+ 	struct ath11k_base *ab = ar->ab;
+ 	struct ath11k_pdev_cap *cap = &ar->pdev->cap;
++	struct wiphy *wiphy = ar->hw->wiphy;
+ 	static const u32 cipher_suites[] = {
+ 		WLAN_CIPHER_SUITE_TKIP,
+ 		WLAN_CIPHER_SUITE_CCMP,
+@@ -10467,13 +10511,25 @@ static int __ath11k_mac_register(struct ath11k *ar)
+ 		WLAN_CIPHER_SUITE_GCMP_256,
+ 		WLAN_CIPHER_SUITE_CCMP_256,
+ 	};
+-	int ret;
++	bool uke_p2p;
+ 	u32 ht_cap = 0;
++	int ret;
+ 
+ 	ath11k_pdev_caps_update(ar);
+ 
++	uke_p2p = ath11k_mac_uke_p2p_supported(ab);
++	wiphy->interface_modes = ab->hw_params.interface_modes;
++	if (uke_p2p) {
++		/*
++		 * Discovery uses the existing STA. A P2P_DEVICE needs a third
++		 * STA-type vdev that the fitted firmware cannot handle.
++		 */
++		wiphy->interface_modes |= ATH11K_UKE_P2P_MODES;
++		if (!is_valid_ether_addr(ar->mac_addr))
++			eth_random_addr(ar->mac_addr);
++	}
++
+ 	SET_IEEE80211_PERM_ADDR(ar->hw, ar->mac_addr);
+-	ath11k_mac_setup_mac_address_list(ar);
+ 
+ 	SET_IEEE80211_DEV(ar->hw, ab->dev);
+ 
+@@ -10486,6 +10542,7 @@ static int __ath11k_mac_register(struct ath11k *ar)
+ 	ath11k_mac_setup_ht_vht_cap(ar, cap, &ht_cap);
+ 	ath11k_mac_setup_he_cap(ar, cap);
+ 
++	ath11k_mac_setup_mac_address_list(ar, uke_p2p);
+ 	ret = ath11k_mac_setup_iface_combinations(ar);
+ 	if (ret) {
+ 		ath11k_err(ar->ab, "failed to setup interface combinations: %d\n", ret);
+@@ -10495,8 +10552,6 @@ static int __ath11k_mac_register(struct ath11k *ar)
+ 	ar->hw->wiphy->available_antennas_rx = cap->rx_chain_mask;
+ 	ar->hw->wiphy->available_antennas_tx = cap->tx_chain_mask;
+ 
+-	ar->hw->wiphy->interface_modes = ab->hw_params.interface_modes;
+-
+ 	if (ab->hw_params.single_pdev_only && ar->supports_6ghz)
+ 		ieee80211_hw_set(ar->hw, SINGLE_SCAN_ON_ALL_BANDS);
+ 
+@@ -10694,6 +10749,9 @@ err_free_if_combs:
+ 	kfree(ar->hw->wiphy->iface_combinations);
+ 
+ err_free_channels:
++	kfree(wiphy->addresses);
++	wiphy->addresses = NULL;
++	wiphy->n_addresses = 0;
+ 	kfree(ar->mac.sbands[NL80211_BAND_2GHZ].channels);
+ 	kfree(ar->mac.sbands[NL80211_BAND_5GHZ].channels);
+ 	kfree(ar->mac.sbands[NL80211_BAND_6GHZ].channels);
