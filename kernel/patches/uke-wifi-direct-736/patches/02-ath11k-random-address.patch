@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 12:42:05 +0530
+Subject: [PATCH 2/3] wifi: ath11k: use a random address when the device has
+ none
+
+On the Xiaomi Pad 7 (WCN6750) neither the firmware nor the device tree
+provides a MAC address, so ar->mac_addr is all zero and so is the first
+entry of the wiphy address list. User space normally changes the address
+of wlan0, which leaves the all-zero address free for the next interface.
+With a P2P device that made the firmware assert:
+
+  cmnos_assert.c:400:Asserted in wlan_peer.c:wlan_alloc_new_peer:565
+
+Fall back to a random locally administered address when no valid one is
+available, and derive distinct vdev addresses from such a base address
+too.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ drivers/net/wireless/ath/ath11k/mac.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
+index 08b2a6b71..7aed9faee 100644
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -10295,7 +10295,11 @@ static void ath11k_mac_setup_mac_address_list(struct ath11k *ar)
+ 		/* set Local Administered Address bit */
+ 		addresses[i].addr[0] |= 0x2;
+ 
+-		addresses[i].addr[0] += (i - 1) << 4;
++		/* a local base address already equals the first derived one */
++		if (is_local_ether_addr(ar->mac_addr))
++			addresses[i].addr[0] += i << 4;
++		else
++			addresses[i].addr[0] += (i - 1) << 4;
+ 	}
+ 
+ 	ar->hw->wiphy->addresses = addresses;
+@@ -10743,6 +10747,17 @@ int ath11k_mac_register(struct ath11k_base *ab)
+ 			ar->mac_addr[4] += i;
+ 		}
+ 
++		/*
++		 * Some boards provide no address at all. The vdev addresses are
++		 * derived from this one and the firmware asserts when a peer is
++		 * created with an all-zero address.
++		 */
++		if (!is_valid_ether_addr(ar->mac_addr)) {
++			eth_random_addr(ar->mac_addr);
++			ath11k_warn(ab, "no valid MAC address, using random %pM\n",
++				    ar->mac_addr);
++		}
++
+ 		idr_init(&ar->txmgmt_idr);
+ 		spin_lock_init(&ar->txmgmt_idr_lock);
+ 
+-- 
+2.43.0
+
