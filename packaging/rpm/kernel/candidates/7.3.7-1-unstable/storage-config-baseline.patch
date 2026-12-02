@@ -1,0 +1,72 @@
+--- a/native-profile/packaging/native/prepare-storage-config-full733.sh
++++ b/native-profile/packaging/native/prepare-storage-config-full733.sh
+@@ -25,7 +25,7 @@
+  node "$profile/packaging/native/prepare-storage-config733.mjs" "$out/.config" \
+   "$profile/configs/storage-encryption733.config" "$profile/manifests/storage-config-layer-20261111.json" "$work/seed"
+  cp "$work/seed/native.config" "$out/.config"
+- mkdir "$work/reference-history" "$work/reference-candidates"
++ mkdir "$work/reference-history" "$work/reference-baselines" "$work/reference-candidates"
+  # Original nfc-* and source-history inputs remain intact. These generated
+  # manager references receive the same additive capability layer on both sides
+  # of the retained whole-config comparison; preserve their exact preimages.
+@@ -34,16 +34,22 @@
+   input=$kernel/native-generated/migration-manager-$role/.config
+   [[ -s $input ]]
+   cp "$input" "$work/reference-history/$role.config"
++  # Compare the storage layer using references resolved by the same Kconfig.
++  baseline=$work/reference-baselines/$role
++  mkdir "$baseline"
++  cp "$input" "$baseline/.config"
++  make -s -C "$kernel" O="$baseline" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+   candidate=$work/reference-candidates/$role
+   mkdir "$candidate"
+-  cp "$input" "$candidate/.config"
++  cp "$baseline/.config" "$candidate/.config"
+   while IFS=$'\t' read -r symbol value;do
+    [[ $symbol =~ ^CONFIG_[A-Z0-9_]+$ && ($value == y || $value == m) ]]
+    operation=--enable;[[ $value != m ]] || operation=--module
+    bash "$kernel/scripts/config" --file "$candidate/.config" "$operation" "${symbol#CONFIG_}"
+   done < <(jq -r '.changes[]|[.[0],.[2]]|@tsv' "$contract")
+   make -s -C "$kernel" O="$candidate" ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+-  node "$profile/tests/storage-full-config-delta733.mjs" "$input" "$candidate/.config" "$contract" "$work/$role.delta.json"
++  node "$profile/tests/storage-full-config-delta733.mjs" \
++   "$baseline/.config" "$candidate/.config" "$contract" "$work/$role.delta.json" "$input"
+  done
+  for role in "${roles[@]}";do
+   cp "$work/reference-candidates/$role/.config" "$kernel/native-generated/migration-manager-$role/.config"
+--- a/native-profile/tests/storage-full-config-delta733.mjs
++++ b/native-profile/tests/storage-full-config-delta733.mjs
+@@ -2,7 +2,7 @@
+ // Complete effective configuration comparison, with exactly eight changes.
+ import fs from 'node:fs';
+ import assert from 'node:assert/strict';
+-const [beforePath, afterPath, contractPath, recordPath] = process.argv.slice(2);
++const [beforePath, afterPath, contractPath, recordPath, historicalPath] = process.argv.slice(2);
+ assert(beforePath && afterPath && contractPath && recordPath);
+ const expected = [
+     ['CONFIG_BLK_INLINE_ENCRYPTION_FALLBACK', 'n', 'y'],
+@@ -26,11 +26,20 @@
+     assert(values.size > 1000, 'Incomplete effective config');
+     return values;
+ }
++function diff(before, after) {
++    return [...new Set([...before.keys(), ...after.keys()])].sort().flatMap(key => {
++        const old = before.get(key) ?? 'n', next = after.get(key) ?? 'n';
++        return old === next ? [] : [[key, old, next]];
++    });
++}
+ const before = parse(beforePath), after = parse(afterPath);
+-const changes = [...new Set([...before.keys(), ...after.keys()])].sort().flatMap(key => {
+-    const old = before.get(key) ?? 'n', next = after.get(key) ?? 'n';
+-    return old === next ? [] : [[key, old, next]];
+-});
++if (historicalPath) {
++    assert.deepEqual(diff(parse(historicalPath), before), [
++        ['CONFIG_ARM64_ERRATUM_2738461', 'n', 'y'],
++        ['CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CORECNT', 'n', 'y'],
++    ], 'Unreviewed Linux 7.3.7 reference config difference');
++}
++const changes = diff(before, after);
+ assert.deepEqual(changes, expected, 'Unreviewed effective config difference');
+ for (const [key, value] of [
+     ['CONFIG_SCSI_UFS_CRYPTO', 'y'], ['CONFIG_QCOM_INLINE_CRYPTO_ENGINE', 'm'],

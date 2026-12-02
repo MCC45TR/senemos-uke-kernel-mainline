@@ -28,7 +28,7 @@
  Source518: uke-o82-panel-wake-736.tar.xz
  Source519: uke-wifi-direct-736.tar.xz
  Source520: uke-charge-single-request-736.tar.xz
-+%global uke_linux_737_rebase_sha256 c418355770bfe10d24f9ef95f4aed068633e2796614947a2fbc2c279324f921e
++%global uke_linux_737_rebase_sha256 e2b39cbed2a62b03ade3402edaceabe0ab2b4130ea969d1c6fbd1a4fe83dff4b
 +Source521: uke-linux-737-stable-rebase.tar.xz
  
  %description
@@ -44,15 +44,18 @@
  bash "$runtime_736_assets/build-with-runtime-layer.sh" "$PWD" %{_uke_out} "$runtime_736_assets" %{SOURCE0} %{SOURCE485} \
      bash "$candidate_assets/build-with-73629.sh" "$PWD" %{_uke_out} "$candidate_assets" \
          bash "$candidate_73630/build-with-73630.sh" "$PWD" %{_uke_out} "$candidate_73630" \
-@@ -2105,6 +2111,7 @@
+@@ -2105,7 +2111,10 @@
          bash "$msm_lifetime_assets/build-with-retention.sh" "$PWD" %{_uke_out} \
          bash "$panel_wake_assets/build-with-layer.sh" "$PWD" "$panel_wake_assets" \
          bash "$wifi_direct_assets/build-with-layer.sh" "$PWD" "$wifi_direct_assets" \
 +        bash "$stable_737_assets/with-stable-source-rebase.sh" "$PWD" "$stable_737_assets" "%{_uke_out}/linux-7.3.7-rebase.tsv" \
          bash boot-recipe/src/boot/build-payload.sh "$PWD" %{_uke_out} %{uke_boot_userspace}/base '%{krel}' "$jobs" fs19xx-vi-diagnostic
++grep -Fx 'CONFIG_ARM64_ERRATUM_2738461=y' %{_uke_out}/.config
++grep -Fx 'CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CORECNT=y' %{_uke_out}/.config
  journal_out=%{_uke_out}/uke-journal-736
  wifi_direct_out=%{_uke_out}/uke-wifi-direct
-@@ -3270,6 +3277,7 @@
+ wifi_direct_object=drivers/net/wireless/ath/ath11k/mac.o
+@@ -3270,6 +3279,7 @@
      | .publication += {verified_candidate_parent_copr:11402249,drm_fake_commit_copr:11402398,drm_fake_commit_kunit_copr:11402399,ufs_legacy_doorbell_copr:11402422,wet_touch_filter_copr:11402596,o82_lut_step_copr:11402557,pd_session_read_copr:11402722,candidate_layer_sha256:"dc06a39fdf6c0e6b50d6010b71a6ee06a721c518beba79abff7b89c6742e8225"}
      | .publication += {cumulative_73630_parent_copr:11402785,cumulative_73630_layer_sha256:"078b56804ea5f49cc122b0178e690a422bf4f0598505b4113bd06d9ce751347e"}
      | .publication += {cumulative_73631_parent_copr:11402944,cumulative_73631_layer_sha256:"11ced5191a022a4787fc89949fe0d766606f6e652109a59b23540b4f01797e96"}
@@ -60,7 +63,7 @@
      | .upstream_version="%{version}"
      | .kernel_release=$abi' native-profile/source-composition.json > native-generated/normal-source-composition.json
  install -Dm644 %{_uke_out}/uke-736-runtime/source.sha256 "$identity/linux-7.3.6-source.sha256"
-@@ -3453,6 +3461,9 @@
+@@ -3453,6 +3463,9 @@
  /usr/lib/senemos/default-boot.img
  
  %changelog

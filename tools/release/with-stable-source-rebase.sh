@@ -72,7 +72,6 @@ while IFS= read -r path; do
     for file in "$path" "$old" "$new"; do
         [[ ! -L $file && ( ! -e $file || -f $file ) ]]
     done
-    [[ -f $old || -f $new ]]
     if [[ -n ${resolved_preimage[$path]:-} ]]; then
         if ! printf '%s  %s\n' "${resolved_preimage[$path]}" "$path" |
             sha256sum --check --strict --quiet -; then
@@ -89,6 +88,7 @@ while IFS= read -r path; do
         paths+=("$path")
         continue
     fi
+    [[ -f $old || -f $new ]]
     if same_file "$path" "$new"; then
         printf 'already-applied\t%s\n' "$path" >> "$receipt"
         continue
@@ -111,7 +111,7 @@ while IFS= read -r path; do
         continue
     fi
     paths+=("$path")
-done < "$assets/upstream-paths"
+done < <({ cat "$assets/upstream-paths"; printf '%s\n' "${!resolved_preimage[@]}"; } | awk 'NF' | sort -u)
 awk -F '\t' '{count[$1]++} END {for (state in count) print state, count[state]}' "$receipt" | sort
 if ((conflicts)); then
     awk -F '\t' '$1 == "conflict" {print $2}' "$receipt" >&2
