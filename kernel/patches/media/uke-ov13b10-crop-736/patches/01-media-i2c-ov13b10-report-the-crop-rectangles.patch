@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 06:28:45 +0530
+Subject: [PATCH] media: i2c: ov13b10: report the crop rectangles
+
+libcamera needs the native size, the crop bounds and the active crop. It
+logs errors for every request without them and defaults the pixel array
+properties. Derive the crop of each mode from its window start and
+offset registers.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ drivers/media/i2c/ov13b10.c | 58 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 58 insertions(+)
+
+diff --git a/drivers/media/i2c/ov13b10.c b/drivers/media/i2c/ov13b10.c
+index 7571ccc..1785b49 100644
+--- a/drivers/media/i2c/ov13b10.c
++++ b/drivers/media/i2c/ov13b10.c
+@@ -1414,8 +1414,66 @@ static const struct v4l2_subdev_video_ops ov13b10_video_ops = {
+ 	.s_stream = ov13b10_set_stream,
+ };
+ 
++/* Visible area of each mode, from its window and offset registers. */
++static const struct {
++	u32 width, height;
++	struct v4l2_rect crop;
++} ov13b10_crops[] = {
++	{ 4208, 3120, { 15, 17, 4208, 3120 } },
++	{ 4160, 3120, { 39, 17, 4160, 3120 } },
++	{ 4160, 2340, { 39, 407, 4160, 2340 } },
++	{ 2104, 1560, { 14, 18, 4208, 3120 } },
++	{ 2080, 1170, { 38, 410, 4160, 2340 } },
++	{ 1364, 768, { 754, 854, 2728, 1536 } },
++};
++
++static int ov13b10_get_selection(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *sd_state,
++				 struct v4l2_subdev_selection *sel)
++{
++	struct ov13b10 *ov13b = to_ov13b10(sd);
++	u32 width, height;
++	unsigned int i;
++
++	if (sel->pad)
++		return -EINVAL;
++
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++		mutex_lock(&ov13b->mutex);
++		if (sel->which == V4L2_SUBDEV_FORMAT_TRY) {
++			const struct v4l2_mbus_framefmt *fmt =
++				v4l2_subdev_state_get_format(sd_state, sel->pad);
++
++			width = fmt->width;
++			height = fmt->height;
++		} else {
++			width = ov13b->cur_mode->width;
++			height = ov13b->cur_mode->height;
++		}
++		mutex_unlock(&ov13b->mutex);
++		for (i = 0; i < ARRAY_SIZE(ov13b10_crops); i++) {
++			if (ov13b10_crops[i].width == width &&
++			    ov13b10_crops[i].height == height) {
++				sel->r = ov13b10_crops[i].crop;
++				return 0;
++			}
++		}
++		return -EINVAL;
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++		sel->r = (struct v4l2_rect){ 0, 0, 4240, 3152 };
++		return 0;
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++		sel->r = (struct v4l2_rect){ 0, 8, 4240, 3136 };
++		return 0;
++	}
++	return -EINVAL;
++}
++
+ static const struct v4l2_subdev_pad_ops ov13b10_pad_ops = {
+ 	.enum_mbus_code = ov13b10_enum_mbus_code,
++	.get_selection = ov13b10_get_selection,
+ 	.get_fmt = ov13b10_get_pad_format,
+ 	.set_fmt = ov13b10_set_pad_format,
+ 	.enum_frame_size = ov13b10_enum_frame_size,
+-- 
+2.43.0
+
