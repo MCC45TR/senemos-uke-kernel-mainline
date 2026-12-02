@@ -18,7 +18,7 @@
   },
   "source_delta": {
     "member": "uke-linux-737-stable-rebase.tar.xz",
-    "sha256": "e2b39cbed2a62b03ade3402edaceabe0ab2b4130ea969d1c6fbd1a4fe83dff4b"
+    "sha256": "0eb78d1c7eef28539176229c426265b5a1e9f7ddde9e8cd8fa6f2b071ba0329c"
   },
   "full_release": 1,
   "source_check_release": 1
