@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "package": "senemos-uke-linux-kernel-mainline-unstable",
+  "channel": "uke-linux-unstable",
+  "parent": {
+    "build": 11421581,
+    "version": "7.3.7-4",
+    "srpm_sha256": "48a0a3475ff9c3b0f677abb364b13c6f9d0ba5fe4daede0057599186b06bf875"
+  },
+  "full_release": 5,
+  "camera": {
+    "member": "uke-camera-rear-lens-737.tar.xz",
+    "sha256": "9b114c9fcf7e08c345c8b4fd51d4cf272e961f8debfa710491007104dd2d7856",
+    "rear_lens_source_check": 11421790
+  }
+}

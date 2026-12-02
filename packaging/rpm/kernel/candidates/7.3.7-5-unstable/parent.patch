@@ -1,0 +1,65 @@
+--- a/senemos-uke-linux-kernel-mainline-unstable.spec
++++ b/senemos-uke-linux-kernel-mainline-unstable.spec
+@@ -18,7 +18,7 @@
+ %global senemos_build_release 13
+ %endif
+ %global source_krel %{uke_seed_version}-%{senemos_build_release}-unstable
+-%global normal_rpm_release 4
++%global normal_rpm_release 5
+ %global normal_parent_copr 11386885
+ %global krel %{version}-%{normal_rpm_release}-unstable
+ %global uke_audio_driver %(printf 'uke%%s' '%{uke_seed_version}-%{senemos_build_release}u' | tr '.' '_')
+@@ -339,6 +339,8 @@
+ Source524: uke-camera-rear-flash-737.tar.xz
+ %global uke_camera_flash_order_737_sha256 ddabcdcf389ecfb7ec0073f63de5b6f33b0b658ad3b65891fabb0b9cb82c405c
+ Source525: uke-camera-flash-order-and-nvmem-737.tar.xz
++%global uke_camera_rear_lens_737_sha256 9b114c9fcf7e08c345c8b4fd51d4cf272e961f8debfa710491007104dd2d7856
++Source526: uke-camera-rear-lens-737.tar.xz
+ 
+ %description
+ Source-built kernel with the reviewed O82 native display profile.
+@@ -2109,6 +2111,11 @@
+ tar -xJf "%{SOURCE525}" -C "$camera_flash_order_root"
+ camera_flash_order_assets=$camera_flash_order_root/kernel/patches/media/uke-camera-flash-after-lights-737
+ camera_nvmem_assets=$camera_flash_order_root/kernel/patches/media/uke-ov13b10-nvmem-737
++camera_lens_root=$PWD/native-generated/uke-camera-rear-lens-737
++echo "%{uke_camera_rear_lens_737_sha256} %{SOURCE526}" | sha256sum --strict --check
++mkdir "$camera_lens_root"
++tar -xJf "%{SOURCE526}" -C "$camera_lens_root"
++camera_lens_assets=$camera_lens_root/kernel/patches/media/uke-cn3927v-737
+ bash "$runtime_736_assets/build-with-runtime-layer.sh" "$PWD" %{_uke_out} "$runtime_736_assets" %{SOURCE0} %{SOURCE485} \
+     bash "$candidate_assets/build-with-73629.sh" "$PWD" %{_uke_out} "$candidate_assets" \
+         bash "$candidate_73630/build-with-73630.sh" "$PWD" %{_uke_out} "$candidate_73630" \
+@@ -2154,10 +2161,14 @@
+         bash "$camera_flash_assets/build-with-layer.sh" "$PWD" "$camera_flash_assets" \
+         bash "$camera_flash_order_assets/build-with-layer.sh" "$PWD" "$camera_flash_order_assets" \
+         bash "$camera_nvmem_assets/build-with-layer.sh" "$PWD" "$camera_nvmem_assets" \
++        bash "$camera_lens_assets/build-with-layer.sh" "$PWD" "$camera_lens_assets" \
+         bash "$camera_flash_assets/with-flash-config.sh" "$PWD" "$camera_flash_assets" \
+         bash boot-recipe/src/boot/build-payload.sh "$PWD" %{_uke_out} %{uke_boot_userspace}/base '%{krel}' "$jobs" fs19xx-vi-diagnostic
+ grep -Fx 'CONFIG_ARM64_ERRATUM_2738461=y' %{_uke_out}/.config
+ grep -Fx 'CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CORECNT=y' %{_uke_out}/.config
++lens_object=%{_uke_out}/drivers/media/i2c/uke-cn3927v.o
++readelf -h "$lens_object" | grep -E 'Machine:.*AArch64'
++sha256sum "$lens_object" | sed 's|  .*|  drivers/media/i2c/uke-cn3927v.o|' > %{_uke_out}/uke-camera-rear-lens.sha256
+ camss_object=%{_uke_out}/drivers/media/platform/qcom/camss/camss.o
+ readelf -h "$camss_object" | grep -E 'Machine:.*AArch64'
+ sha256sum "$camss_object" | sed 's|  .*|  drivers/media/platform/qcom/camss/camss.o|' > %{_uke_out}/uke-camera-disjoint-rdi.sha256
+@@ -3305,6 +3316,7 @@
+ depmod -b %{buildroot} -m /usr/lib/modules -a %{krel}
+ identity=%{buildroot}/usr/share/senemos/uke/%{krel}
+ install -Dm644 %{_uke_out}/uke-camera-disjoint-rdi.sha256 "$identity/camera-disjoint-rdi-objects.sha256"
++install -Dm644 %{_uke_out}/uke-camera-rear-lens.sha256 "$identity/camera-rear-lens-objects.sha256"
+ install -Dm644 %{_uke_out}/uke-camera-rear-flash.sha256 "$identity/camera-rear-flash-objects.sha256"
+ install -Dm644 %{_uke_out}/uke-rear-nvmem.sha256 "$identity/camera-rear-nvmem-objects.sha256"
+ mkdir -p "$identity"
+@@ -3543,6 +3555,9 @@
+ /usr/lib/senemos/default-boot.img
+ 
+ %changelog
++* Wed Dec 02 2026 Uke Linux Maintainers - 7.3.7-5
++- Add the fitted rear lens actuator and its private focus calibration cell.
++
+ * Wed Dec 02 2026 Uke Linux Maintainers - 7.3.7-4
+ - Link the fitted rear camera flash after the PMXR2230 light overlay.
+ - Expose read-only rear camera calibration through the kernel NVMEM provider.
