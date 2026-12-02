@@ -11,11 +11,15 @@ trap 'rm -rf -- "$work"' EXIT
 
 (cd "$inputs"; sha256sum --check --strict --quiet SHA256SUMS)
 cd "$root"
-(
-    cd kernel/patches/net/wireless/ath11k-uke-wifi-direct-736
-    sha256sum --check --strict --quiet SHA256SUMS
-    bash -n build-with-layer.sh
-)
+shopt -s globstar nullglob
+for wrapper in kernel/patches/**/build-with-layer.sh; do
+    (
+        cd -- "${wrapper%/*}"
+        sha256sum --check --strict --quiet SHA256SUMS
+        bash -n build-with-layer.sh
+    )
+done
+shopt -u globstar nullglob
 cut -f 1 kernel/source-layout.tsv | sort -cu
 while IFS=$'\t' read -r path digest source member; do
     [[ -n $path && $digest =~ ^[a-f0-9]{64}$ && -n $source && -n $member ]]
