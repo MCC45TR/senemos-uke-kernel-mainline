@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 01:39:42 +0530
+Subject: [PATCH] clk: qcom: camcc-sm7675: start PLL0 before a CRM vote that
+ needs it
+
+A CAMNOC, CSID or CPHY RX vote makes firmware switch the RCG to PLL0.
+The vote is sent from .prepare and waits for the acknowledgement, but
+CCF enables the parent PLL only after the whole chain is prepared. With
+no other PLL0 user the vote always timed out after 5 s:
+
+  camcc-sm7675 ade0000.clock-controller: CRM vote timeout: kind=1 resource=0
+  CAMNOC timeout state: enabled=0x1 current=0x0 sequence=0x8000003c
+  i2c-qcom-cci ac15000.i2c: probe with driver i2c-qcom-cci failed with error -5
+
+Stock CPAS sets fast_ahb from PLL0 before the CAMNOC vote and then holds
+PLL0. Enable PLL0 before such a vote and hold it until the vote is
+withdrawn.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ drivers/clk/qcom/provider/camcc-sm7675-clocks.h  | 13 +++++++++++++
+ drivers/clk/qcom/provider/camcc-sm7675-crm-ccf.h |  4 ++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/drivers/clk/qcom/provider/camcc-sm7675-clocks.h b/drivers/clk/qcom/provider/camcc-sm7675-clocks.h
+index 22c9b0d..418f177 100644
+--- a/drivers/clk/qcom/provider/camcc-sm7675-clocks.h
++++ b/drivers/clk/qcom/provider/camcc-sm7675-clocks.h
+@@ -13,6 +13,7 @@ struct cam_cc_clock {
+ 	bool prepared;
+ 	bool voted;
+ 	struct cam_cc_crm_clock *crm;
++	bool crm_pll0;
+ 	bool crm_passive;
+ 	int (*disable_check)(struct cam_cc_clock *clock);
+ };
+@@ -64,6 +65,16 @@ static int cam_cc_clock_prepare(struct clk_hw *hw)
+ 		clock->voted = true;
+ 	}
+ 	if (clock->crm) {
++		/*
++		 * The vote waits for firmware to switch the RCG to PLL0. CCF
++		 * enables parents only after the whole chain is prepared, so
++		 * start the PLL here and hold it while the vote is in place.
++		 */
++		if (clock->crm_pll0) {
++			ret = clk_prepare_enable(cam_cc_pll0.clkr.hw.clk);
++			if (ret)
++				return cam_cc_clock_fail(ret, 0);
++		}
+ 		ret = cam_cc_crm_clock_prepare(clock->crm);
+ 		if (ret)
+ 			return cam_cc_clock_fail(ret, 0);
+@@ -94,6 +105,8 @@ static void cam_cc_clock_unprepare(struct clk_hw *hw)
+ 			cam_cc_clock_fail(ret, 0);
+ 			return;
+ 		}
++		if (clock->crm_pll0)
++			clk_disable_unprepare(cam_cc_pll0.clkr.hw.clk);
+ 	} else if (clock->native->unprepare && clock->native->unprepare != clk_unprepare_regmap)
+ 		clock->native->unprepare(hw);
+ 	if (READ_ONCE(cam_cc_power.fault))
+diff --git a/drivers/clk/qcom/provider/camcc-sm7675-crm-ccf.h b/drivers/clk/qcom/provider/camcc-sm7675-crm-ccf.h
+index 3096e81..99aa809 100644
+--- a/drivers/clk/qcom/provider/camcc-sm7675-crm-ccf.h
++++ b/drivers/clk/qcom/provider/camcc-sm7675-crm-ccf.h
+@@ -157,6 +157,10 @@ static int __maybe_unused cam_cc_crm_ccf_attach(struct cam_cc_crm_clock clients[
+ 	for (i = 0; i < ARRAY_SIZE(cam_cc_crm_rcgs); i++) {
+ 		clock = cam_cc_clock_find(&cam_cc_crm_rcgs[i].rcg->clkr.hw);
+ 		clock->crm = &clients[i];
++		/* PLL3-7 belong to firmware, PLL0 is started by Linux. */
++		clock->crm_pll0 = cam_cc_crm_rcgs[i].rcg == &cam_cc_csid_clk_src ||
++			cam_cc_crm_rcgs[i].rcg == &cam_cc_cphy_rx_clk_src ||
++			cam_cc_crm_rcgs[i].rcg == &cam_cc_camnoc_axi_rt_clk_src;
+ 		clock->ops.enable = NULL;
+ 		clock->ops.disable = NULL;
+ 		clock->ops.is_enabled = NULL;
+-- 
+2.43.0
+
