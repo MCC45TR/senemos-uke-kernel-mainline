@@ -1,0 +1,98 @@
+--- a/senemos-uke-linux-kernel-mainline-unstable.spec
++++ b/senemos-uke-linux-kernel-mainline-unstable.spec
+@@ -18,7 +18,7 @@
+ %global senemos_build_release 13
+ %endif
+ %global source_krel %{uke_seed_version}-%{senemos_build_release}-unstable
+-%global normal_rpm_release 2
++%global normal_rpm_release 3
+ %global normal_parent_copr 11386885
+ %global krel %{version}-%{normal_rpm_release}-unstable
+ %global uke_audio_driver %(printf 'uke%%s' '%{uke_seed_version}-%{senemos_build_release}u' | tr '.' '_')
+@@ -335,6 +335,8 @@
+ Source522: uke-camera-prs-737.tar.xz
+ %global uke_camera_disjoint_rdi_737_sha256 46662529d24e0819ea352d0b51b86d89b627489d84bf591849a3d551695d7cf0
+ Source523: uke-camera-disjoint-rdi-737.tar.xz
++%global uke_camera_rear_flash_737_sha256 e28c0221a63127b8fb1e7e2db35f5972577cdef525f6efd8df180b1bdcae8ee1
++Source524: uke-camera-rear-flash-737.tar.xz
+ 
+ %description
+ Source-built kernel with the reviewed O82 native display profile.
+@@ -2093,6 +2095,12 @@
+ mkdir "$camera_route_root"
+ tar -xJf "%{SOURCE523}" -C "$camera_route_root"
+ camera_route_assets=$camera_route_root/kernel/patches/media/uke-camera-disjoint-rdi-737
++camera_flash_root=$PWD/native-generated/uke-camera-rear-flash-737
++echo "%{uke_camera_rear_flash_737_sha256} %{SOURCE524}" | sha256sum --strict --check
++mkdir "$camera_flash_root"
++tar -xJf "%{SOURCE524}" -C "$camera_flash_root"
++camera_flash_cleanup_assets=$camera_flash_root/kernel/patches/leds/uke-qcom-camera-flash-cleanup-737
++camera_flash_assets=$camera_flash_root/kernel/patches/media/uke-camera-rear-flash-737
+ bash "$runtime_736_assets/build-with-runtime-layer.sh" "$PWD" %{_uke_out} "$runtime_736_assets" %{SOURCE0} %{SOURCE485} \
+     bash "$candidate_assets/build-with-73629.sh" "$PWD" %{_uke_out} "$candidate_assets" \
+         bash "$candidate_73630/build-with-73630.sh" "$PWD" %{_uke_out} "$candidate_73630" \
+@@ -2134,12 +2142,28 @@
+         bash "$camera_pr_assets/media/uke-ov13b10-flip-737/build-with-layer.sh" "$PWD" "$camera_pr_assets/media/uke-ov13b10-flip-737" \
+         bash "$camera_pr_assets/media/uke-camera-rotation-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/media/uke-camera-rotation-736" \
+         bash "$camera_route_assets/build-with-layer.sh" "$PWD" "$camera_route_assets" \
++        bash "$camera_flash_cleanup_assets/build-with-layer.sh" "$PWD" "$camera_flash_cleanup_assets" \
++        bash "$camera_flash_assets/build-with-layer.sh" "$PWD" "$camera_flash_assets" \
++        bash "$camera_flash_assets/with-flash-config.sh" "$PWD" "$camera_flash_assets" \
+         bash boot-recipe/src/boot/build-payload.sh "$PWD" %{_uke_out} %{uke_boot_userspace}/base '%{krel}' "$jobs" fs19xx-vi-diagnostic
+ grep -Fx 'CONFIG_ARM64_ERRATUM_2738461=y' %{_uke_out}/.config
+ grep -Fx 'CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CORECNT=y' %{_uke_out}/.config
+ camss_object=%{_uke_out}/drivers/media/platform/qcom/camss/camss.o
+ readelf -h "$camss_object" | grep -E 'Machine:.*AArch64'
+ sha256sum "$camss_object" | sed 's|  .*|  drivers/media/platform/qcom/camss/camss.o|' > %{_uke_out}/uke-camera-disjoint-rdi.sha256
++flash_objects=(
++    arch/arm64/kernel/uke-abl.o
++    drivers/leds/flash/leds-qcom-flash.ko
++    drivers/media/v4l2-core/v4l2-flash-led-class.ko
++)
++for flash_config in CONFIG_LEDS_CLASS_FLASH=m CONFIG_LEDS_QCOM_FLASH=m CONFIG_V4L2_FLASH_LED_CLASS=m; do
++    grep -Fx "$flash_config" %{_uke_out}/.config
++done
++for object in "${flash_objects[@]}"; do
++    readelf -h "%{_uke_out}/$object" | grep -E 'Machine:.*AArch64'
++done
++modinfo -F depends "%{_uke_out}/${flash_objects[1]}" | tr ',_' '\n-' | grep -Fx v4l2-flash-led-class
++(cd "%{_uke_out}"; sha256sum "${flash_objects[@]}") > %{_uke_out}/uke-camera-rear-flash.sha256
+ journal_out=%{_uke_out}/uke-journal-736
+ wifi_direct_out=%{_uke_out}/uke-wifi-direct
+ wifi_direct_object=drivers/net/wireless/ath/ath11k/mac.o
+@@ -2640,7 +2664,7 @@
+ mkdir "$vi_layer/legacy-config"
+ vi_config=$vi_layer/legacy-config/.config
+ camss_legacy_config="$vi_layer/camss-legacy.config"
+-bash "$camera_streams/camera-stream-config.sh" project "$dock_assets/cec-legacy.config" > "$camera_streams/camera-legacy.config"
++bash "$camera_flash_assets/camera-stream-flash-config.sh" project "$dock_assets/cec-legacy.config" > "$camera_streams/camera-legacy.config"
+ bash "$runtime_736_assets/project-native-pmsg.sh" "$camera_streams/camera-legacy.config" > "$runtime_736_assets/pmsg-legacy.config"
+ bash "$verity_assets/project-config.sh" "$runtime_736_assets/pmsg-legacy.config" > "$verity_assets/legacy.config"
+ bash "$eva_assets/project-eva-config735.sh" "$verity_assets/legacy.config" resolved > "$eva_assets/proof/config.resolved"
+@@ -3264,6 +3288,7 @@
+ depmod -b %{buildroot} -m /usr/lib/modules -a %{krel}
+ identity=%{buildroot}/usr/share/senemos/uke/%{krel}
+ install -Dm644 %{_uke_out}/uke-camera-disjoint-rdi.sha256 "$identity/camera-disjoint-rdi-objects.sha256"
++install -Dm644 %{_uke_out}/uke-camera-rear-flash.sha256 "$identity/camera-rear-flash-objects.sha256"
+ mkdir -p "$identity"
+ bash native-profile/src/audio/desktop/install-policy.sh.publication '%{buildroot}' '%{krel}' '%{uke_seed_version}-%{senemos_build_release}u'
+ bash native-profile/packaging/native/prepare-surround-full733.sh.publication "$PWD" %{_uke_out} install '%{buildroot}'
+@@ -3315,6 +3340,7 @@
+     | .publication += {cumulative_73631_parent_copr:11402944,cumulative_73631_layer_sha256:"11ced5191a022a4787fc89949fe0d766606f6e652109a59b23540b4f01797e96"}
+     | .publication += {cumulative_73654_parent_copr:11416234,linux_stable_737_commit:"c75c928bb4af01748aa107d9fb254e7ac79c49a9",linux_stable_737_archive_sha256:"c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d",linux_stable_737_rebase_sha256:"%{uke_linux_737_rebase_sha256}",camera_prs:[67,68,69,70,71,72],camera_prs_commit:"a2e863dcb379b0a5a9e88cd22386335cd87d7c61",camera_prs_sha256:"%{uke_camera_prs_737_sha256}",ov13b10_flip_commit:"bf5fecab4fa1d8809390cc368b416027c4992cce"}
+     | .publication += {cumulative_7371_parent_copr:11420355,camera_disjoint_rdi_sha256:"%{uke_camera_disjoint_rdi_737_sha256}"}
++    | .publication += {cumulative_7372_parent_copr:11420776,camera_rear_flash_sha256:"%{uke_camera_rear_flash_737_sha256}"}
+     | .upstream_version="%{version}"
+     | .kernel_release=$abi' native-profile/source-composition.json > native-generated/normal-source-composition.json
+ install -Dm644 %{_uke_out}/uke-736-runtime/source.sha256 "$identity/linux-7.3.6-source.sha256"
+@@ -3498,6 +3524,10 @@
+ /usr/lib/senemos/default-boot.img
+ 
+ %changelog
++* Wed Dec 02 2026 Uke Linux Maintainers - 7.3.7-3
++- Associate the fitted PMXR2230 flash with the OV13B10 rear camera.
++- Preserve the two torch brightness steps and require successful flash thermal and timeout programming.
++
+ * Wed Dec 02 2026 Uke Linux Maintainers - 7.3.7-2
+ - Prefer separate CAMSS capture paths for the front and rear sensors.
+ 
