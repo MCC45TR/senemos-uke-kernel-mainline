@@ -18,8 +18,21 @@
   },
   "source_delta": {
     "member": "uke-linux-737-stable-rebase.tar.xz",
-    "sha256": "0eb78d1c7eef28539176229c426265b5a1e9f7ddde9e8cd8fa6f2b071ba0329c"
+    "sha256": "dea73f072227f1fc0b74abee499b1c3352d6ddc4353e75124181823fa6136a68"
   },
   "full_release": 1,
-  "source_check_release": 1
+  "source_check_release": 1,
+  "camera": {
+    "member": "uke-camera-prs-737.tar.xz",
+    "sha256": "67fdeec1ecf97070d23fed2562eb72ddbb7e352c1d9dc24845b6c9cf213b9837",
+    "merge_commit": "a2e863dcb379b0a5a9e88cd22386335cd87d7c61",
+    "pull_requests": [
+      67,
+      68,
+      69,
+      70,
+      71,
+      72
+    ]
+  }
 }

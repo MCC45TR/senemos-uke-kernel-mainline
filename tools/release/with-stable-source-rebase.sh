@@ -7,6 +7,11 @@ tree=$(realpath -e -- "$1")
 assets=$(realpath -e -- "$2")
 receipt=$(realpath -m -- "$3")
 shift 3
+arm64_kconfig_only=false
+if [[ ${1:-} == --arm64-kconfig-only ]]; then
+    arm64_kconfig_only=true
+    shift
+fi
 [[ $# -gt 0 && -f $tree/Makefile ]]
 (cd "$assets" && sha256sum --check --strict --quiet SHA256SUMS)
 mkdir -p -- "$(dirname -- "$receipt")"
@@ -54,7 +59,7 @@ same_file() {
 
 paths=()
 declare -A resolved_preimage=()
-if [[ -f $assets/resolved-preimages.sha256 ]]; then
+if [[ $arm64_kconfig_only == false && -f $assets/resolved-preimages.sha256 ]]; then
     while read -r digest path; do
         [[ $digest =~ ^[a-f0-9]{64}$ && $path =~ ^[A-Za-z0-9_./,+@-]+$ &&
            $path != /* && /$path/ != */../* && -f $assets/resolved/$path &&
@@ -111,7 +116,13 @@ while IFS= read -r path; do
         continue
     fi
     paths+=("$path")
-done < <({ cat "$assets/upstream-paths"; printf '%s\n' "${!resolved_preimage[@]}"; } | awk 'NF' | sort -u)
+done < <(
+    if [[ $arm64_kconfig_only == true ]]; then
+        printf '%s\n' arch/arm64/Kconfig
+    else
+        { cat "$assets/upstream-paths"; printf '%s\n' "${!resolved_preimage[@]}"; } | awk 'NF' | sort -u
+    fi
+)
 awk -F '\t' '{count[$1]++} END {for (state in count) print state, count[state]}' "$receipt" | sort
 if ((conflicts)); then
     awk -F '\t' '$1 == "conflict" {print $2}' "$receipt" >&2
