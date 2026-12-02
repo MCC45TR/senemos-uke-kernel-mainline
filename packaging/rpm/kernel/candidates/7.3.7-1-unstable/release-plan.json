@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "package": "senemos-uke-linux-kernel-mainline-unstable",
+  "channel": "uke-linux-unstable",
+  "parent": {
+    "build": 11416234,
+    "version": "7.3.6-54",
+    "srpm_sha256": "6504ea7ee7a469f1898da4bcc9cfc34b17e394841e98041d94d2e8a0e91a6f91"
+  },
+  "upstream": {
+    "version": "7.3.7",
+    "commit": "c75c928bb4af01748aa107d9fb254e7ac79c49a9",
+    "source_sha256": "c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d",
+    "source_url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.7.tar.xz",
+    "signature_url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.7.tar.sign",
+    "primary_signer": "647F28654894E3BD457199BE38DBBDC86092693E",
+    "released_epoch": 1796039878
+  },
+  "source_delta": {
+    "member": "uke-linux-737-stable-rebase.tar.xz",
+    "sha256": "54e0a310c8119bf20986df58bb2158fc7edc8f8c092a6364181db64c4aadcac2"
+  },
+  "full_release": 1,
+  "source_check_release": 1
+}
