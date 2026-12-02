@@ -28,7 +28,7 @@
  Source518: uke-o82-panel-wake-736.tar.xz
  Source519: uke-wifi-direct-736.tar.xz
  Source520: uke-charge-single-request-736.tar.xz
-+%global uke_linux_737_rebase_sha256 54e0a310c8119bf20986df58bb2158fc7edc8f8c092a6364181db64c4aadcac2
++%global uke_linux_737_rebase_sha256 c418355770bfe10d24f9ef95f4aed068633e2796614947a2fbc2c279324f921e
 +Source521: uke-linux-737-stable-rebase.tar.xz
  
  %description

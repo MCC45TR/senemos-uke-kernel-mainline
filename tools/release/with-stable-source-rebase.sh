@@ -53,6 +53,15 @@ same_file() {
 }
 
 paths=()
+declare -A resolved_preimage=()
+if [[ -f $assets/resolved-preimages.sha256 ]]; then
+    while read -r digest path; do
+        [[ $digest =~ ^[a-f0-9]{64}$ && $path =~ ^[A-Za-z0-9_./,+@-]+$ &&
+           $path != /* && /$path/ != */../* && -f $assets/resolved/$path &&
+           ! -L $assets/resolved/$path ]]
+        resolved_preimage[$path]=$digest
+    done < "$assets/resolved-preimages.sha256"
+fi
 conflicts=0
 : > "$receipt"
 while IFS= read -r path; do
@@ -64,6 +73,22 @@ while IFS= read -r path; do
         [[ ! -L $file && ( ! -e $file || -f $file ) ]]
     done
     [[ -f $old || -f $new ]]
+    if [[ -n ${resolved_preimage[$path]:-} ]]; then
+        if ! printf '%s  %s\n' "${resolved_preimage[$path]}" "$path" |
+            sha256sum --check --strict --quiet -; then
+            printf 'conflict\t%s\n' "$path" >> "$receipt"
+            ((++conflicts))
+            continue
+        fi
+        printf 'resolved\t%s\n' "$path" >> "$receipt"
+        if same_file "$path" "$assets/resolved/$path"; then
+            continue
+        fi
+        mkdir -p -- "${merged%/*}"
+        cp -p -- "$assets/resolved/$path" "$merged"
+        paths+=("$path")
+        continue
+    fi
     if same_file "$path" "$new"; then
         printf 'already-applied\t%s\n' "$path" >> "$receipt"
         continue
