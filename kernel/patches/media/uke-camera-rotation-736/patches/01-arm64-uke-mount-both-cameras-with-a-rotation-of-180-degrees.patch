@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 06:28:45 +0530
+Subject: [PATCH] arm64: uke: mount both cameras with a rotation of 180 degrees
+
+The OEM rotations, 90 for the rear and 270 for the front camera, refer to
+the portrait orientation of Android. Linux uses the landscape orientation
+of the panel, in which both sensors are upside down. Applications that
+follow the rotation property showed both pictures turned by 90 degrees.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ arch/arm64/kernel/uke-camera-stream-dt.h | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm64/kernel/uke-camera-stream-dt.h b/arch/arm64/kernel/uke-camera-stream-dt.h
+index ae96465..3ac738d 100644
+--- a/arch/arm64/kernel/uke-camera-stream-dt.h
++++ b/arch/arm64/kernel/uke-camera-stream-dt.h
+@@ -25,11 +25,16 @@ struct uke_camera_stream_route {
+ 	unsigned int frequencies[2];
+ };
+ 
++/*
++ * The OEM rotations (90 rear, 270 front) refer to the portrait orientation
++ * of Android. Linux uses the landscape panel orientation, in which both
++ * sensors are upside down.
++ */
+ static const struct uke_camera_stream_route uke_camera_stream_routes[] = {
+ 	{ UKE_REAR_STREAM_SENSOR, UKE_REAR_ID_COMPATIBLE, UKE_REAR_STREAM_COMPATIBLE,
+-	  "port@1", 1, 4, 90, 1, 1, { 560000000 } },
++	  "port@1", 1, 4, 180, 1, 1, { 560000000 } },
+ 	{ UKE_FRONT_STREAM_SENSOR, UKE_FRONT_ID_COMPATIBLE, UKE_FRONT_STREAM_COMPATIBLE,
+-	  "port@4", 4, 2, 270, 0, 2, { 360000000, 720000000 } },
++	  "port@4", 4, 2, 180, 0, 2, { 360000000, 720000000 } },
+ };
+ 
+ static bool UKE_INIT uke_camera_stream_sensor(const void *fdt,
+-- 
+2.43.0
+
