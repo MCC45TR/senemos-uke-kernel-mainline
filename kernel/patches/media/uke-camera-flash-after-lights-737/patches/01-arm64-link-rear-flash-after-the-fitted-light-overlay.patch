@@ -1,0 +1,37 @@
+--- a/arch/arm64/kernel/uke-camera-stream-dt.h
++++ b/arch/arm64/kernel/uke-camera-stream-dt.h
+@@ -116,7 +116,9 @@
+ 
+ 	rear = fdt_path_offset(fdt, UKE_REAR_STREAM_SENSOR);
+ 	controller = fdt_path_offset(fdt, UKE_REAR_FLASH_CONTROLLER);
+-	if (!uke_camss_available(fdt, rear) || !uke_camss_available(fdt, controller) ||
++	if (!uke_camss_available(fdt, rear) ||
++	    fdt_node_check_compatible(fdt, rear, UKE_REAR_STREAM_COMPATIBLE) ||
++	    !uke_camss_available(fdt, controller) ||
+ 	    fdt_node_check_compatible(fdt, controller, "qcom,pm8350c-flash-led"))
+ 		return 0;
+ 
+@@ -200,8 +202,6 @@
+ 			return ret;
+ 		phandle += 2;
+ 	}
+-	if (IS_ENABLED(CONFIG_V4L2_FLASH_LED_CLASS) && wanted[0])
+-		return uke_camera_link_rear_flash(fdt);
+ 	return 0;
+ }
+ 
+--- a/arch/arm64/kernel/uke-abl.c
++++ b/arch/arm64/kernel/uke-abl.c
+@@ -1188,6 +1188,12 @@
+ 		ret = fdt_open_into(uke_fdt, uke_fdt, sizeof(uke_fdt));
+ 		if (!ret)
+ 			ret = fdt_overlay_apply(uke_fdt, uke_lights_overlay);
++#if IS_BUILTIN(CONFIG_SM_CAMCC_7675) && IS_ENABLED(CONFIG_VIDEO_QCOM_CAMSS) && \
++    (IS_BUILTIN(CONFIG_VIDEO_OV13B10) || IS_BUILTIN(CONFIG_VIDEO_OV08D10))
++		if (!ret && IS_BUILTIN(CONFIG_VIDEO_OV13B10) &&
++		    IS_ENABLED(CONFIG_I2C_QCOM_CCI) && IS_ENABLED(CONFIG_V4L2_FLASH_LED_CLASS))
++			ret = uke_camera_link_rear_flash(uke_fdt);
++#endif
+ 		if (!ret)
+ 			ret = fdt_pack(uke_fdt);
+ 		if (ret) {

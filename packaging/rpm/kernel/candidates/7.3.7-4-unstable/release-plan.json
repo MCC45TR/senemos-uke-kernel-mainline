@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "package": "senemos-uke-linux-kernel-mainline-unstable",
+  "channel": "uke-linux-unstable",
+  "parent": {
+    "build": 11421338,
+    "version": "7.3.7-3",
+    "srpm_sha256": "f66c2a6bc379f41402049049da52051de9ddf46802de6a482b06e73fe6d9b3dd"
+  },
+  "full_release": 4,
+  "camera": {
+    "member": "uke-camera-flash-order-and-nvmem-737.tar.xz",
+    "sha256": "ddabcdcf389ecfb7ec0073f63de5b6f33b0b658ad3b65891fabb0b9cb82c405c",
+    "rear_nvmem_source_check": 11421511
+  }
+}
