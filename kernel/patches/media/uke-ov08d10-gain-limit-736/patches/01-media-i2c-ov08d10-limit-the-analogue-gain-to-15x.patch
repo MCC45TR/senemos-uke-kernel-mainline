@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 06:28:45 +0530
+Subject: [PATCH] media: i2c: ov08d10: limit the analogue gain to 15x
+
+From a gain register value of 0xf8 (15.5x) the sensor adds column noise
+that shows as horizontal lines in a portrait picture. With the lens
+covered, the local column-to-column deviation was 0.27 at 15.4x and 1.5
+from 15.5x on. The OEM sensor library caps the register below 0xf8 too.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ drivers/media/i2c/ov08d10.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/ov08d10.c b/drivers/media/i2c/ov08d10.c
+index ce041e2..cae0703 100644
+--- a/drivers/media/i2c/ov08d10.c
++++ b/drivers/media/i2c/ov08d10.c
+@@ -51,7 +51,8 @@
+ /* Analog gain controls from sensor */
+ #define OV08D10_REG_ANALOG_GAIN		0x24
+ #define	OV08D10_ANAL_GAIN_MIN		128
+-#define	OV08D10_ANAL_GAIN_MAX		2047
++/* From 15.5x (register 0xf8) on the sensor adds strong column noise. */
++#define	OV08D10_ANAL_GAIN_MAX		1920
+ #define	OV08D10_ANAL_GAIN_STEP		1
+ 
+ /* Digital gain controls from sensor */
+-- 
+2.43.0
+
