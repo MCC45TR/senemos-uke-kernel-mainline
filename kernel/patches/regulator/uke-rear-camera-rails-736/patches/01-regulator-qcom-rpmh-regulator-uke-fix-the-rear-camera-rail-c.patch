@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 01:39:42 +0530
+Subject: [PATCH] regulator: qcom-rpmh-regulator-uke: fix the rear camera rail
+ check
+
+of_node_full_name() returns only the last path component, so comparing
+it with a full path never matched and ldoe6 and ldob14 were rejected
+with -ENODEV. The rear camera then waited for its supplier forever.
+Compare the node itself.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ drivers/regulator/qcom-rpmh-regulator-uke.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/regulator/qcom-rpmh-regulator-uke.c b/drivers/regulator/qcom-rpmh-regulator-uke.c
+index eea9a58..5bf1114 100644
+--- a/drivers/regulator/qcom-rpmh-regulator-uke.c
++++ b/drivers/regulator/qcom-rpmh-regulator-uke.c
+@@ -1982,7 +1982,7 @@ static bool rpmh_uke_rear_camera_rail_ready(struct device_node *node,
+ 					   const char *resource)
+ {
+ 	const char *node_path, *rail_name;
+-	struct device_node *rail, *extra;
++	struct device_node *rail, *extra, *expected;
+ 	u32 voltage, min_uv, max_uv, init_uv, set;
+ 	bool ready;
+ 
+@@ -2001,7 +2001,10 @@ static bool rpmh_uke_rear_camera_rail_ready(struct device_node *node,
+ 		return false;
+ 	}
+ 
+-	if (strcmp(of_node_full_name(node), node_path) ||
++	/* of_node_full_name() is only the last path component. */
++	expected = of_find_node_by_path(node_path);
++	of_node_put(expected);
++	if (node != expected ||
+ 	    of_property_present(node, "proxy-supply") ||
+ 	    of_property_present(node, "qcom,send-defaults"))
+ 		return false;
+-- 
+2.43.0
+
