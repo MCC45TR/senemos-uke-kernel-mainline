@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 06:28:45 +0530
+Subject: [PATCH] media: i2c: uke camera: let the clock controller reach
+ sync_state
+
+The GenPD anchor devices of the camera sensors have a firmware node but
+no driver, so fw_devlink kept camcc-sm7675 waiting for them. Its probe
+runtime-PM reference was never released and every system suspend failed:
+
+  camcc-sm7675 ade0000.clock-controller: PM: failed to suspend: error -16
+
+Set the node only after the device has been added.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ drivers/media/i2c/uke-camera-sensor-clock.h | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/uke-camera-sensor-clock.h b/drivers/media/i2c/uke-camera-sensor-clock.h
+index e8a41e1..848ddef 100644
+--- a/drivers/media/i2c/uke-camera-sensor-clock.h
++++ b/drivers/media/i2c/uke-camera-sensor-clock.h
+@@ -182,12 +182,17 @@ uke_camera_sensor_clock_get(struct device *sensor, unsigned int expected_mclk,
+ 		ret = -ENOMEM;
+ 		goto free_clock;
+ 	}
+-	device_set_node(&anchor->dev, fwnode_handle_get(of_fwnode_handle(node)));
+ 	ret = platform_device_add(anchor);
+ 	if (ret) {
+ 		platform_device_put(anchor);
+ 		goto free_clock;
+ 	}
++	/*
++	 * No driver binds the anchor. With the node set before the device is
++	 * added, fw_devlink would wait for one and hold back sync_state() of
++	 * the clock controller.
++	 */
++	device_set_node(&anchor->dev, fwnode_handle_get(of_fwnode_handle(node)));
+ 	clock->anchor = anchor;
+ 	clock->domain = dev_pm_domain_attach_by_id(&anchor->dev, 0);
+ 	if (IS_ERR_OR_NULL(clock->domain)) {
+-- 
+2.43.0
+
