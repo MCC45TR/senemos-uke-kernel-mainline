@@ -24,7 +24,7 @@
   "source_check_release": 1,
   "camera": {
     "member": "uke-camera-prs-737.tar.xz",
-    "sha256": "67fdeec1ecf97070d23fed2562eb72ddbb7e352c1d9dc24845b6c9cf213b9837",
+    "sha256": "e0056c6cf65f5c058329455eb514073d4f0f4f8997290419a590a9395fe36df8",
     "merge_commit": "a2e863dcb379b0a5a9e88cd22386335cd87d7c61",
     "pull_requests": [
       67,
@@ -33,6 +33,7 @@
       70,
       71,
       72
-    ]
+    ],
+    "ov13b10_flip_commit": "bf5fecab4fa1d8809390cc368b416027c4992cce"
   }
 }
