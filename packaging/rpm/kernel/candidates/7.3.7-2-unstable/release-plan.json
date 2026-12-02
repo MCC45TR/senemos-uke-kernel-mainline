@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "package": "senemos-uke-linux-kernel-mainline-unstable",
+  "channel": "uke-linux-unstable",
+  "parent": {
+    "build": 11420355,
+    "version": "7.3.7-1",
+    "srpm_sha256": "5617d04f968b8a8bebb4ec545710564bc49986fcb781bca154f04cfb04e43ef1"
+  },
+  "full_release": 2,
+  "camera": {
+    "member": "uke-camera-disjoint-rdi-737.tar.xz",
+    "sha256": "46662529d24e0819ea352d0b51b86d89b627489d84bf591849a3d551695d7cf0"
+  }
+}

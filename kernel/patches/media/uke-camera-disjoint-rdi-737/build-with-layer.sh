@@ -1,6 +1,6 @@
 #!/usr/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Apply the OV13B10 crop series for the wrapped command, then restore.
+# Apply the Uke CAMSS route ordering for the wrapped command, then restore.
 set -Eeuo pipefail
 export LC_ALL=C
 [[ $# -ge 3 ]]
