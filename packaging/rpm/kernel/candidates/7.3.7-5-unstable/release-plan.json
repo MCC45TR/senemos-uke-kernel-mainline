@@ -10,7 +10,7 @@
   "full_release": 5,
   "camera": {
     "member": "uke-camera-rear-lens-737.tar.xz",
-    "sha256": "9b114c9fcf7e08c345c8b4fd51d4cf272e961f8debfa710491007104dd2d7856",
+    "sha256": "7fb2d4c57e9fa9bd2862cc206f6951e69295e707704423e06a60a641b6fbc04d",
     "rear_lens_source_check": 11421790
   }
 }

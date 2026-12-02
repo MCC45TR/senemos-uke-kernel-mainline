@@ -13,7 +13,7 @@
  Source524: uke-camera-rear-flash-737.tar.xz
  %global uke_camera_flash_order_737_sha256 ddabcdcf389ecfb7ec0073f63de5b6f33b0b658ad3b65891fabb0b9cb82c405c
  Source525: uke-camera-flash-order-and-nvmem-737.tar.xz
-+%global uke_camera_rear_lens_737_sha256 9b114c9fcf7e08c345c8b4fd51d4cf272e961f8debfa710491007104dd2d7856
++%global uke_camera_rear_lens_737_sha256 7fb2d4c57e9fa9bd2862cc206f6951e69295e707704423e06a60a641b6fbc04d
 +Source526: uke-camera-rear-lens-737.tar.xz
  
  %description
