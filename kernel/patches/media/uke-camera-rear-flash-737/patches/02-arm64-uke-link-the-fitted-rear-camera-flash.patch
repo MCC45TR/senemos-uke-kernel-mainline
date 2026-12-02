@@ -1,0 +1,79 @@
+--- a/arch/arm64/kernel/uke-camera-stream-dt.h
++++ b/arch/arm64/kernel/uke-camera-stream-dt.h
+@@ -4,6 +4,8 @@
+ 
+ #define UKE_STREAM_CAMSS "/soc/" UKE_CAMSS_NATIVE
+ #define UKE_REAR_STREAM_SENSOR "/soc/i2c@ac15000/i2c-bus@1/camera@10"
++#define UKE_REAR_FLASH_CONTROLLER "/soc/qcom,spmi@c42d000/qcom,pmxr2230@1/led-controller@ee00"
++#define UKE_REAR_FLASH_FDT_RESERVE 256
+ #define UKE_FRONT_STREAM_SENSOR UKE_FRONT_BUS "/camera@10"
+ #define UKE_REAR_STREAM_COMPATIBLE "xiaomi,uke-ov13b10"
+ #define UKE_REAR_ID_COMPATIBLE "xiaomi,uke-rear-camera-identify"
+@@ -106,6 +108,58 @@
+ 	return fdt_setprop_string(fdt, sensor, "compatible", route->compatible);
+ }
+ 
++static int UKE_INIT uke_camera_link_rear_flash(void *fdt)
++{
++	const fdt32_t *channels;
++	int rear, controller, lamp, len, ret;
++	uint32_t phandle;
++
++	rear = fdt_path_offset(fdt, UKE_REAR_STREAM_SENSOR);
++	controller = fdt_path_offset(fdt, UKE_REAR_FLASH_CONTROLLER);
++	if (!uke_camss_available(fdt, rear) || !uke_camss_available(fdt, controller) ||
++	    fdt_node_check_compatible(fdt, controller, "qcom,pm8350c-flash-led"))
++		return 0;
++
++	lamp = fdt_subnode_offset(fdt, controller, "led-0");
++	if (!uke_camss_available(fdt, lamp) || fdt_getprop(fdt, rear, "flash-leds", NULL) ||
++	    fdt_getprop(fdt, lamp, "flash-max-microamp", NULL) ||
++	    fdt_getprop(fdt, lamp, "flash-max-timeout-us", NULL))
++		return 0;
++
++	channels = fdt_getprop(fdt, lamp, "led-sources", &len);
++	if (!channels || len != 2 * sizeof(*channels) ||
++	    fdt32_to_cpu(channels[0]) != 1 || fdt32_to_cpu(channels[1]) != 4 ||
++	    !uke_front_u32(fdt, lamp, "led-max-microamp", 20000) ||
++	    !uke_front_bytes(fdt, lamp, "label", "uke:white:torch", sizeof("uke:white:torch")))
++		return 0;
++
++	/* Four cells and their property names fit without growing the blob. */
++	if (fdt_totalsize(fdt) - fdt_off_dt_strings(fdt) - fdt_size_dt_strings(fdt) <
++	    UKE_REAR_FLASH_FDT_RESERVE)
++		return 0;
++
++	phandle = fdt_get_phandle(fdt, lamp);
++	if (phandle && fdt_node_offset_by_phandle(fdt, phandle) != lamp)
++		return 0;
++	if (!phandle) {
++		ret = fdt_generate_phandle(fdt, &phandle);
++		if (ret)
++			return ret;
++		ret = fdt_setprop_u32(fdt, lamp, "phandle", phandle);
++		if (ret)
++			return ret;
++	}
++
++	ret = fdt_setprop_u32(fdt, lamp, "flash-max-timeout-us", 300000);
++	if (ret)
++		return ret;
++	ret = fdt_setprop_u32(fdt, lamp, "flash-max-microamp", 500000);
++	if (ret)
++		return ret;
++	rear = fdt_path_offset(fdt, UKE_REAR_STREAM_SENSOR);
++	return fdt_setprop_u32(fdt, rear, "flash-leds", phandle);
++}
++
+ static int UKE_INIT uke_camera_stream_graph(void *fdt, bool rear, bool front)
+ {
+ 	bool wanted[] = { rear, front };
+@@ -146,6 +200,8 @@
+ 			return ret;
+ 		phandle += 2;
+ 	}
++	if (IS_ENABLED(CONFIG_V4L2_FLASH_LED_CLASS) && wanted[0])
++		return uke_camera_link_rear_flash(fdt);
+ 	return 0;
+ }
+ 

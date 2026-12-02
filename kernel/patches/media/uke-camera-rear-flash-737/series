@@ -1,0 +1,2 @@
+patches/01-leds-qcom-preserve-uke-torch-steps-with-flash.patch
+patches/02-arm64-uke-link-the-fitted-rear-camera-flash.patch
