@@ -1,0 +1,83 @@
+From: Uke Linux maintainers <75160848+MCC45TR@users.noreply.github.com>
+Subject: [PATCH] media: qcom: camss: prefer disjoint initial Uke RDI routes
+
+The fitted Uke cameras enter CSIPHY4 and CSIPHY1. The current link order
+presents CSID0 and VFE0 first on both routes. A simple media graph client
+therefore tries to acquire one video entity for two capture pipelines.
+
+List the CSID1 and VFE1 alternatives first for the rear input. Keep the
+complete switchable crossbar and leave the other input order intact.
+
+Signed-off-by: Uke Linux maintainers <75160848+MCC45TR@users.noreply.github.com>
+
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -4923,6 +4923,15 @@
+ }
+ 
+ /*
++ * Uke wires its rear sensor to PHY 1 and its front sensor to PHY 4.
++ * List separate default RDI routes first, keeping every crossbar link.
++ */
++static int camss_uke_link_order(int index, bool prefer_secondary)
++{
++	return prefer_secondary && index < 2 ? 1 - index : index;
++}
++
++/*
+  * camss_link_entities - Register subdev nodes and create links
+  * @camss: CAMSS device
+  *
+@@ -4930,20 +4939,26 @@
+  */
+ static int camss_link_entities(struct camss *camss)
+ {
++	bool uke_dual_camera = camss->res->version == CAMSS_7675 &&
++			       of_machine_is_compatible("xiaomi,uke") &&
++			       !camss->ispif && camss->res->csiphy_num > 4 &&
++			       camss->res->csid_num > 1 && camss->res->vfe_num > 1;
+ 	int i, j, k;
+ 	int ret;
+ 
+ 	for (i = 0; i < camss->res->csiphy_num; i++) {
+ 		for (j = 0; j < camss->res->csid_num; j++) {
++			int csid = camss_uke_link_order(j, uke_dual_camera && i == 1);
++
+ 			ret = media_create_pad_link(&camss->csiphy[i].subdev.entity,
+ 						    MSM_CSIPHY_PAD_SRC,
+-						    &camss->csid[j].subdev.entity,
++						    &camss->csid[csid].subdev.entity,
+ 						    MSM_CSID_PAD_SINK,
+ 						    0);
+ 			if (ret < 0) {
+ 				camss_link_err(camss,
+ 					       camss->csiphy[i].subdev.entity.name,
+-					       camss->csid[j].subdev.entity.name,
++					       camss->csid[csid].subdev.entity.name,
+ 					       ret);
+ 				return ret;
+ 			}
+@@ -5005,10 +5020,12 @@
+ 				}
+ 	} else {
+ 		for (i = 0; i < camss->res->csid_num; i++)
+-			for (k = 0; k < camss->res->vfe_num; k++)
+-				for (j = 0; j < camss->vfe[k].res->line_num; j++) {
++			for (k = 0; k < camss->res->vfe_num; k++) {
++				int vfe_index = camss_uke_link_order(k, uke_dual_camera && i == 1);
++
++				for (j = 0; j < camss->vfe[vfe_index].res->line_num; j++) {
+ 					struct v4l2_subdev *csid = &camss->csid[i].subdev;
+-					struct v4l2_subdev *vfe = &camss->vfe[k].line[j].subdev;
++					struct v4l2_subdev *vfe = &camss->vfe[vfe_index].line[j].subdev;
+ 
+ 					ret = media_create_pad_link(&csid->entity,
+ 								    MSM_CSID_PAD_FIRST_SRC + j,
+@@ -5022,6 +5039,7 @@
+ 						return ret;
+ 					}
+ 				}
++			}
+ 	}
+ 
+ 	return 0;
