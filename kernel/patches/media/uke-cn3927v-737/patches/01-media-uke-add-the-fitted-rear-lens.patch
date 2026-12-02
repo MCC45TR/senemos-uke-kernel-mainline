@@ -173,19 +173,6 @@ index 0000000..01ee3c0
 +	return fdt_setprop_string(fdt, lens, "status", "okay");
 +}
 +#endif
-diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
-index d04bd57..a4bd721 100644
---- a/drivers/media/i2c/Makefile
-+++ b/drivers/media/i2c/Makefile
-@@ -174,3 +174,8 @@ obj-$(CONFIG_VIDEO_VPX3220) += vpx3220.o
- obj-$(CONFIG_VIDEO_WM8739) += wm8739.o
- obj-$(CONFIG_VIDEO_WM8775) += wm8775.o
- obj-$(CONFIG_VIDEO_INTEL_CVS) += cvs/
-+
-+# The Uke lens follows the fitted built-in OV13B10 and its EEPROM provider.
-+ifeq ($(CONFIG_SM_CAMCC_7675)$(CONFIG_VIDEO_OV13B10)$(CONFIG_NVMEM)$(CONFIG_REGMAP_I2C),yyyy)
-+obj-$(CONFIG_VIDEO_QCOM_CAMSS) += uke-cn3927v.o
-+endif
 diff --git a/drivers/media/i2c/cn3927v-transport.h b/drivers/media/i2c/cn3927v-transport.h
 new file mode 100644
 index 0000000..1db1616
@@ -723,3 +710,14 @@ index 0000000..773b1e6
 +
 +MODULE_DESCRIPTION("Fitted Uke CN3927V camera lens actuator");
 +MODULE_LICENSE("GPL");
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -177,3 +177,8 @@
+ 
+ obj-$(CONFIG_SM_CAMCC_7675) += uke-front-camera-id.o
+ obj-$(CONFIG_SM_CAMCC_7675) += uke-rear-camera-id.o
++
++# The Uke lens follows the fitted built-in OV13B10 and its EEPROM provider.
++ifeq ($(CONFIG_SM_CAMCC_7675)$(CONFIG_VIDEO_OV13B10)$(CONFIG_NVMEM)$(CONFIG_REGMAP_I2C),yyyy)
++obj-$(CONFIG_VIDEO_QCOM_CAMSS) += uke-cn3927v.o
++endif
