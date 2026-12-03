@@ -1,44 +1,23 @@
 # WCN6750 group frame security header (Linux 7.3.6)
 
-Date: 3 December 2026.
+Some WCN6750 firmware leaves the copied CCMP or GCMP header all zero for
+decrypted group data. The header is needed for group key selection and
+packet number validation in mac80211.
 
-## Problem
+This layer rebuilds the all-zero copy for the native-Wi-Fi and Ethernet
+decapsulation paths using valid MPDU metadata. It preserves the Key ID
+bits from the full octet and clears per-packet receive state so group
+packets continue through mac80211's replay checks. The metadata operation
+is available only on WCN6750.
 
-On the Xiaomi Pad 7 (WCN6750, firmware WLAN.MSL.3.0-00642) every broadcast and
-multicast data frame was dropped. The hardware decrypts these frames and the
-payload is correct, but the CCMP/GCMP header in the rx_hdr TLV is zero.
-mac80211 keeps that header for group frames, reads key index 0 from it, finds
-no group key with that index and drops the frame (`RX_DROP_U_UNPROTECTED`).
+Use the exact Linux 7.3.6 inputs after the Uke WLAN PPDU layer from the
+7.3.6-53 source package. Run
+`build-with-layer.sh KERNEL_TREE LAYER_DIRECTORY COMMAND [ARG...]`
+to apply and verify the changes for one command. The wrapper restores
+the source at exit.
 
-Effect: the tablet does not see ARP requests or mDNS. Other hosts reach it
-only after the tablet has sent something to them first; its own connections,
-including the internet, work.
+The QCA6750 field definition documents the full Key ID octet in the
+MPDU start descriptor. [MiCode QCA6750 source](https://github.com/MiCode/vendor_qcom_opensource_wlan/blob/2825b01e22ac3e16345c12e6c85549188e2e765e/fw-api/hw/qca6750/v1/rx_mpdu_start.h#L1257-L1273)
 
-## Change
-
-`01-*.patch` adds an optional `rx_desc_get_crypto_info` hardware op (WCN6750
-uses the QCN9074 descriptor layout) that reads the packet number and key
-index from the MPDU start TLV. For decrypted group frames whose CCMP/GCMP
-header lacks the Ext IV bit, which is always set in a real header, the header
-is rebuilt from those values. Unicast frames, frames with a valid header and
-other cipher types are not touched. mac80211's replay check then works on the
-hardware's own packet number.
-
-## Validation
-
-Xiaomi Pad 7, Fedora Rawhide KDE, 7.3.6-53 with this patch (unofficial COPR
-test builds):
-
-| | Before | After |
-|---|---|---|
-| Broadcast/multicast frames received, 15 s (COPR 11411716) | 0 | 31 |
-| Multicast ping from another host | no reply | answered |
-| UDP broadcasts from a laptop on the same AP, 3 Dec 2026 | - | 20 of 20 |
-
-Not tested: a group key rekey by the access point, GCMP networks, other
-firmware versions, POCO Pad X1.
-
-## Development note
-
-The analysis, patch and tests were prepared with the AI assistant Claude Code
-(Anthropic).
+The revised layer has host-side source validation. Physical group key
+rotation, GCMP and POCO Pad X1 validation remain open.

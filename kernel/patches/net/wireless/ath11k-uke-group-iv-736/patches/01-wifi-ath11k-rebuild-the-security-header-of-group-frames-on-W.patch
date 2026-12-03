@@ -1,53 +1,47 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
-Date: Tue, 1 Dec 2026 02:37:12 +0530
-Subject: [PATCH] wifi: ath11k: rebuild the security header of group frames on
- WCN6750
+From: MCC45TR <75160848+MCC45TR@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 11:43:36 +0300
+Subject: [PATCH] wifi: ath11k: validate WCN6750 group IV recovery metadata
 
-On the Xiaomi Pad 7 (WCN6750, WLAN.MSL.3.0-00642) every broadcast and
-multicast data frame is dropped. The frames are decrypted by the
-hardware and the payload is correct, but the security header in the
-rx_hdr TLV is zero:
-
-  08 62 00 00 ff ff ff ff ff ff 60 a4 ... e0 20 00 00 00 00 00 00 00 00
-
-Group frames keep that header for the replay check in mac80211. It reads
-key index 0 from it, finds no group key with that index and drops the
-frame as RX_DROP_U_UNPROTECTED. The tablet cannot answer ARP requests,
-so other hosts reach it only after it contacts them first.
-
-The MPDU start TLV has the packet number and the key index of these
-frames. Rebuild the header from it when the Ext IV bit, which is always
-set in a CCMP or GCMP header, is missing.
-
-Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
 ---
- drivers/net/wireless/ath/ath11k/dp_rx.c | 45 +++++++++++++++++++++++++
- drivers/net/wireless/ath/ath11k/hw.c    | 17 ++++++++++
+ drivers/net/wireless/ath/ath11k/dp_rx.c | 64 ++++++++++++++++++++++++-
+ drivers/net/wireless/ath/ath11k/hw.c    | 20 ++++++++
  drivers/net/wireless/ath/ath11k/hw.h    |  3 ++
- 3 files changed, 65 insertions(+)
+ 3 files changed, 86 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/net/wireless/ath/ath11k/dp_rx.c b/drivers/net/wireless/ath/ath11k/dp_rx.c
-index c19dc0e..8e8b4a2 100644
+index c19dc0e..c5ede89 100644
 --- a/drivers/net/wireless/ath/ath11k/dp_rx.c
 +++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
-@@ -2237,6 +2237,48 @@ ath11k_dp_rx_h_find_peer(struct ath11k_base *ab, struct sk_buff *msdu)
+@@ -8,6 +8,7 @@
+ #include <linux/ieee80211.h>
+ #include <linux/kernel.h>
+ #include <linux/skbuff.h>
++#include <linux/string.h>
+ #include "core.h"
+ #include "debug.h"
+ #include "debugfs_htt_stats.h"
+@@ -2237,6 +2238,61 @@ ath11k_dp_rx_h_find_peer(struct ath11k_base *ab, struct sk_buff *msdu)
  	return peer;
  }
  
 +/*
-+ * WCN6750 firmware WLAN.MSL.3.0 leaves the security header of group addressed
-+ * frames zero in the rx_hdr TLV. mac80211 needs it to select the key and to
-+ * check for replays, so rebuild it from the MPDU start TLV.
++ * Some WCN6750 firmware leaves an all-zero CCMP/GCMP header in the
++ * copied 802.11 header. Rebuild that copy from the validated MPDU
++ * metadata so mac80211 can select the GTK and check the packet number.
 + */
 +static void ath11k_dp_rx_h_fill_group_iv(struct ath11k_base *ab,
-+					 struct hal_rx_desc *rx_desc,
-+					 enum hal_encrypt_type enctype)
++					struct hal_rx_desc *rx_desc,
++					enum hal_encrypt_type enctype)
 +{
-+	struct ieee80211_hdr *hdr = (void *)ath11k_dp_rx_h_80211_hdr(ab, rx_desc);
-+	u8 *iv = (u8 *)hdr + ieee80211_hdrlen(hdr->frame_control);
-+	u8 key_id;
++	const struct ath11k_hw_ops *ops = ab->hw_params.hw_ops;
++	struct ieee80211_hdr *hdr;
++	u8 key_id_octet, decap;
++	u8 *iv;
 +	u64 pn;
++
++	if (!ops->rx_desc_get_crypto_info)
++		return;
 +
 +	switch (enctype) {
 +	case HAL_ENCRYPT_TYPE_CCMP_128:
@@ -59,18 +53,27 @@ index c19dc0e..8e8b4a2 100644
 +		return;
 +	}
 +
-+	/* the Ext IV bit is always set in a CCMP or GCMP header */
-+	if (iv[3] & BIT(5))
++	decap = ath11k_dp_rx_h_msdu_start_decap_type(ab, rx_desc);
++	if (decap != DP_RX_DECAP_TYPE_NATIVE_WIFI &&
++	    decap != DP_RX_DECAP_TYPE_ETHERNET2_DIX)
 +		return;
 +
-+	if (!ab->hw_params.hw_ops->rx_desc_get_crypto_info ||
-+	    !ab->hw_params.hw_ops->rx_desc_get_crypto_info(rx_desc, &pn, &key_id))
++	if (!ops->rx_desc_get_crypto_info(rx_desc, &pn, &key_id_octet))
++		return;
++
++	hdr = (void *)ath11k_dp_rx_h_80211_hdr(ab, rx_desc);
++	if (!ieee80211_is_data_present(hdr->frame_control) ||
++	    !ieee80211_has_protected(hdr->frame_control))
++		return;
++
++	iv = (u8 *)hdr + ieee80211_hdrlen(hdr->frame_control);
++	if (memchr_inv(iv, 0, IEEE80211_CCMP_HDR_LEN))
 +		return;
 +
 +	iv[0] = pn;
 +	iv[1] = pn >> 8;
 +	iv[2] = 0;
-+	iv[3] = BIT(5) | (key_id & 0x3) << 6;
++	iv[3] = BIT(5) | (key_id_octet & GENMASK(7, 6));
 +	iv[4] = pn >> 16;
 +	iv[5] = pn >> 24;
 +	iv[6] = pn >> 32;
@@ -80,7 +83,19 @@ index c19dc0e..8e8b4a2 100644
  static void ath11k_dp_rx_h_mpdu(struct ath11k *ar,
  				struct sk_buff *msdu,
  				struct hal_rx_desc *rx_desc,
-@@ -2301,6 +2343,9 @@ static void ath11k_dp_rx_h_mpdu(struct ath11k *ar,
+@@ -2283,7 +2339,10 @@ static void ath11k_dp_rx_h_mpdu(struct ath11k *ar,
+ 			     RX_FLAG_MMIC_ERROR |
+ 			     RX_FLAG_DECRYPTED |
+ 			     RX_FLAG_IV_STRIPPED |
+-			     RX_FLAG_MMIC_STRIPPED);
++			     RX_FLAG_MIC_STRIPPED |
++			     RX_FLAG_ICV_STRIPPED |
++			     RX_FLAG_MMIC_STRIPPED |
++			     RX_FLAG_PN_VALIDATED);
+ 
+ 	if (err_bitmap & DP_RX_MPDU_ERR_FCS)
+ 		rx_status->flag |= RX_FLAG_FAILED_FCS_CRC;
+@@ -2301,6 +2360,9 @@ static void ath11k_dp_rx_h_mpdu(struct ath11k *ar,
  					   RX_FLAG_PN_VALIDATED;
  	}
  
@@ -91,33 +106,36 @@ index c19dc0e..8e8b4a2 100644
  	ath11k_dp_rx_h_undecap(ar, msdu, rx_desc,
  			       enctype, rx_status, is_decrypted);
 diff --git a/drivers/net/wireless/ath/ath11k/hw.c b/drivers/net/wireless/ath/ath11k/hw.c
-index 93f9a03..6d452d6 100644
+index 93f9a03..f86c326 100644
 --- a/drivers/net/wireless/ath/ath11k/hw.c
 +++ b/drivers/net/wireless/ath/ath11k/hw.c
-@@ -426,6 +426,22 @@ static u8 ath11k_hw_qcn9074_rx_desc_get_l3_pad_bytes(struct hal_rx_desc *desc)
+@@ -426,6 +426,25 @@ static u8 ath11k_hw_qcn9074_rx_desc_get_l3_pad_bytes(struct hal_rx_desc *desc)
  			 __le16_to_cpu(desc->u.qcn9074.msdu_end.info4));
  }
  
 +static bool ath11k_hw_qcn9074_rx_desc_get_crypto_info(struct hal_rx_desc *desc,
-+						      u64 *pn, u8 *key_id)
++						      u64 *pn, u8 *key_id_octet)
 +{
-+	struct rx_mpdu_start_qcn9074 *start = &desc->u.qcn9074.mpdu_start;
++	const struct rx_mpdu_start_qcn9074 *start = &desc->u.qcn9074.mpdu_start;
++	u32 info11 = __le32_to_cpu(start->info11);
++	u32 valid = RX_MPDU_START_INFO11_MPDU_FCTRL_VALID |
++		    RX_MPDU_START_INFO11_ENCRYPT_INFO_VALID;
 +
-+	if (!(__le32_to_cpu(start->info11) &
-+	      RX_MPDU_START_INFO11_ENCRYPT_INFO_VALID))
++	if ((info11 & valid) != valid ||
++	    !(__le16_to_cpu(start->info10) & RX_MPDU_START_INFO10_AST_LOOKUP_VALID))
 +		return false;
 +
 +	*pn = __le32_to_cpu(start->pn[0]) |
 +	      (u64)(__le32_to_cpu(start->pn[1]) & 0xffff) << 32;
-+	*key_id = FIELD_GET(RX_MPDU_START_INFO12_KEY_ID,
-+			    __le32_to_cpu(start->info12));
++	*key_id_octet = FIELD_GET(RX_MPDU_START_INFO12_KEY_ID,
++				  __le32_to_cpu(start->info12));
 +	return true;
 +}
 +
  static u8 *ath11k_hw_qcn9074_rx_desc_get_hdr_status(struct hal_rx_desc *desc)
  {
  	return desc->u.qcn9074.hdr_status;
-@@ -1110,6 +1126,7 @@ const struct ath11k_hw_ops wcn6750_ops = {
+@@ -1110,6 +1129,7 @@ const struct ath11k_hw_ops wcn6750_ops = {
  	.rx_desc_get_last_msdu = ath11k_hw_qcn9074_rx_desc_get_last_msdu,
  	.rx_desc_get_l3_pad_bytes = ath11k_hw_qcn9074_rx_desc_get_l3_pad_bytes,
  	.rx_desc_get_hdr_status = ath11k_hw_qcn9074_rx_desc_get_hdr_status,
@@ -126,19 +144,16 @@ index 93f9a03..6d452d6 100644
  	.rx_desc_get_encrypt_type = ath11k_hw_qcn9074_rx_desc_get_encrypt_type,
  	.rx_desc_get_decap_type = ath11k_hw_qcn9074_rx_desc_get_decap_type,
 diff --git a/drivers/net/wireless/ath/ath11k/hw.h b/drivers/net/wireless/ath/ath11k/hw.h
-index 4996536..6e402ec 100644
+index 4996536..6729c63 100644
 --- a/drivers/net/wireless/ath/ath11k/hw.h
 +++ b/drivers/net/wireless/ath/ath11k/hw.h
 @@ -245,6 +245,9 @@ struct ath11k_hw_ops {
  	bool (*rx_desc_get_last_msdu)(struct hal_rx_desc *desc);
  	u8 (*rx_desc_get_l3_pad_bytes)(struct hal_rx_desc *desc);
  	u8 *(*rx_desc_get_hdr_status)(struct hal_rx_desc *desc);
-+	/* optional: packet number and key index of the received MPDU */
++	/* Optional packet number and full key ID octet of the received MPDU. */
 +	bool (*rx_desc_get_crypto_info)(struct hal_rx_desc *desc, u64 *pn,
-+					u8 *key_id);
++					u8 *key_id_octet);
  	bool (*rx_desc_encrypt_valid)(struct hal_rx_desc *desc);
  	u32 (*rx_desc_get_encrypt_type)(struct hal_rx_desc *desc);
  	u8 (*rx_desc_get_decap_type)(struct hal_rx_desc *desc);
--- 
-2.43.0
-
