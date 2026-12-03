@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MCC45TR <75160848+MCC45TR@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 10:22:59 +0300
+Subject: [PATCH] ASoC: fs19xx: require running protection for live elevated
+ gain writes
+
+---
+ sound/soc/codecs/fs19xx.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/codecs/fs19xx.c b/sound/soc/codecs/fs19xx.c
+index db27826..591befa 100644
+--- a/sound/soc/codecs/fs19xx.c
++++ b/sound/soc/codecs/fs19xx.c
+@@ -349,8 +349,17 @@ static int fs19xx_set_volume_reg(struct fs19xx_priv *fs19xx, unsigned int volume
+ 	/* Enforce the ceiling at the final hardware writer, including future callers. */
+ 	if (volume > fs19xx->volume_limit)
+ 		return -ERANGE;
+-	if (volume > FS19XX_VOL_DEFAULT && !q6apm_fs19xx_configured())
+-		return -EACCES;
++	if (volume > FS19XX_VOL_DEFAULT) {
++		/*
++		 * Muted setup requires a configured graph. Live writes
++		 * require the protected graph to be running.
++		 */
++		bool ready = fs19xx->unmuted ?
++			q6apm_fs19xx_running() : q6apm_fs19xx_configured();
++
++		if (!ready)
++			return -EACCES;
++	}
+ 	return regmap_write(fs19xx->regmap, FS19XX_REG_VOLCTRL,
+ 			    (volume << 8) | 0x00c0);
+ }
