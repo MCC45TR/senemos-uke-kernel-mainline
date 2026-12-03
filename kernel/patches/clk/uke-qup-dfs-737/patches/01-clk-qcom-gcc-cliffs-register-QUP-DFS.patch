@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 22:09:56 +0530
+Subject: [PATCH] clk: qcom: gcc-cliffs: register the QUP serial engine clocks
+ as DFS
+
+The boot firmware leaves DFS enabled on the QUP serial engine RCGs.
+GENI then selects the source clock with a DFS perf level, but
+gcc-cliffs registers these RCGs with the static frequency table. GENI
+builds its clock table from that list, so it passes a list position
+instead of a hardware perf level.
+
+On Uke, QUP0 SE4 reports DFS levels 19.2, 32, 48, 64, 96, 100 and
+120 MHz. A 19.2 MHz SPI request selects position 2 in the static list
+and the hardware runs perf level 2 at 48 MHz. The touchscreen reads a
+5434-byte frame in 1.22 ms instead of the 2.5 ms of stock Android.
+
+Register the QUP RCGs as DFS RCGs as other Qualcomm GCC drivers do.
+clk_rcg2_enable_dfs() leaves an RCG unchanged if DFS is disabled.
+Add the regmap vdd vote callbacks to the DFS clock operations, so a
+DFS RCG keeps the vote of its static counterpart.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ drivers/clk/qcom/clk-rcg2.c   |  4 ++++
+ drivers/clk/qcom/gcc-cliffs.c | 24 ++++++++++++++++++++++++
+ 2 files changed, 28 insertions(+)
+
+diff --git a/drivers/clk/qcom/clk-rcg2.c b/drivers/clk/qcom/clk-rcg2.c
+index 3b203b9..aad834d 100644
+--- a/drivers/clk/qcom/clk-rcg2.c
++++ b/drivers/clk/qcom/clk-rcg2.c
+@@ -1742,6 +1742,10 @@ clk_rcg2_dfs_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+ }
+ 
+ static const struct clk_ops clk_rcg2_dfs_ops = {
++	.prepare = clk_prepare_regmap,
++	.unprepare = clk_unprepare_regmap,
++	.pre_rate_change = clk_pre_change_regmap,
++	.post_rate_change = clk_post_change_regmap,
+ 	.is_enabled = clk_rcg2_is_enabled,
+ 	.get_parent = clk_rcg2_get_parent,
+ 	.determine_rate = clk_rcg2_dfs_determine_rate,
+diff --git a/drivers/clk/qcom/gcc-cliffs.c b/drivers/clk/qcom/gcc-cliffs.c
+index f4bafbe..094651d 100644
+--- a/drivers/clk/qcom/gcc-cliffs.c
++++ b/drivers/clk/qcom/gcc-cliffs.c
+@@ -3122,8 +3122,32 @@ static const struct regmap_config gcc_cliffs_regmap_config = {
+ 	.fast_io = true,
+ };
+ 
++static const struct clk_rcg_dfs_data gcc_cliffs_dfs_clocks[] = {
++	DEFINE_RCG_DFS(gcc_qupv3_wrap0_s0_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap0_s1_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap0_s3_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap0_s4_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap0_s5_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap0_s6_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap0_s7_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap1_s0_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap1_s1_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap1_s2_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap1_s3_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap1_s4_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap1_s5_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap1_s6_clk_src),
++	DEFINE_RCG_DFS(gcc_qupv3_wrap1_s7_clk_src),
++};
++
++static const struct qcom_cc_driver_data gcc_cliffs_driver_data = {
++	.dfs_rcgs = gcc_cliffs_dfs_clocks,
++	.num_dfs_rcgs = ARRAY_SIZE(gcc_cliffs_dfs_clocks),
++};
++
+ static const struct qcom_cc_desc gcc_cliffs_desc = {
+ 	.config = &gcc_cliffs_regmap_config,
++	.driver_data = &gcc_cliffs_driver_data,
+ 	.clk_regulators = gcc_cliffs_regulators,
+ 	.num_clk_regulators = ARRAY_SIZE(gcc_cliffs_regulators),
+ 	.clks = gcc_cliffs_clocks,
+-- 
+2.43.0
+
