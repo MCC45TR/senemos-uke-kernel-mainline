@@ -1,0 +1,137 @@
+Subject: [PATCH] clk: qcom: rcg2: validate DFS levels and register reads
+
+Reject active levels beyond the provisioned hardware table, and do
+not derive an active rate after an unsuccessful register read.
+Preserve read errors during enumeration and publish the rate table
+only after every entry has been read successfully.
+
+---
+diff --git a/drivers/clk/qcom/clk-rcg2.c b/drivers/clk/qcom/clk-rcg2.c
+index 02f20d1..f733ec5 100644
+--- a/drivers/clk/qcom/clk-rcg2.c
++++ b/drivers/clk/qcom/clk-rcg2.c
+@@ -1606,16 +1606,18 @@ const struct clk_ops clk_rcg2_shared_no_init_park_ops = {
+ EXPORT_SYMBOL_GPL(clk_rcg2_shared_no_init_park_ops);
+ 
+ /* Common APIs to be used for DFS based RCGR */
+-static void clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
+-				       struct freq_tbl *f)
++static int clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
++				      struct freq_tbl *f)
+ {
+ 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+ 	struct clk_hw *p;
+ 	unsigned long prate = 0;
+ 	u32 val, mask, cfg, mode, src;
+-	int i, num_parents;
++	int i, num_parents, ret;
+ 
+-	regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + SE_PERF_DFSR(l), &cfg);
++	ret = regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + SE_PERF_DFSR(l), &cfg);
++	if (ret)
++		return ret;
+ 
+ 	mask = BIT(rcg->hid_width) - 1;
+ 	f->pre_div = 1;
+@@ -1638,13 +1640,17 @@ static void clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
+ 	mode >>= CFG_MODE_SHIFT;
+ 	if (mode) {
+ 		mask = BIT(rcg->mnd_width) - 1;
+-		regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + SE_PERF_M_DFSR(l),
+-			    &val);
++		ret = regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + SE_PERF_M_DFSR(l),
++				  &val);
++		if (ret)
++			return ret;
+ 		val &= mask;
+ 		f->m = val;
+ 
+-		regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + SE_PERF_N_DFSR(l),
+-			    &val);
++		ret = regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + SE_PERF_N_DFSR(l),
++				  &val);
++		if (ret)
++			return ret;
+ 		val = ~val;
+ 		val &= mask;
+ 		val += f->m;
+@@ -1652,21 +1658,27 @@ static void clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
+ 	}
+ 
+ 	f->freq = calc_rate(prate, f->m, f->n, mode, f->pre_div);
++	return 0;
+ }
+ 
+ static int clk_rcg2_dfs_populate_freq_table(struct clk_rcg2 *rcg)
+ {
+ 	struct freq_tbl *freq_tbl;
+-	int i;
++	int i, ret;
+ 
+ 	/* Allocate space for 1 extra since table is NULL terminated */
+ 	freq_tbl = kzalloc_objs(*freq_tbl, MAX_PERF_LEVEL + 1);
+ 	if (!freq_tbl)
+ 		return -ENOMEM;
+-	rcg->freq_tbl = freq_tbl;
+ 
+-	for (i = 0; i < MAX_PERF_LEVEL; i++)
+-		clk_rcg2_dfs_populate_freq(&rcg->clkr.hw, i, freq_tbl + i);
++	for (i = 0; i < MAX_PERF_LEVEL; i++) {
++		ret = clk_rcg2_dfs_populate_freq(&rcg->clkr.hw, i, freq_tbl + i);
++		if (ret) {
++			kfree(freq_tbl);
++			return ret;
++		}
++	}
++	rcg->freq_tbl = freq_tbl;
+ 
+ 	return 0;
+ }
+@@ -1695,10 +1707,14 @@ clk_rcg2_dfs_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+ 	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
+ 	u32 level, mask, cfg, m = 0, n = 0, mode, pre_div;
+ 
+-	regmap_read(rcg->clkr.regmap,
+-		    rcg->cmd_rcgr + SE_CMD_DFSR_OFFSET, &level);
++	if (regmap_read(rcg->clkr.regmap,
++			rcg->cmd_rcgr + SE_CMD_DFSR_OFFSET, &level))
++		return 0;
++
+ 	level &= GENMASK(4, 1);
+ 	level >>= 1;
++	if (level >= MAX_PERF_LEVEL)
++		return 0;
+ 
+ 	if (rcg->freq_tbl)
+ 		return rcg->freq_tbl[level].freq;
+@@ -1710,8 +1726,9 @@ clk_rcg2_dfs_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+ 	 * in determine_rate because we can't guarantee the parents
+ 	 * will be registered with the framework until then.
+ 	 */
+-	regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + SE_PERF_DFSR(level),
+-		    &cfg);
++	if (regmap_read(rcg->clkr.regmap, rcg->cmd_rcgr + SE_PERF_DFSR(level),
++			&cfg))
++		return 0;
+ 
+ 	mask = BIT(rcg->hid_width) - 1;
+ 	pre_div = 1;
+@@ -1722,12 +1739,14 @@ clk_rcg2_dfs_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+ 	mode >>= CFG_MODE_SHIFT;
+ 	if (mode) {
+ 		mask = BIT(rcg->mnd_width) - 1;
+-		regmap_read(rcg->clkr.regmap,
+-			    rcg->cmd_rcgr + SE_PERF_M_DFSR(level), &m);
++		if (regmap_read(rcg->clkr.regmap,
++				rcg->cmd_rcgr + SE_PERF_M_DFSR(level), &m))
++			return 0;
+ 		m &= mask;
+ 
+-		regmap_read(rcg->clkr.regmap,
+-			    rcg->cmd_rcgr + SE_PERF_N_DFSR(level), &n);
++		if (regmap_read(rcg->clkr.regmap,
++				rcg->cmd_rcgr + SE_PERF_N_DFSR(level), &n))
++			return 0;
+ 		n = ~n;
+ 		n &= mask;
+ 		n += m;

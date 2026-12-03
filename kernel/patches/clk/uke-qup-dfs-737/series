@@ -1,1 +1,2 @@
 patches/01-clk-qcom-gcc-cliffs-register-QUP-DFS.patch
+patches/02-clk-qcom-rcg2-validate-DFS-reads.patch

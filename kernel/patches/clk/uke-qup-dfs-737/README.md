@@ -21,27 +21,23 @@ Qualcomm GCC drivers do. `clk_rcg2_enable_dfs()` leaves an RCG with DFS
 disabled unchanged. `clk_rcg2_dfs_ops` gains the regmap vdd vote callbacks of
 `clk_rcg2_ops`, so a DFS RCG keeps its CX vote.
 
-## Default enablement
+## Build integration
 
-This layer should be enabled in every Uke kernel build. Without it, all
-QUP SPI and I2C engines with DFS run at the wrong clock, and the
-touchscreen stops while a camera picture is on screen. A candidate spec
-enables it with one source archive of this directory and one wrapper line:
+Apply this series to the final cumulative Linux 7.3.7 sources before
+building Image. The input manifest includes Uke's existing video and
+camera clock gate changes. The wrapper verifies input and output hashes
+and restores the tree after the build command exits.
 
-```
-Source566: uke-qup-dfs-737.tar.xz
-
-qup_dfs_assets=$PWD/native-generated/uke-qup-dfs-737
-rm -rf "$qup_dfs_assets"
-mkdir "$qup_dfs_assets"
-tar -xJf "%{SOURCE566}" -C "$qup_dfs_assets"
-
-        bash "$qup_dfs_assets/build-with-layer.sh" "$PWD" "$qup_dfs_assets" \
+```sh
+bash build-with-layer.sh KERNEL_TREE LAYER_DIRECTORY COMMAND [ARG...]
 ```
 
-The input files are unchanged from 7.3.6-53 to 7.3.7-17.
+The DFS code rejects an invalid active performance level and stops on
+register read failures. It publishes the clock table after reading all
+entries successfully. The package build runs the source-based DFS check
+and verifies the Cliffs DFS table is linked into the AArch64 kernel.
 
-This source layer requires the listed kernel post-patch input files.
-Invoke `build-with-layer.sh KERNEL_TREE LAYER_DIRECTORY COMMAND [ARG...]`
-to apply it for a wrapped build command. The wrapper verifies both sets
-of hashes and restores the source after the command exits.
+The linked Xiaomi Pad 7 results are from [PR 75][pr]. POCO Pad X1
+runtime acceptance requires a fitted test.
+
+[pr]: https://github.com/MCC45TR/senemos-uke-kernel-mainline/pull/75
