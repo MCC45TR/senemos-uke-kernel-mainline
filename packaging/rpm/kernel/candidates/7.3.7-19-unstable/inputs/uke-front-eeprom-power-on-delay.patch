@@ -1,0 +1,281 @@
+diff --git a/Documentation/devicetree/bindings/eeprom/at24.yaml b/Documentation/devicetree/bindings/eeprom/at24.yaml
+index d436599..8b79289 100644
+--- a/Documentation/devicetree/bindings/eeprom/at24.yaml
++++ b/Documentation/devicetree/bindings/eeprom/at24.yaml
+@@ -217,12 +217,20 @@ properties:
+       supply. The driver votes before runtime resume and withdraws the
+       vote after power-off. The opted-in provider has no write callback.
+ 
++  vcc-power-on-delay-us:
++    minimum: 1
++    maximum: 20000
++    description:
++      Minimum settling time after enabling VCC before starting an access
++      through the read-only shared supply profile.
++
+   vcc-supply:
+     description:
+       phandle of the regulator that provides the supply voltage.
+ 
+ dependencies:
+   vcc-microvolt: [read-only, vcc-supply]
++  vcc-power-on-delay-us: [vcc-microvolt]
+ 
+ required:
+   - compatible
+diff --git a/drivers/nvmem/at24.c b/drivers/nvmem/at24.c
+index cc1bbd3..e8be70d 100644
+--- a/drivers/nvmem/at24.c
++++ b/drivers/nvmem/at24.c
+@@ -85,6 +85,7 @@ struct at24_data {
+ 	struct nvmem_device *nvmem;
+ 	struct regulator *vcc_reg;
+ 	u32 vcc_uV;
++	u32 vcc_power_on_delay_us;
+ 	int vcc_fault;
+ 	bool vcc_voltage_held;
+ 	bool vcc_io_active;
+diff --git a/native-profile/src/camera/eeprom/at24-vcc-readonly.h b/native-profile/src/camera/eeprom/at24-vcc-readonly.h
+index 630a410..427b5c2 100644
+--- a/native-profile/src/camera/eeprom/at24-vcc-readonly.h
++++ b/native-profile/src/camera/eeprom/at24-vcc-readonly.h
+@@ -5,11 +5,12 @@
+ 
+ static int at24_vcc_configure(struct device *dev, struct at24_data *at24, u32 flags)
+ {
+-	u32 voltage;
++	bool has_delay = device_property_present(dev, "vcc-power-on-delay-us");
++	u32 voltage, delay = 0;
+ 	int ret;
+ 
+ 	if (!device_property_present(dev, "vcc-microvolt"))
+-		return 0;
++		return has_delay ? -EINVAL : 0;
+ 	if (!(flags & AT24_FLAG_READONLY) ||
+ 	    !device_property_present(dev, "vcc-supply"))
+ 		return -EINVAL;
+@@ -18,6 +19,16 @@ static int at24_vcc_configure(struct device *dev, struct at24_data *at24, u32 fl
+ 		return ret;
+ 	if (!voltage || voltage > INT_MAX)
+ 		return -EINVAL;
++	if (has_delay) {
++		if (device_property_count_u32(dev, "vcc-power-on-delay-us") != 1)
++			return -EINVAL;
++		ret = device_property_read_u32(dev, "vcc-power-on-delay-us", &delay);
++		if (ret)
++			return ret;
++		if (!delay || delay > 20000)
++			return -EINVAL;
++	}
++	at24->vcc_power_on_delay_us = delay;
+ 	at24->vcc_uV = voltage;
+ 	return 0;
+ }
+@@ -42,8 +53,11 @@ static int at24_vcc_on(struct at24_data *at24)
+ 			WRITE_ONCE(at24->vcc_fault, rollback);
+ 		else
+ 			WRITE_ONCE(at24->vcc_voltage_held, false);
++		return ret;
+ 	}
+-	return ret;
++	if (at24->vcc_power_on_delay_us)
++		fsleep(at24->vcc_power_on_delay_us);
++	return 0;
+ }
+ 
+ static int at24_vcc_off(struct at24_data *at24)
+diff --git a/native-profile/src/camera/eeprom/uke-front-eeprom-dt.h b/native-profile/src/camera/eeprom/uke-front-eeprom-dt.h
+index ba1b6f9..97ef27d 100644
+--- a/native-profile/src/camera/eeprom/uke-front-eeprom-dt.h
++++ b/native-profile/src/camera/eeprom/uke-front-eeprom-dt.h
+@@ -7,6 +7,7 @@
+ #define UKE_FRONT_BUS UKE_FRONT_QUP "/i2c@880000"
+ #define UKE_FRONT_OLD UKE_FRONT_BUS "/qcom,eeprom1"
+ #define UKE_FRONT_NEW UKE_FRONT_BUS "/eeprom@51"
++#define UKE_FRONT_VCC_DELAY_US 1000
+ #define UKE_FRONT_L20 "/soc/rsc@17a00000/drv@2/rpmh-regulator-ldob20/regulator-pmxr2230-l20"
+ #define UKE_FRONT_TLMM "/soc/pinctrl@f000000"
+ #define UKE_FRONT_PIN UKE_FRONT_TLMM "/qupv3_se8_i2c_pins/"
+@@ -232,6 +233,10 @@ static int UKE_INIT uke_front_eeprom_graph(void *fdt)
+ 	for (i = 0; i < ARRAY_SIZE(forbidden); i++)
+ 		if (fdt_getprop(fdt, eeprom, forbidden[i], NULL))
+ 			return -FDT_ERR_BADVALUE;
++	if (fdt_getprop(fdt, eeprom, "vcc-power-on-delay-us", NULL) &&
++	    (!native ||
++	     !uke_front_u32(fdt, eeprom, "vcc-power-on-delay-us", UKE_FRONT_VCC_DELAY_US)))
++		return -FDT_ERR_BADVALUE;
+ 	if (native) {
+ 		if (!uke_front_bytes(fdt, eeprom, "read-only", "", 0) ||
+ 		    !uke_front_u32(fdt, eeprom, "vcc-supply", l20) ||
+@@ -285,6 +290,7 @@ static int UKE_INIT uke_front_eeprom_graph(void *fdt)
+ 	UKE_FRONT_SET(fdt_setprop_string(fdt, eeprom, "compatible", "atmel,24c64"));
+ 	UKE_FRONT_SET(fdt_setprop_u32(fdt, eeprom, "vcc-supply", l20));
+ 	UKE_FRONT_SET(fdt_setprop_u32(fdt, eeprom, "vcc-microvolt", 1800000));
++	UKE_FRONT_SET(fdt_setprop_u32(fdt, eeprom, "vcc-power-on-delay-us", UKE_FRONT_VCC_DELAY_US));
+ 	UKE_FRONT_SET(fdt_setprop_u32(fdt, eeprom, "size", 8192));
+ 	UKE_FRONT_SET(fdt_setprop_u32(fdt, eeprom, "address-width", 16));
+ 	UKE_FRONT_SET(fdt_setprop(fdt, eeprom, "read-only", NULL, 0));
+diff --git a/native-profile/tests/fixtures/at24-vcc-readonly-check.c b/native-profile/tests/fixtures/at24-vcc-readonly-check.c
+index e53e6fb..f15283e 100644
+--- a/native-profile/tests/fixtures/at24-vcc-readonly-check.c
++++ b/native-profile/tests/fixtures/at24-vcc-readonly-check.c
+@@ -27,7 +27,7 @@ struct i2c_client { struct device dev; struct at24_data *data; };
+ struct regulator { int unused; };
+ struct at24_data {
+  struct mutex lock, vcc_lock;
+- u32 byte_len, vcc_uV;
++ u32 byte_len, vcc_uV, vcc_power_on_delay_us;
+  int vcc_fault;
+  bool vcc_voltage_held, vcc_io_active;
+  struct regulator *vcc_reg;
+@@ -37,12 +37,13 @@ struct at24_data {
+ static struct at24_data chip;
+ static struct regulator rail;
+ static bool voltage_property, supply_property, baseline_control, strict_voltage;
+-static u32 requested_voltage;
++static u32 requested_voltage, requested_delay;
++static int delay_cells;
+ static int property_error, voltage, peer_voltage, enable_error, vote_error, release_error;
+ static int disable_error, read_error, busy_suspend;
+ static unsigned enabled, refs, votes, releases, enables, disables, reads, posts;
+ static bool suspended, idle_immediate;
+-enum event { VOTE, ENABLE, READ, POST, DISABLE, RELEASE };
++enum event { VOTE, ENABLE, DELAY, READ, POST, DISABLE, RELEASE };
+ static enum event trace[4096];
+ static unsigned traces;
+ static void event(enum event e) { assert(traces < sizeof(trace)/sizeof(trace[0])); trace[traces++] = e; }
+@@ -53,14 +54,31 @@ static bool device_property_present(struct device *d, const char *name)
+ {
+  assert(d == &chip.client.dev);
+  if (!strcmp(name, "vcc-microvolt")) return voltage_property;
++ if (!strcmp(name, "vcc-power-on-delay-us")) return delay_cells != 0;
+  assert(!strcmp(name, "vcc-supply")); return supply_property;
+ }
++static int device_property_count_u32(struct device *d, const char *name)
++{
++ assert(d == &chip.client.dev && !strcmp(name, "vcc-power-on-delay-us"));
++ return delay_cells;
++}
+ static int device_property_read_u32(struct device *d, const char *name, u32 *value)
+ {
+- assert(d == &chip.client.dev && !strcmp(name, "vcc-microvolt"));
++ assert(d == &chip.client.dev);
++ if (!strcmp(name, "vcc-power-on-delay-us")) {
++  *value = requested_delay;
++  return 0;
++ }
++ assert(!strcmp(name, "vcc-microvolt"));
+  if (property_error) return property_error;
+  *value = requested_voltage; return 0;
+ }
++static void fsleep(unsigned long usec)
++{
++ assert(usec == 1000 && enabled && chip.vcc_voltage_held);
++ assert(traces && trace[traces - 1] == ENABLE);
++ event(DELAY);
++}
+ static int regulator_set_voltage(struct regulator *r, int low, int high)
+ {
+  assert(r == &rail);
+@@ -165,6 +183,7 @@ static void reset(void)
+  voltage_property = supply_property = strict_voltage = true;
+  baseline_control = idle_immediate = false;
+  requested_voltage = 1800000; property_error = 0;
++ delay_cells = 0; requested_delay = 1000;
+  voltage = 1620000;
+  peer_voltage = 0;
+  enable_error = vote_error = release_error = disable_error = read_error = busy_suspend = 0;
+@@ -228,6 +247,26 @@ int main(int argc, char **argv)
+  assert(at24_vcc_configure(&chip.client.dev, &chip, AT24_FLAG_READONLY) == -EINVAL);
+  requested_voltage = 1800000;
+  assert(!at24_vcc_configure(&chip.client.dev, &chip, AT24_FLAG_READONLY) && chip.vcc_uV == 1800000);
++ reset();
++ delay_cells = 1; voltage_property = false;
++ assert(at24_vcc_configure(&chip.client.dev, &chip, AT24_FLAG_READONLY) == -EINVAL);
++ voltage_property = true;
++ assert(at24_vcc_configure(&chip.client.dev, &chip, 0) == -EINVAL);
++ delay_cells = 2;
++ assert(at24_vcc_configure(&chip.client.dev, &chip, AT24_FLAG_READONLY) == -EINVAL);
++ delay_cells = 1; requested_delay = 0;
++ assert(at24_vcc_configure(&chip.client.dev, &chip, AT24_FLAG_READONLY) == -EINVAL);
++ requested_delay = 20001;
++ assert(at24_vcc_configure(&chip.client.dev, &chip, AT24_FLAG_READONLY) == -EINVAL);
++ requested_delay = 1000;
++ assert(!at24_vcc_configure(&chip.client.dev, &chip, AT24_FLAG_READONLY));
++ assert(!at24_read(&chip, 7, buf, 257)); closed();
++ const enum event delayed[] = {VOTE, ENABLE, DELAY, READ, READ, READ, DISABLE, RELEASE};
++ assert(traces == sizeof(delayed)/sizeof(delayed[0]) && !memcmp(trace, delayed, sizeof(delayed)));
++ reset();
++ chip.vcc_power_on_delay_us = 1000; enable_error = -EIO;
++ assert(at24_read(&chip, 0, buf, 1) == -EIO); closed();
++ assert(traces == 3 && trace[2] == RELEASE);
+  reset(); vote_error = -ERANGE;
+  assert(at24_read(&chip, 0, buf, 1) == -ERANGE && votes == 1 && !enables && !reads); closed();
+  reset(); enable_error = -EIO;
+diff --git a/native-profile/tests/fixtures/front-eeprom-fdt-check.c b/native-profile/tests/fixtures/front-eeprom-fdt-check.c
+index 2e3e3aa..36bc0ef 100644
+--- a/native-profile/tests/fixtures/front-eeprom-fdt-check.c
++++ b/native-profile/tests/fixtures/front-eeprom-fdt-check.c
+@@ -133,6 +133,7 @@ int main(void)
+  assert(uke_front_u32(tree, p(UKE_FRONT_NEW), "reg", 0x51));
+  assert(uke_front_u32(tree, p(UKE_FRONT_NEW), "vcc-supply", 40));
+  assert(uke_front_u32(tree, p(UKE_FRONT_NEW), "vcc-microvolt", 1800000));
++ assert(uke_front_u32(tree, p(UKE_FRONT_NEW), "vcc-power-on-delay-us", 1000));
+  assert(uke_front_u32(tree, p(UKE_FRONT_NEW), "size", 8192));
+  assert(uke_front_u32(tree, p(UKE_FRONT_NEW), "address-width", 16));
+  assert(uke_front_bytes(tree, p(UKE_FRONT_NEW), "read-only", "", 0));
+@@ -181,6 +182,12 @@ int main(void)
+  reset(); b(UKE_FRONT_PIN "uke_qupv3_se8_i2c_sda_active/config", "bias-pull-up"); refused();
+  reset(); s("/__symbols__", "eeprom_front", "/foreign"); refused();
+  reset(); assert(!uke_front_eeprom_graph(tree)); assert(!fdt_delprop(tree, p(UKE_FRONT_NEW), "read-only")); refused();
++ reset(); u(UKE_FRONT_OLD, "vcc-power-on-delay-us", 1000); refused();
++ reset(); assert(!uke_front_eeprom_graph(tree)); u(UKE_FRONT_NEW, "vcc-power-on-delay-us", 500); refused();
++ reset(); assert(!uke_front_eeprom_graph(tree));
++ assert(!fdt_delprop(tree, p(UKE_FRONT_NEW), "vcc-power-on-delay-us"));
++ assert(!uke_front_eeprom_graph(tree));
++ assert(uke_front_u32(tree, p(UKE_FRONT_NEW), "vcc-power-on-delay-us", 1000));
+  reset(); assert(!uke_front_eeprom_graph(tree)); u(UKE_FRONT_NEW, "vcc-microvolt", 1620000); refused();
+  reset(); assert(!uke_front_eeprom_graph(tree)); assert(!uke_scope_qup_buses(tree));
+  assert(uke_front_disabled(tree, p(UKE_FRONT_BUS))); /* Wrong ordering control. */
+--- a/native-profile/SHA256SUMS
++++ b/native-profile/SHA256SUMS
+@@ -929,7 +929,7 @@
+ 9ce426cdc8a714134fd5de76629cb883e6d630d21e0e842fe86cbeab34055ebd  ./src/boot/uke-cpu-bwmon.h
+ d9d435912d7d39e0113e7e87fa1d579e0399dc9ab55e9947e70b6beb4b8f8c96  ./src/boot/uke-cpu-thermal.h
+ eba2a9ebf2fdbb0f2f375a77f1f2076fd6a5ee583f23bb511247e0d1a57d9cf7  ./src/boot/uke-dual-light.h
+-8d975c344b18011cbf4b4e670292a08c46b4f91be1a6e2a76d4990f354ad72cb  ./src/boot/uke-front-eeprom-dt.h
++883d3ad1ba98812bc4b905523c84f52bc4f89a5af6b90d440c2d40e3885525a8  ./src/boot/uke-front-eeprom-dt.h
+ f347817677382f164bc5a9566f02140116dbfe8d89e7761417e5997f87da5b6b  ./src/boot/uke-hall.h
+ 029efa34bc8fa7682b63e358d03a1cf05a3728a49941b85bbe690d76c7bfacc9  ./src/boot/uke-hardware.h
+ 96727f2305cba0b48842adb53ba4bfecd0002af39b887223f5e127c771f4d684  ./src/boot/uke-identity.c
+@@ -961,10 +961,10 @@
+ b1bc2398789f14f770c544c0436db7d573a6b2f3ea407306494a43bf39072420  ./src/camera/eeprom/0003-rpmh-front-vio.patch
+ 9e6a69f1de94c979e57e019d94e5bedb246202e4d37b2c152006689e39eaaa54  ./src/camera/eeprom/FRONT731.md
+ c44e9e27bcad1ee957c6207f329f7677bf153c60239d4d993bf52dce3487dd07  ./src/camera/eeprom/README731.md
+-da0a8c3c1dfff9741dd599d5e3b3070ec1d048d4c880c056024be4eb78bdc0dd  ./src/camera/eeprom/at24-vcc-readonly.h
++a34dd6c8d627deff5635d9ddb9f2181c3bad6e7fee62ab718ac69d4189b8cffe  ./src/camera/eeprom/at24-vcc-readonly.h
+ e4e7a3b969218b0cec8ebc472b32c6b24eae8983107bd0208261bb41adefd57a  ./src/camera/eeprom/front-eeprom-abl-hook.patch
+ 37ea04ab208839dd53e79834d75f3f702de6ce956692e1483ded145ad7a626c0  ./src/camera/eeprom/front-eeprom-prepare-hook.patch
+-8d975c344b18011cbf4b4e670292a08c46b4f91be1a6e2a76d4990f354ad72cb  ./src/camera/eeprom/uke-front-eeprom-dt.h
++883d3ad1ba98812bc4b905523c84f52bc4f89a5af6b90d440c2d40e3885525a8  ./src/camera/eeprom/uke-front-eeprom-dt.h
+ 046fb1f198076896493e5af3071df908a1366280912724cf9f3b643199ee8796  ./src/camera/include/dt-bindings/clock/qcom,sm7675-camcc.h
+ 7d8f5925e76f517034d38a3d539e711234317e71bbba6a4cccddaafd7ddf8aaa  ./src/camera/prepare-controller731.sh
+ 9f9328746a9192dbf756f6401714b62648322ddef4315d916209199e84a32f4e  ./src/camera/provider/0001-clk-qcom-gdsc-collapse-error.patch
+@@ -1363,7 +1363,7 @@
+ 9dd7e77537a9f59b27c98ae43825645e9aab15bdeacae6ab48c6892a24d2b53e  ./tests/fastrpc-cb-dma-qualify.sh
+ 65ac34a8a81468b5868226392587b50f14677910aeb48f6c4e730a82026c674e  ./tests/firmware-backlight-contract.sh
+ 9f0a2e89880b3465ac7c9c15301584343fedcd7dca22462fb8738ce49e47fb89  ./tests/firmware-connector-identity-contract.sh
+-85a3a927bd4573106c9c9c7e062735fcba4ed306917ced03b2d1b5992dfa2387  ./tests/fixtures/at24-vcc-readonly-check.c
++4b1a331b7521ad898c6927804dd03bd34c640bbc432a1bc7dc29ea41d87a8c74  ./tests/fixtures/at24-vcc-readonly-check.c
+ 8de9bf6ffb158a1fe7cac1134c37a581a6d6c1562d8deadcd5f3843c70c8b4d7  ./tests/fixtures/ath11k-regulatory-status-host.h
+ 6ebe7c3796f287285b029f1468633e6bb0a6f8437a1d56e9965e15d62a7e7d70  ./tests/fixtures/audio-protection-mock.h
+ f4a9cecf3475266479c0dc1fb29e709cf68079e79a77292f5936214c99525422  ./tests/fixtures/audio-static-intent-original.h
+@@ -1393,7 +1393,7 @@
+ d5f30428c724773b31f28ea689bd1e1cf73c8404a854d2e7878d92827aff14ff  ./tests/fixtures/fastrpc-cb-probe731-original.h
+ 076a178ea5eb19702f5190bff1f4805fe3c94e5dc7945061ecdf81d49b25134a  ./tests/fixtures/fm19511-before-wakeup-owner.c
+ daf213ef78580fee6fefe103b883a8505b6859b35c7c9b99daf9494204a49dbe  ./tests/fixtures/fm19511-wakeup-owner-check.c
+-bb0051a50097f274725327775c764e750858a8b05527d58d037f0af0a00a2886  ./tests/fixtures/front-eeprom-fdt-check.c
++2d2b9c0b878953a49229e7e28abdc101349aef9a2a3ad7a2c48d153dabf82551  ./tests/fixtures/front-eeprom-fdt-check.c
+ 8b4cc2a2bd60d07c5f1243f76d234bd8372d3c271b970fd51cba9f2a1ac9a098  ./tests/fixtures/gdsc-storage-check.h
+ 1a1a96bbc2071ca9dca58dbe4ecf46bfaccc4816bbe59f57b89877cd9853d638  ./tests/fixtures/gmu-hfi-irq-check.c
+ d7854b8571fd7cb4b61e6e958296b6691ada78d2a604663c168979121b3b3e7d  ./tests/fixtures/inherited-audio-checks731.sh
