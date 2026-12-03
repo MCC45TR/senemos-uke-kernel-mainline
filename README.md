@@ -3,7 +3,7 @@
 Linux kernel adaptations and Fedora Rawhide AArch64 packaging for Xiaomi Pad 7
 and POCO Pad X1 (`uke`, Qualcomm SM7675).
 
-**Source branch** [7.3.5](https://github.com/MCC45TR/senemos-uke-kernel-mainline/tree/7.3.5)
+**Source branch** [7.3.x](https://github.com/MCC45TR/senemos-uke-kernel-mainline/tree/7.3.x)
 
 **Published build** [7.3.5-46, COPR 11372350](https://copr.fedorainfracloud.org/coprs/mcc45tr/uke-linux-unstable/build/11372350/)
 

@@ -1,6 +1,6 @@
 # Build the Uke kernel
 
-The 7.3.5 branch targets Fedora Rawhide AArch64. COPR builds through
+The 7.3.x branch targets Fedora Rawhide AArch64. COPR builds through
 `.copr/Makefile` and [the kernel RPM recipe](../../packaging/rpm/kernel/).
 The worker verifies and unpacks the signed parent, checks the cumulative
 delta and derives the Linux version from the upstream archive.
