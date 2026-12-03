@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "package": "senemos-uke-linux-kernel-mainline-unstable",
+  "channel": "uke-linux-unstable",
+  "parent": {
+    "build": 11416234,
+    "version": "7.3.6-54",
+    "srpm_sha256": "6504ea7ee7a469f1898da4bcc9cfc34b17e394841e98041d94d2e8a0e91a6f91"
+  },
+  "upstream": {
+    "version": "7.3.7",
+    "commit": "c75c928bb4af01748aa107d9fb254e7ac79c49a9",
+    "source_sha256": "c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d",
+    "source_url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.7.tar.xz",
+    "signature_url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.7.tar.sign",
+    "primary_signer": "647F28654894E3BD457199BE38DBBDC86092693E",
+    "released_epoch": 1796039878
+  },
+  "source_delta": {
+    "member": "uke-linux-737-stable-rebase.tar.xz",
+    "sha256": "dea73f072227f1fc0b74abee499b1c3352d6ddc4353e75124181823fa6136a68"
+  },
+  "full_release": 1,
+  "source_check_release": 1,
+  "camera": {
+    "member": "uke-camera-prs-737.tar.xz",
+    "sha256": "e0056c6cf65f5c058329455eb514073d4f0f4f8997290419a590a9395fe36df8",
+    "merge_commit": "a2e863dcb379b0a5a9e88cd22386335cd87d7c61",
+    "pull_requests": [
+      67,
+      68,
+      69,
+      70,
+      71,
+      72
+    ],
+    "ov13b10_flip_commit": "bf5fecab4fa1d8809390cc368b416027c4992cce"
+  }
+}

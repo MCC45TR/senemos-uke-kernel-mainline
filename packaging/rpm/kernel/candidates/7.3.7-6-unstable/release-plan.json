@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "package": "senemos-uke-linux-kernel-mainline-unstable",
+  "channel": "uke-linux-unstable",
+  "parent": {
+    "build": 11421866,
+    "version": "7.3.7-5",
+    "srpm_sha256": "1fe72f1be7d51d29c8363c8dc2cc78f9aa1e75c09b3efaeda4559e3c8a1e3c6b"
+  },
+  "full_release": 6,
+  "camera": {
+    "member": "uke-camera-fitted-windows-and-stride-737.tar.xz",
+    "sha256": "c7f54aec013f950bcb48e78f991bb2d63e0d768b22a77102e9fce212719f22d4",
+    "front_window_source_check": 11421963,
+    "rear_window_source_check": 11421952,
+    "rdi_pitch_source_check": 11421837
+  }
+}

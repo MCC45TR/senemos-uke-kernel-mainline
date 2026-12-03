@@ -1,0 +1,6 @@
+dc25fe6da56f0ddd7b9c3348497e1f318a75d75fe914a31a2e178c299153037a  arch/arm64/kernel/uke-abl.c
+3a2a10e4b8cda1ce6dd01a83f011a11d5f5ba64dbfefac41b7910ac4f52b0a73  arch/arm64/kernel/uke-camera-lens-dt.h
+cffcccfa9d879245339cc2bab013d7e3155b2e2662b67b09a14625706d0df60f  drivers/media/i2c/cn3927v-transport.h
+c64c792646608f4dcc912fbcdd706e340b5c2aba02a8363424c80f903f876e57  drivers/media/i2c/uke-cn3927v-calibration.h
+621855276db9511d744c47034f453e46124100e670eddd23c01d2a014d374d2c  drivers/media/i2c/uke-cn3927v.c
+402bb3b76636d98ecd39959bf05c8f5193b66a241b75ee62c2122f5db0c45d71  drivers/media/i2c/Makefile

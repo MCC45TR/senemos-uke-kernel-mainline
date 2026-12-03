@@ -1,0 +1,3 @@
+25fbf891c3db87b8cf7fff641b582d73822544fee65c301c7fef1bebe5796591  arch/arm64/kernel/uke-abl.c
+3d777091ee6fcd9c2d4bb76006187991732e12c99247ece10707ae63565dfcd1  arch/arm64/kernel/uke-camera-isp-calibration-dt.h
+d443ee69087157981cd67e73c87174e79d91668868e183ba17d817f2f52a5ce2  Documentation/devicetree/bindings/media/i2c/xiaomi,uke-rear-camera-identify.yaml

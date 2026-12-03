@@ -1,0 +1,70 @@
+--- a/drivers/leds/flash/leds-qcom-flash.c
++++ b/drivers/leds/flash/leds-qcom-flash.c
+@@ -8,6 +8,7 @@
+ #include <linux/leds.h>
+ #include <linux/led-class-flash.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/property.h>
+ #include <linux/regmap.h>
+@@ -190,6 +191,7 @@
+ 	u8				*chan_id;
+ 	u8				chan_count;
+ 	bool				enabled;
++	bool				uke_paired_torch;
+ };
+ 
+ static int set_flash_module_en(struct qcom_flash_led *led, bool en)
+@@ -654,7 +656,8 @@
+ 	if (!current_ma)
+ 		return LED_OFF;
+ 
+-	return (current_ma * LED_FULL) / led->max_torch_current_ma;
++	return (current_ma * fled_cdev->led_cdev.max_brightness) /
++		led->max_torch_current_ma;
+ }
+ 
+ static s32 qcom_flash_brightness_to_led_intensity(struct v4l2_flash *v4l2_flash,
+@@ -663,7 +666,8 @@
+ 	struct led_classdev_flash *fled_cdev = v4l2_flash->fled_cdev;
+ 	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
+ 
+-	return (brightness * led->max_torch_current_ma * UA_PER_MA) / LED_FULL;
++	return (brightness * led->max_torch_current_ma * UA_PER_MA) /
++		fled_cdev->led_cdev.max_brightness;
+ }
+ 
+ static const struct v4l2_flash_ops qcom_v4l2_flash_ops = {
+@@ -690,7 +694,8 @@
+ 	strscpy(v4l2_cfg.dev_name, led->flash.led_cdev.dev->kobj.name,
+ 					sizeof(v4l2_cfg.dev_name));
+ 
+-	v4l2_cfg.has_external_strobe = true;
++	/* Uke's fitted paired lamp uses the PMIC software trigger. */
++	v4l2_cfg.has_external_strobe = !led->uke_paired_torch;
+ 	v4l2_cfg.flash_faults = LED_FAULT_INPUT_VOLTAGE |
+ 				LED_FAULT_OVER_CURRENT |
+ 				LED_FAULT_SHORT_CIRCUIT |
+@@ -743,6 +748,10 @@
+ 	}
+ 
+ 	led->chan_count = count;
++	led->uke_paired_torch = flash_data->hw_type == QCOM_MVFLASH_4CH &&
++		of_machine_is_compatible("xiaomi,uke") && count == 2 &&
++		((channels[0] == 1 && channels[1] == 4) ||
++		 (channels[0] == 4 && channels[1] == 1));
+ 	led->chan_id = devm_kcalloc(dev, count, sizeof(u8), GFP_KERNEL);
+ 	if (!led->chan_id)
+ 		return -ENOMEM;
+@@ -819,8 +828,8 @@
+ 		flash->ops = &qcom_flash_ops;
+ 	}
+ 
+-	if (!(flash->led_cdev.flags & LED_DEV_CAP_FLASH)) {
+-		/* Expose real torch current steps instead of 255 repeated levels. */
++	if (!(flash->led_cdev.flags & LED_DEV_CAP_FLASH) || led->uke_paired_torch) {
++		/* Preserve the real torch current steps with or without flash. */
+ 		flash->led_cdev.max_brightness = led->max_torch_current_ma * UA_PER_MA /
+ 						(TORCH_IRES_UA * led->chan_count);
+ 		if (!flash->led_cdev.max_brightness)

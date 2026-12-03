@@ -1,0 +1,3 @@
+c0e77244356fc42b11a24c3d93801e4fa2d1dfa73c0a2176e63a7ac462fb7722  drivers/media/i2c/ov13b10.c
+fa2a95b24a74aef49cceb5c51759e7f4ac4811278156aa969f55e1892a829364  arch/arm64/kernel/uke-camera-stream-dt.h
+eb764a07ef558a7ab21115eec873ffe8445009734b62f119dd99819848facc7f  Documentation/devicetree/bindings/media/i2c/xiaomi,uke-rear-camera-identify.yaml

@@ -1,0 +1,117 @@
+--- a/SPECS/senemos-uke-linux-kernel-mainline-unstable.spec
++++ b/SPECS/senemos-uke-linux-kernel-mainline-unstable.spec
+@@ -10,7 +10,7 @@
+ Requires: uke-kernel-update >= 1.8.101
+ Requires: uke-kernel-update(alternating-checkpoint-v2) >= 1
+ Provides: uke-kernel(cdsp-pogo-candidate-v1) = 1
+-Version: 7.3.6
++Version: 7.3.7
+ %global uke_seed_version 7.3.5
+ %if "%{version}" == "7.3.4"
+ %global senemos_build_release 13
+@@ -18,12 +18,12 @@
+ %global senemos_build_release 13
+ %endif
+ %global source_krel %{uke_seed_version}-%{senemos_build_release}-unstable
+-%global normal_rpm_release 54
++%global normal_rpm_release 1
+ %global normal_parent_copr 11386885
+ %global krel %{version}-%{normal_rpm_release}-unstable
+ %global uke_audio_driver %(printf 'uke%%s' '%{uke_seed_version}-%{senemos_build_release}u' | tr '.' '_')
+ Release: %{normal_rpm_release}%{?dist}
+-Summary: Mainline Linux 7.3.6 Uke kernel with O82 display and Cliffs video
++Summary: Mainline Linux 7.3.7 Uke kernel with O82 display and Cliffs video
+ License: GPL-2.0-only AND MIT AND BSD-3-Clause
+ SourceLicense: GPL-2.0-only AND MIT AND BSD-3-Clause AND GPL-3.0-or-later AND Apache-2.0 AND LGPL-2.0-or-later
+ URL: https://github.com/MCC45TR/senemos-uke-kernel-mainline
+@@ -329,6 +329,10 @@
+ Source518: uke-o82-panel-wake-736.tar.xz
+ Source519: uke-wifi-direct-736.tar.xz
+ Source520: uke-charge-single-request-736.tar.xz
++%global uke_linux_737_rebase_sha256 dea73f072227f1fc0b74abee499b1c3352d6ddc4353e75124181823fa6136a68
++Source521: uke-linux-737-stable-rebase.tar.xz
++%global uke_camera_prs_737_sha256 e0056c6cf65f5c058329455eb514073d4f0f4f8997290419a590a9395fe36df8
++Source522: uke-camera-prs-737.tar.xz
+ 
+ %description
+ Source-built kernel with the reviewed O82 native display profile.
+@@ -2073,6 +2077,15 @@
+ echo 68db1a741feb1197f4357014b59976faeece1e805df97726b4282ee0982de322 "%{SOURCE520}" | sha256sum -c --strict
+ mkdir "$charge_single_request"
+ tar -xJf "%{SOURCE520}" -C "$charge_single_request"
++stable_737_assets=$PWD/native-generated/uke-linux-737-rebase
++echo "%{uke_linux_737_rebase_sha256} %{SOURCE521}" | sha256sum --strict --check
++mkdir "$stable_737_assets"
++tar -xJf "%{SOURCE521}" -C "$stable_737_assets"
++camera_pr_assets=$PWD/native-generated/uke-camera-prs-737
++echo "%{uke_camera_prs_737_sha256} %{SOURCE522}" | sha256sum --strict --check
++mkdir "$camera_pr_assets"
++tar -xJf "%{SOURCE522}" -C "$camera_pr_assets"
++camera_pr_assets=$camera_pr_assets/kernel/patches
+ bash "$runtime_736_assets/build-with-runtime-layer.sh" "$PWD" %{_uke_out} "$runtime_736_assets" %{SOURCE0} %{SOURCE485} \
+     bash "$candidate_assets/build-with-73629.sh" "$PWD" %{_uke_out} "$candidate_assets" \
+         bash "$candidate_73630/build-with-73630.sh" "$PWD" %{_uke_out} "$candidate_73630" \
+@@ -2105,7 +2118,17 @@
+         bash "$msm_lifetime_assets/build-with-retention.sh" "$PWD" %{_uke_out} \
+         bash "$panel_wake_assets/build-with-layer.sh" "$PWD" "$panel_wake_assets" \
+         bash "$wifi_direct_assets/build-with-layer.sh" "$PWD" "$wifi_direct_assets" \
++        bash "$stable_737_assets/with-stable-source-rebase.sh" "$PWD" "$stable_737_assets" "%{_uke_out}/linux-7.3.7-rebase.tsv" \
++        bash "$camera_pr_assets/clk/uke-camcc-pll0-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/clk/uke-camcc-pll0-736" \
++        bash "$camera_pr_assets/regulator/uke-rear-camera-rails-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/regulator/uke-rear-camera-rails-736" \
++        bash "$camera_pr_assets/media/uke-camera-sync-state-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/media/uke-camera-sync-state-736" \
++        bash "$camera_pr_assets/media/uke-ov08d10-gain-limit-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/media/uke-ov08d10-gain-limit-736" \
++        bash "$camera_pr_assets/media/uke-ov13b10-crop-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/media/uke-ov13b10-crop-736" \
++        bash "$camera_pr_assets/media/uke-ov13b10-flip-737/build-with-layer.sh" "$PWD" "$camera_pr_assets/media/uke-ov13b10-flip-737" \
++        bash "$camera_pr_assets/media/uke-camera-rotation-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/media/uke-camera-rotation-736" \
+         bash boot-recipe/src/boot/build-payload.sh "$PWD" %{_uke_out} %{uke_boot_userspace}/base '%{krel}' "$jobs" fs19xx-vi-diagnostic
++grep -Fx 'CONFIG_ARM64_ERRATUM_2738461=y' %{_uke_out}/.config
++grep -Fx 'CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CORECNT=y' %{_uke_out}/.config
+ journal_out=%{_uke_out}/uke-journal-736
+ wifi_direct_out=%{_uke_out}/uke-wifi-direct
+ wifi_direct_object=drivers/net/wireless/ath/ath11k/mac.o
+@@ -2616,7 +2639,10 @@
+ test "$(grep -Ec '^[+-](# )?CONFIG_' "$vi_layer/config-delta.patch")" = 2
+ node "$vi_assets/vi-boot-edit.mjs" - native-profile/packaging/native/prepare-storage-config-full733.sh.publication "$vi_layer/storage-linked-config.sh" storage
+ bash -n "$vi_layer/storage-linked-config.sh"
+-UKE_VI_LEGACY_CONFIG="$vi_config" bash "$vi_layer/storage-linked-config.sh" "$PWD" %{_uke_out} linked
++# olddefconfig must see the same ARM64 errata definitions as the linked Image.
++UKE_VI_LEGACY_CONFIG="$vi_config" bash "$stable_737_assets/with-stable-source-rebase.sh" \
++    "$PWD" "$stable_737_assets" "%{_uke_out}/linux-7.3.7-linked-kconfig.tsv" --arm64-kconfig-only \
++    bash "$vi_layer/storage-linked-config.sh" "$PWD" %{_uke_out} linked
+ for requirement in CONFIG_QCOM_UKE_ABL_DT=y CONFIG_PSI=y CONFIG_DRM_MSM=m \
+     CONFIG_DRM_PANEL_XIAOMI_O82=m CONFIG_SM_DISPCC_8550=m \
+     CONFIG_VIDEO_QCOM_IRIS=m CONFIG_SM_VIDEOCC_8550=m \
+@@ -2917,7 +2943,12 @@
+     matches++
+ } {print} END {exit matches!=2}' "$cohort" > "$vi_layer/migration-linked-config.sh"
+ bash -n "$vi_layer/migration-linked-config.sh"
+-UKE_VI_LEGACY_CONFIG="$vi_config" bash "$vi_layer/migration-linked-config.sh" "$fs19xx_gravity_parent" %{_uke_out} linked
++# The audio projection shares arch/arm64 with the prepared source tree.
++test "$PWD/arch/arm64/Kconfig" -ef "$fs19xx_gravity_parent/arch/arm64/Kconfig"
++stable_737_assets=$PWD/native-generated/uke-linux-737-rebase
++UKE_VI_LEGACY_CONFIG="$vi_config" bash "$stable_737_assets/with-stable-source-rebase.sh" \
++    "$PWD" "$stable_737_assets" "%{_uke_out}/linux-7.3.7-linked-cohort-kconfig.tsv" --arm64-kconfig-only \
++    bash "$vi_layer/migration-linked-config.sh" "$fs19xx_gravity_parent" %{_uke_out} linked
+ # UKE_FS19XX_TELEMETRY734_RETAINED_END
+ grep -Fxq 'CONFIG_SND_SOC_FS19XX_UKE_VI_DIAGNOSTIC=y' %{_uke_out}/.config
+ grep -Fxq '# CONFIG_SND_SOC_FS19XX_UKE_QUALIFIED_GAIN is not set' %{_uke_out}/.config
+@@ -3270,6 +3301,7 @@
+     | .publication += {verified_candidate_parent_copr:11402249,drm_fake_commit_copr:11402398,drm_fake_commit_kunit_copr:11402399,ufs_legacy_doorbell_copr:11402422,wet_touch_filter_copr:11402596,o82_lut_step_copr:11402557,pd_session_read_copr:11402722,candidate_layer_sha256:"dc06a39fdf6c0e6b50d6010b71a6ee06a721c518beba79abff7b89c6742e8225"}
+     | .publication += {cumulative_73630_parent_copr:11402785,cumulative_73630_layer_sha256:"078b56804ea5f49cc122b0178e690a422bf4f0598505b4113bd06d9ce751347e"}
+     | .publication += {cumulative_73631_parent_copr:11402944,cumulative_73631_layer_sha256:"11ced5191a022a4787fc89949fe0d766606f6e652109a59b23540b4f01797e96"}
++    | .publication += {cumulative_73654_parent_copr:11416234,linux_stable_737_commit:"c75c928bb4af01748aa107d9fb254e7ac79c49a9",linux_stable_737_archive_sha256:"c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d",linux_stable_737_rebase_sha256:"%{uke_linux_737_rebase_sha256}",camera_prs:[67,68,69,70,71,72],camera_prs_commit:"a2e863dcb379b0a5a9e88cd22386335cd87d7c61",camera_prs_sha256:"%{uke_camera_prs_737_sha256}",ov13b10_flip_commit:"bf5fecab4fa1d8809390cc368b416027c4992cce"}
+     | .upstream_version="%{version}"
+     | .kernel_release=$abi' native-profile/source-composition.json > native-generated/normal-source-composition.json
+ install -Dm644 %{_uke_out}/uke-736-runtime/source.sha256 "$identity/linux-7.3.6-source.sha256"
+@@ -3453,6 +3485,11 @@
+ /usr/lib/senemos/default-boot.img
+ 
+ %changelog
++* Wed Dec 02 2026 Uke Linux Maintainers - 7.3.7-1
++- Rebase the cumulative Uke kernel on Linux 7.3.7.
++- Build the Uke camera PLL0, rear rail, sync-state, gain, crop and rotation changes.
++- Preserve OV13B10 crop offsets and propagate flip write errors.
++
+ * Tue Dec 01 2026 Uke Linux Maintainers - 7.3.6-54
+ - Apply the admitted explicit charge threshold pair in one firmware request.
+ 

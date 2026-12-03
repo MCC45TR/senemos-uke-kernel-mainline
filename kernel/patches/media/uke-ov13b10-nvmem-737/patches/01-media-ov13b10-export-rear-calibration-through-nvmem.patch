@@ -1,0 +1,114 @@
+--- a/drivers/media/i2c/ov13b10.c
++++ b/drivers/media/i2c/ov13b10.c
+@@ -8,6 +8,7 @@
+ #include <linux/i2c.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/nvmem-provider.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/sysfs.h>
+@@ -1742,18 +1743,18 @@
+ #define UKE_REAR_CALIBRATION_SIZE	8100
+ #define UKE_REAR_CALIBRATION_CHUNK	12
+ 
+-static ssize_t ov13b10_uke_read_calibration(struct file *file, struct kobject *kobj,
+-					   const struct bin_attribute *attr,
+-					   char *buf, loff_t pos, size_t count)
++static int ov13b10_uke_calibration_read(void *priv, unsigned int offset,
++				       void *value, size_t count)
+ {
+-	struct device *dev = kobj_to_dev(kobj);
+-	struct ov13b10 *ov13b = to_ov13b10(dev_get_drvdata(dev));
++	struct ov13b10 *ov13b = priv;
++	struct device *dev = ov13b->dev;
+ 	struct i2c_client *eeprom = ov13b->uke_eeprom;
++	u8 *buf = value;
+ 	size_t done = 0;
+ 	int ret, cleanup;
+ 
+-	if (pos < 0 || pos > UKE_REAR_CALIBRATION_SIZE ||
+-	    count > UKE_REAR_CALIBRATION_SIZE - pos)
++	if (offset > UKE_REAR_CALIBRATION_SIZE ||
++	    count > UKE_REAR_CALIBRATION_SIZE - offset)
+ 		return -EINVAL;
+ 	if (!count)
+ 		return 0;
+@@ -1764,7 +1765,7 @@
+ 		goto out_unlock;
+ 
+ 	while (done < count) {
+-		u16 address = pos + done;
++		u16 address = offset + done;
+ 		u8 pointer[] = { address >> 8, address };
+ 		u16 len = min_t(size_t, count - done, UKE_REAR_CALIBRATION_CHUNK);
+ 		struct i2c_msg msgs[] = {
+@@ -1788,9 +1789,22 @@
+ 
+ out_unlock:
+ 	mutex_unlock(&ov13b->mutex);
+-	if (ret < 0)
+-		return ret;
+-	return count;
++	return ret < 0 ? ret : 0;
++}
++
++static ssize_t ov13b10_uke_read_calibration(struct file *file, struct kobject *kobj,
++					   const struct bin_attribute *attr,
++					   char *buf, loff_t pos, size_t count)
++{
++	struct device *dev = kobj_to_dev(kobj);
++	struct ov13b10 *ov13b = to_ov13b10(dev_get_drvdata(dev));
++	int ret;
++
++	if (pos < 0 || pos > UKE_REAR_CALIBRATION_SIZE)
++		return -EINVAL;
++
++	ret = ov13b10_uke_calibration_read(ov13b, pos, buf, count);
++	return ret < 0 ? ret : (ssize_t)count;
+ }
+ 
+ static const struct bin_attribute ov13b10_uke_calibration = {
+@@ -1801,6 +1815,21 @@
+ 
+ static int ov13b10_uke_add_calibration(struct i2c_client *client, struct ov13b10 *ov13b)
+ {
++	struct nvmem_config config = {
++		.dev = &client->dev,
++		.name = "uke-rear-calibration",
++		.id = NVMEM_DEVID_AUTO,
++		.type = NVMEM_TYPE_EEPROM,
++		.owner = THIS_MODULE,
++		.size = UKE_REAR_CALIBRATION_SIZE,
++		.word_size = 1,
++		.stride = 1,
++		.read_only = true,
++		.root_only = true,
++		.reg_read = ov13b10_uke_calibration_read,
++		.priv = ov13b,
++	};
++	struct nvmem_device *nvmem;
+ 	int ret;
+ 
+ 	if (!i2c_check_quirks(client->adapter, I2C_AQ_COMB_WRITE_THEN_READ))
+@@ -1812,9 +1841,17 @@
+ 		return PTR_ERR(ov13b->uke_eeprom);
+ 
+ 	ret = device_create_bin_file(&client->dev, &ov13b10_uke_calibration);
+-	if (!ret)
+-		ov13b->uke_calibration_ready = true;
+-	return ret;
++	if (ret)
++		return ret;
++	ov13b->uke_calibration_ready = true;
++
++	if (IS_ENABLED(CONFIG_NVMEM)) {
++		nvmem = devm_nvmem_register(&client->dev, &config);
++		if (IS_ERR(nvmem))
++			dev_warn(&client->dev, "rear calibration NVMEM unavailable: %ld\n",
++				 PTR_ERR(nvmem));
++	}
++	return 0;
+ }
+ 
+ static void ov13b10_uke_remove_calibration(struct ov13b10 *ov13b)

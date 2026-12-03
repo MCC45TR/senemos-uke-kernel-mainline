@@ -1,0 +1,136 @@
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe-gen3.c b/drivers/media/platform/qcom/camss/camss-vfe-gen3.c
+index 3b94f37..ee33929 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe-gen3.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe-gen3.c
+@@ -63,6 +63,7 @@
+ #define VFE_BUS_WM_FRAME_INCR(n)	(BUS_REG_BASE + 0x208 + (n) * 0x100)
+ #define VFE_BUS_WM_IMAGE_CFG_0(n)	(BUS_REG_BASE + 0x20c + (n) * 0x100)
+ #define		WM_IMAGE_CFG_0_DEFAULT_WIDTH	(0xFFFF)
++#define VFE_BUS_WM_IMAGE_CFG_1(n)	(BUS_REG_BASE + 0x210 + (n) * 0x100)
+ #define VFE_BUS_WM_IMAGE_CFG_2(n)	(BUS_REG_BASE + 0x214 + (n) * 0x100)
+ #define		WM_IMAGE_CFG_2_DEFAULT_STRIDE	(0xFFFF)
+ #define VFE_BUS_WM_PACKER_CFG(n)	(BUS_REG_BASE + 0x218 + (n) * 0x100)
+@@ -80,6 +81,12 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
+ 	struct v4l2_pix_format_mplane *pix =
+ 		&line->video_out.active_fmt.fmt.pix_mp;
+ 
++	u32 pitch = pix->plane_fmt[0].bytesperline;
++	u32 packed_width = ALIGN(pix->width * 5 / 4, 16);
++	bool padded = line->video_out.rdi860_padded_raw10 &&
++		      camss_rdi860_packed_raw10(pix->pixelformat) &&
++		      !(pix->width % 4) && pitch > packed_width;
++
+ 	wm = RDI_WM(wm);
+ 
+ 	/* no clock gating at bus input */
+@@ -87,17 +94,26 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
+ 
+ 	writel(0x0, vfe->base + VFE_BUS_WM_TEST_BUS_CTRL);
+ 
+-	if (IS_VFE_690(vfe))
+-		writel(ALIGN(pix->plane_fmt[0].bytesperline, 16) * pix->height,
+-		       vfe->base + VFE_BUS_WM_FRAME_INCR(wm));
+-	else
+-		writel(ALIGN(pix->plane_fmt[0].bytesperline, 16) * pix->height >> 8,
+-		       vfe->base + VFE_BUS_WM_FRAME_INCR(wm));
+-
+-	writel((WM_IMAGE_CFG_0_DEFAULT_WIDTH & 0xFFFF),
+-	       vfe->base + VFE_BUS_WM_IMAGE_CFG_0(wm));
+-	writel(WM_IMAGE_CFG_2_DEFAULT_STRIDE,
+-	       vfe->base + VFE_BUS_WM_IMAGE_CFG_2(wm));
++	if (padded) {
++		/* The VFE860 RDI line width uses 128-bit words for pass-through RAW10. */
++		writel(pitch * pix->height, vfe->base + VFE_BUS_WM_FRAME_INCR(wm));
++		writel(pix->height << 16 | packed_width / 16,
++		       vfe->base + VFE_BUS_WM_IMAGE_CFG_0(wm));
++		writel(0, vfe->base + VFE_BUS_WM_IMAGE_CFG_1(wm));
++		writel(pitch, vfe->base + VFE_BUS_WM_IMAGE_CFG_2(wm));
++	} else {
++		if (IS_VFE_690(vfe))
++			writel(ALIGN(pix->plane_fmt[0].bytesperline, 16) * pix->height,
++			       vfe->base + VFE_BUS_WM_FRAME_INCR(wm));
++		else
++			writel(ALIGN(pix->plane_fmt[0].bytesperline, 16) * pix->height >> 8,
++			       vfe->base + VFE_BUS_WM_FRAME_INCR(wm));
++
++		writel((WM_IMAGE_CFG_0_DEFAULT_WIDTH & 0xFFFF),
++		       vfe->base + VFE_BUS_WM_IMAGE_CFG_0(wm));
++		writel(WM_IMAGE_CFG_2_DEFAULT_STRIDE,
++		       vfe->base + VFE_BUS_WM_IMAGE_CFG_2(wm));
++	}
+ 	writel(0, vfe->base + VFE_BUS_WM_PACKER_CFG(wm));
+ 
+ 	/* TOP CORE CFG */
+@@ -117,7 +133,7 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
+ 	writel(1, vfe->base + VFE_BUS_WM_MMU_PREFETCH_CFG(wm));
+ 	writel(0xFFFFFFFF, vfe->base + VFE_BUS_WM_MMU_PREFETCH_MAX_OFFSET(wm));
+ 
+-	writel(WM_CFG_EN | WM_CFG_MODE, vfe->base + VFE_BUS_WM_CFG(wm));
++	writel(WM_CFG_EN | (padded ? 0 : WM_CFG_MODE), vfe->base + VFE_BUS_WM_CFG(wm));
+ }
+ 
+ static void vfe_wm_stop(struct vfe_device *vfe, u8 wm)
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platform/qcom/camss/camss-vfe.c
+index 678d38c..100767e 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -2111,6 +2111,8 @@ int msm_vfe_register_entities(struct vfe_device *vfe,
+ 		} else {
+ 			video_out->bpl_alignment = vfe_bpl_align_rdi(vfe);
+ 			video_out->line_based = 0;
++			video_out->rdi860_padded_raw10 =
++				vfe->camss->res->version == CAMSS_7675 && !vfe_is_lite(vfe);
+ 		}
+ 
+ 		video_out->nformats = vfe->line[i].nformats;
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+index 0852eb6..3da44f4 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -469,10 +469,11 @@ static int __video_try_fmt(struct camss_video *video, struct v4l2_format *f)
+ 	u32 bytesperline[3] = { 0 };
+ 	u32 sizeimage[3] = { 0 };
+ 	u32 width, height;
+-	u32 bpl, lines;
++	u32 bpl, lines, requested_stride;
+ 	int i, j;
+ 
+ 	pix_mp = &f->fmt.pix_mp;
++	requested_stride = pix_mp->num_planes == 1 ? pix_mp->plane_fmt[0].bytesperline : 0;
+ 
+ 	if (video->line_based)
+ 		for (i = 0; i < pix_mp->num_planes && i < 3; i++) {
+@@ -508,6 +509,10 @@ static int __video_try_fmt(struct camss_video *video, struct v4l2_format *f)
+ 		bpl = pix_mp->width / fi->hsub[i].numerator *
+ 			fi->hsub[i].denominator * fi->bpp[i] / 8;
+ 		bpl = roundup(bpl, alignment);
++		if (video->rdi860_padded_raw10 &&
++		    camss_rdi860_packed_raw10(pix_mp->pixelformat) &&
++		    !(pix_mp->width % 4) && requested_stride > bpl)
++			bpl = ALIGN(min_t(u32, requested_stride, 65520), 16);
+ 		pix_mp->plane_fmt[i].bytesperline = bpl;
+ 		pix_mp->plane_fmt[i].sizeimage = pix_mp->height /
+ 			fi->vsub[i].numerator * fi->vsub[i].denominator * bpl;
+diff --git a/drivers/media/platform/qcom/camss/camss-video.h b/drivers/media/platform/qcom/camss/camss-video.h
+index d3e56e2..8959e68 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.h
++++ b/drivers/media/platform/qcom/camss/camss-video.h
+@@ -46,10 +46,18 @@ struct camss_video {
+ 	struct mutex q_lock;
+ 	unsigned int bpl_alignment;
+ 	unsigned int line_based;
++	bool rdi860_padded_raw10;
+ 	const struct camss_format_info *formats;
+ 	unsigned int nformats;
+ };
+ 
++/* VFE860's native line geometry for packed MIPI RAW10. */
++static inline bool camss_rdi860_packed_raw10(u32 fourcc)
++{
++	return fourcc == V4L2_PIX_FMT_SBGGR10P || fourcc == V4L2_PIX_FMT_SGBRG10P ||
++	       fourcc == V4L2_PIX_FMT_SGRBG10P || fourcc == V4L2_PIX_FMT_SRGGB10P;
++}
++
+ int msm_video_register(struct camss_video *video, struct v4l2_device *v4l2_dev,
+ 		       const char *name);
+ 

@@ -1,0 +1,82 @@
+--- a/drivers/media/i2c/ov13b10.c
++++ b/drivers/media/i2c/ov13b10.c
+@@ -127,6 +127,9 @@
+ 
+ 	/* Default register values */
+ 	struct ov13b10_reg_list reg_list;
++
++	/* Optional geometry overrides to apply after the default list */
++	struct ov13b10_reg_list crop_regs;
+ };
+ 
+ /* 4208x3120 needs 1120Mbps/lane, 4 lanes */
+@@ -304,6 +307,15 @@
+ 	{0x5001, 0x0f},
+ };
+ 
++/* The fitted 4208x2352 window changes only these full-mode fields. */
++static const struct ov13b10_reg uke_mode_4208x2352_crop_regs[] = {
++	{0x3802, 0x01},
++	{0x3803, 0x88},
++	{0x3806, 0x0a},
++	{0x3807, 0xc7},
++	{0x380a, 0x09},
++};
++
+ static const struct ov13b10_reg mode_4160x3120_regs[] = {
+ 	{0x0305, 0xaf},
+ 	{0x3501, 0x0c},
+@@ -690,6 +702,23 @@
+ 			.regs = mode_1364x768_120fps_regs,
+ 		},
+ 	},
++	/* Uke only. Keep this entry last for generic four-lane sensors. */
++	{
++		.width = 4208,
++		.height = 2352,
++		.vts_def = OV13B10_VTS_30FPS,
++		.vts_min = OV13B10_VTS_30FPS,
++		.link_freq_index = OV13B10_LINK_FREQ_INDEX_0,
++		.ppl = 4704,
++		.reg_list = {
++			.num_of_regs = ARRAY_SIZE(mode_4208x3120_regs),
++			.regs = mode_4208x3120_regs,
++		},
++		.crop_regs = {
++			.num_of_regs = ARRAY_SIZE(uke_mode_4208x2352_crop_regs),
++			.regs = uke_mode_4208x2352_crop_regs,
++		},
++	},
+ };
+ 
+ static const struct ov13b10_mode supported_2_lanes_modes[] = {
+@@ -1317,6 +1346,8 @@
+ 	/* Apply default values of current mode */
+ 	reg_list = &ov13b->cur_mode->reg_list;
+ 	ret = ov13b10_write_reg_list(ov13b, reg_list);
++	if (!ret && ov13b->cur_mode->crop_regs.num_of_regs)
++		ret = ov13b10_write_reg_list(ov13b, &ov13b->cur_mode->crop_regs);
+ 	if (ret) {
+ 		dev_err(ov13b->dev, "%s failed to set mode\n", __func__);
+ 		return ret;
+@@ -1424,6 +1455,7 @@
+ 	struct v4l2_rect crop;
+ } ov13b10_crops[] = {
+ 	{ 4208, 3120, { 15, 17, 4208, 3120 } },
++	{ 4208, 2352, { 15, 401, 4208, 2352 } },
+ 	{ 4160, 3120, { 39, 17, 4160, 3120 } },
+ 	{ 4160, 2340, { 39, 407, 4160, 2340 } },
+ 	{ 2104, 1560, { 14, 18, 4208, 3120 } },
+@@ -1690,7 +1722,11 @@
+ 	case OV13B10_4_DATA_LANES:
+ 		ov13b->supported_modes = supported_4_lanes_modes;
+ 		ov13b->supported_modes_num =
+-			ARRAY_SIZE(supported_4_lanes_modes);
++			ARRAY_SIZE(supported_4_lanes_modes) - 1;
++#ifdef OV13B10_UKE
++		if (ov13b->uke_power)
++			ov13b->supported_modes_num++;
++#endif
+ 		break;
+ 
+ 	case OV13B10_2_DATA_LANES:

@@ -1,0 +1,239 @@
+--- a/drivers/media/i2c/ov13b10.c
++++ b/drivers/media/i2c/ov13b10.c
+@@ -448,6 +448,69 @@
+ 	{0x5001, 0x0d},
+ };
+ 
++/*
++ * Use the fitted binned window and 563.2 Mbit/s per lane. Keep the native
++ * binned orientation and vertical offset parity for the fixed GRBG code.
++ */
++static const struct ov13b10_reg uke_mode_2104x1184_regs[] = {
++	{0x0305, 0x58},
++	{0x0325, 0x1a},
++	{0x3501, 0x06},
++	{0x3502, 0x10},
++	{0x3662, 0x88},
++	{0x3714, 0x28},
++	{0x371a, 0x3e},
++	{0x3739, 0x10},
++	{0x37c2, 0x14},
++	{0x37d9, 0x06},
++	{0x37e2, 0x0c},
++	{0x37e4, 0x00},
++	{0x3800, 0x00},
++	{0x3801, 0x00},
++	{0x3802, 0x01},
++	{0x3803, 0x78},
++	{0x3804, 0x10},
++	{0x3805, 0x8f},
++	{0x3806, 0x0a},
++	{0x3807, 0xd7},
++	{0x3808, 0x08},
++	{0x3809, 0x38},
++	{0x380a, 0x04},
++	{0x380b, 0xa0},
++	{0x380c, 0x04},
++	{0x380d, 0x98},
++	{0x380e, 0x06},
++	{0x380f, 0x3e},
++	{0x3810, 0x00},
++	{0x3811, 0x07},
++	{0x3812, 0x00},
++	{0x3813, 0x07},
++	{0x3814, 0x03},
++	{0x3815, 0x01},
++	{0x3816, 0x03},
++	{0x3817, 0x01},
++	{0x3820, 0x8b},
++	{0x3c8c, 0x18},
++	{0x4008, 0x00},
++	{0x4009, 0x05},
++	{0x4050, 0x00},
++	{0x4051, 0x05},
++	{0x4501, 0x08},
++	{0x4505, 0x04},
++	{0x4837, 0x1d},
++	{0x5000, 0xff},
++	{0x5001, 0x0f},
++	{0x0327, 0x04},
++	{0x3621, 0x68},
++	{0x3622, 0x66},
++	{0x3623, 0x03},
++	{0x3f02, 0x0f},
++	{0x3f03, 0x00},
++	{0x37c5, 0x01},
++	{0x4500, 0x4a},
++	{0x4501, 0x0c},
++};
++
+ static const struct ov13b10_reg mode_2080x1170_regs[] = {
+ 	{0x0305, 0xaf},
+ 	{0x3501, 0x06},
+@@ -592,7 +655,9 @@
+ 
+ /* Configurations for supported link frequencies */
+ #define OV13B10_LINK_FREQ_560MHZ	560000000ULL
++#define OV13B10_LINK_FREQ_281_6MHZ	281600000ULL
+ #define OV13B10_LINK_FREQ_INDEX_0	0
++#define OV13B10_LINK_FREQ_INDEX_1	1
+ 
+ #define OV13B10_EXT_CLK			19200000
+ #define OV13B10_4_DATA_LANES		4
+@@ -612,7 +677,8 @@
+ 
+ /* Menu items for LINK_FREQ V4L2 control */
+ static const s64 link_freq_menu_items[] = {
+-	OV13B10_LINK_FREQ_560MHZ
++	OV13B10_LINK_FREQ_560MHZ,
++	OV13B10_LINK_FREQ_281_6MHZ,
+ };
+ 
+ /* Link frequency configs */
+@@ -624,7 +690,15 @@
+ 			.num_of_regs = ARRAY_SIZE(mipi_data_rate_1120mbps),
+ 			.regs = mipi_data_rate_1120mbps,
+ 		}
+-	}
++	},
++	{
++		.link_freq = OV13B10_LINK_FREQ_281_6MHZ,
++		/* The fitted mode overrides the PLL and MIPI period in standby. */
++		.reg_list = {
++			.num_of_regs = ARRAY_SIZE(mipi_data_rate_1120mbps),
++			.regs = mipi_data_rate_1120mbps,
++		},
++	},
+ };
+ 
+ /* Mode configs */
+@@ -702,7 +776,7 @@
+ 			.regs = mode_1364x768_120fps_regs,
+ 		},
+ 	},
+-	/* Uke only. Keep this entry last for generic four-lane sensors. */
++	/* Uke only. Keep the fitted modes at the end of the list. */
+ 	{
+ 		.width = 4208,
+ 		.height = 2352,
+@@ -719,6 +793,18 @@
+ 			.regs = uke_mode_4208x2352_crop_regs,
+ 		},
+ 	},
++	{
++		.width = 2104,
++		.height = 1184,
++		.vts_def = OV13B10_VTS_60FPS,
++		.vts_min = OV13B10_VTS_60FPS,
++		.link_freq_index = OV13B10_LINK_FREQ_INDEX_1,
++		.ppl = 2352,
++		.reg_list = {
++			.num_of_regs = ARRAY_SIZE(uke_mode_2104x1184_regs),
++			.regs = uke_mode_2104x1184_regs,
++		},
++	},
+ };
+ 
+ static const struct ov13b10_mode supported_2_lanes_modes[] = {
+@@ -773,6 +859,7 @@
+ 	struct mutex mutex;
+ 
+ 	u8 supported_modes_num;
++	u8 supported_link_freqs_num;
+ 
+ 	/* Data lanes used */
+ 	u8 data_lanes;
+@@ -1459,6 +1546,7 @@
+ 	{ 4160, 3120, { 39, 17, 4160, 3120 } },
+ 	{ 4160, 2340, { 39, 407, 4160, 2340 } },
+ 	{ 2104, 1560, { 14, 18, 4208, 3120 } },
++	{ 2104, 1184, { 14, 390, 4208, 2368 } },
+ 	{ 2080, 1170, { 38, 410, 4160, 2340 } },
+ 	{ 1364, 768, { 754, 854, 2728, 1536 } },
+ };
+@@ -1550,9 +1638,8 @@
+ 
+ 	mutex_init(&ov13b->mutex);
+ 	ctrl_hdlr->lock = &ov13b->mutex;
+-	max = ARRAY_SIZE(link_freq_menu_items) - 1;
+-	ov13b->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr,
+-						  &ov13b10_ctrl_ops,
++	max = ov13b->supported_link_freqs_num - 1;
++	ov13b->link_freq = v4l2_ctrl_new_int_menu(ctrl_hdlr, NULL,
+ 						  V4L2_CID_LINK_FREQ,
+ 						  max,
+ 						  0,
+@@ -1564,7 +1651,7 @@
+ 						 ov13b->data_lanes);
+ 	pixel_rate_min = 0;
+ 	/* By default, PIXEL_RATE is read only */
+-	ov13b->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, &ov13b10_ctrl_ops,
++	ov13b->pixel_rate = v4l2_ctrl_new_std(ctrl_hdlr, NULL,
+ 					      V4L2_CID_PIXEL_RATE,
+ 					      pixel_rate_min, pixel_rate_max,
+ 					      1, pixel_rate_max);
+@@ -1703,13 +1790,16 @@
+ 		return ret;
+ 
+ 	dlane = bus_cfg.bus.mipi_csi2.num_data_lanes;
++	ov13b->supported_link_freqs_num = 1;
+ #ifdef OV13B10_UKE
+ 	if (ov13b->uke_power) {
+ 		if (dlane != OV13B10_4_DATA_LANES ||
+-		    bus_cfg.nr_of_link_frequencies != ARRAY_SIZE(link_freq_menu_items)) {
++		    !bus_cfg.nr_of_link_frequencies ||
++		    bus_cfg.nr_of_link_frequencies > ARRAY_SIZE(link_freq_menu_items)) {
+ 			ret = -EINVAL;
+ 			goto out_err;
+ 		}
++		ov13b->supported_link_freqs_num = bus_cfg.nr_of_link_frequencies;
+ 		for (i = 0; i < dlane; i++) {
+ 			if (bus_cfg.bus.mipi_csi2.data_lanes[i] != i) {
+ 				ret = -EINVAL;
+@@ -1722,10 +1812,11 @@
+ 	case OV13B10_4_DATA_LANES:
+ 		ov13b->supported_modes = supported_4_lanes_modes;
+ 		ov13b->supported_modes_num =
+-			ARRAY_SIZE(supported_4_lanes_modes) - 1;
++			ARRAY_SIZE(supported_4_lanes_modes) - 2;
+ #ifdef OV13B10_UKE
++		/* The second firmware frequency admits the second fitted mode. */
+ 		if (ov13b->uke_power)
+-			ov13b->supported_modes_num++;
++			ov13b->supported_modes_num += ov13b->supported_link_freqs_num;
+ #endif
+ 		break;
+ 
+@@ -1753,7 +1844,7 @@
+ 		goto out_err;
+ 	}
+ 
+-	for (i = 0; i < ARRAY_SIZE(link_freq_menu_items); i++) {
++	for (i = 0; i < ov13b->supported_link_freqs_num; i++) {
+ 		for (j = 0; j < bus_cfg.nr_of_link_frequencies; j++) {
+ 			if (link_freq_menu_items[i] ==
+ 				bus_cfg.link_frequencies[j])
+--- a/arch/arm64/kernel/uke-camera-stream-dt.h
++++ b/arch/arm64/kernel/uke-camera-stream-dt.h
+@@ -34,7 +34,7 @@
+  */
+ static const struct uke_camera_stream_route uke_camera_stream_routes[] = {
+ 	{ UKE_REAR_STREAM_SENSOR, UKE_REAR_ID_COMPATIBLE, UKE_REAR_STREAM_COMPATIBLE,
+-	  "port@1", 1, 4, 180, 1, 1, { 560000000 } },
++	  "port@1", 1, 4, 180, 1, 2, { 560000000, 281600000 } },
+ 	{ UKE_FRONT_STREAM_SENSOR, UKE_FRONT_ID_COMPATIBLE, UKE_FRONT_STREAM_COMPATIBLE,
+ 	  "port@4", 4, 2, 180, 0, 2, { 360000000, 720000000 } },
+ };
+--- a/Documentation/devicetree/bindings/media/i2c/xiaomi,uke-rear-camera-identify.yaml
++++ b/Documentation/devicetree/bindings/media/i2c/xiaomi,uke-rear-camera-identify.yaml
+@@ -91,8 +91,10 @@
+               - const: 3
+ 
+           link-frequencies:
++            minItems: 1
+             items:
+               - const: 560000000
++              - const: 281600000
+ 
+         required:
+           - bus-type

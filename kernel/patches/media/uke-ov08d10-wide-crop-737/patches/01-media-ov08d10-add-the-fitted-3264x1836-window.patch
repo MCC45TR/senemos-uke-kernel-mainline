@@ -1,0 +1,168 @@
+--- a/drivers/media/i2c/ov08d10.c
++++ b/drivers/media/i2c/ov08d10.c
+@@ -117,11 +117,15 @@
+ 	/* Min vertical timing size */
+ 	u32 vts_min;
+ 
++	/* Difference between V4L2 blanking and the sensor blanking counter */
++	u32 vblank_offset;
++
+ 	/* Link frequency needed for this resolution */
+ 	u32 link_freq_index;
+ 
+ 	/* Sensor register settings for this resolution */
+ 	const struct ov08d10_reg_list reg_list;
++	const struct ov08d10_reg_list window_regs;
+ 
+ 	/* Number of data lanes */
+ 	u8 data_lanes;
+@@ -296,8 +300,7 @@
+ 	{0xe7, 0x00}
+ };
+ 
+-static const struct ov08d10_reg lane_2_mode_3264x2448[] = {
+-	/* 3264x2448 resolution */
++static const struct ov08d10_reg lane_2_mode_3264_prefix[] = {
+ 	{0xfd, 0x01},
+ 	{0x12, 0x00},
+ 	{0x03, 0x12},
+@@ -381,6 +384,9 @@
+ 	{0xfd, 0x02},
+ 	{0x9a, 0x30},
+ 	{0xa8, 0x02},
++};
++
++static const struct ov08d10_reg lane_2_window_3264x2448[] = {
+ 	{0xfd, 0x02},
+ 	{0xa1, 0x08},
+ 	{0xa2, 0x09},
+@@ -397,6 +403,30 @@
+ 	{0x8f, 0xc0},
+ 	{0x90, 0x09},
+ 	{0x91, 0x90},
++};
++
++/* The fitted 16:9 window changes the banked start and height fields. */
++static const struct ov08d10_reg uke_window_3264x1836[] = {
++	{0xfd, 0x02},
++	{0xa0, 0x01},
++	{0xa1, 0x3a},
++	{0xa2, 0x07},
++	{0xa3, 0x2c},
++	{0xa5, 0x08},
++	{0xa6, 0x0c},
++	{0xa7, 0xc0},
++	{0xfd, 0x00},
++	{0x24, 0x01},
++	{0xc0, 0x16},
++	{0xc1, 0x08},
++	{0xc2, 0x30},
++	{0x8e, 0x0c},
++	{0x8f, 0xc0},
++	{0x90, 0x07},
++	{0x91, 0x2c},
++};
++
++static const struct ov08d10_reg lane_2_mode_3264_suffix_regs[] = {
+ 	{0xfd, 0x05},
+ 	{0x04, 0x40},
+ 	{0x07, 0x00},
+@@ -414,6 +444,11 @@
+ 	{0xe7, 0x00}
+ };
+ 
++static const struct ov08d10_reg_list lane_2_mode_3264_suffix = {
++	.num_of_regs = ARRAY_SIZE(lane_2_mode_3264_suffix_regs),
++	.regs = lane_2_mode_3264_suffix_regs,
++};
++
+ static const struct ov08d10_reg lane_2_mode_1632x1224[] = {
+ 	/* 1640x1232 resolution */
+ 	{0xfd, 0x01},
+@@ -606,7 +641,7 @@
+ struct ov08d10_lane_cfg {
+ 	const s64 link_freq_menu[2];
+ 	const struct ov08d10_link_freq_config link_freq_configs[2];
+-	const struct ov08d10_mode sp_modes[3];
++	const struct ov08d10_mode sp_modes[4];
+ };
+ 
+ static const struct ov08d10_lane_cfg lane_cfg_2 = {
+@@ -661,8 +696,12 @@
+ 		.vts_def = 2504,
+ 		.vts_min = 2504,
+ 		.reg_list = {
+-			.num_of_regs = ARRAY_SIZE(lane_2_mode_3264x2448),
+-			.regs = lane_2_mode_3264x2448,
++			.num_of_regs = ARRAY_SIZE(lane_2_mode_3264_prefix),
++			.regs = lane_2_mode_3264_prefix,
++		},
++		.window_regs = {
++			.num_of_regs = ARRAY_SIZE(lane_2_window_3264x2448),
++			.regs = lane_2_window_3264x2448,
+ 		},
+ 		.link_freq_index = 0,
+ 		.data_lanes = 2,
+@@ -681,6 +720,27 @@
+ 		.link_freq_index = 1,
+ 		.data_lanes = 2,
+ 		.crop = { .left = 12, .top = 16, .width = 3264, .height = 2448 },
++	},
++	/* Uke only. Keep this entry last for generic two-lane sensors. */
++	{
++		.width = 3264,
++		.height = 1836,
++		.hts = 1840,
++		.vts_def = 2608,
++		.vts_min = 2608,
++		/* The fitted mode programs 0xd0 at its default frame length. */
++		.vblank_offset = 2608 - 1836 - 0xd0,
++		.reg_list = {
++			.num_of_regs = ARRAY_SIZE(lane_2_mode_3264_prefix),
++			.regs = lane_2_mode_3264_prefix,
++		},
++		.window_regs = {
++			.num_of_regs = ARRAY_SIZE(uke_window_3264x1836),
++			.regs = uke_window_3264x1836,
++		},
++		.link_freq_index = 0,
++		.data_lanes = 2,
++		.crop = { .left = 12, .top = 322, .width = 3264, .height = 1836 },
+ 	}}
+ };
+ 
+@@ -853,6 +913,8 @@
+ 	u8 val;
+ 	int ret;
+ 
++	vblank -= ov08d10->cur_mode->vblank_offset;
++
+ 	/* CIS control registers */
+ 	ret = i2c_smbus_write_byte_data(client, OV08D10_REG_PAGE, 0x01);
+ 	if (ret < 0)
+@@ -1145,6 +1207,11 @@
+ 
+ 	reg_list = &ov08d10->cur_mode->reg_list;
+ 	ret = ov08d10_write_reg_list(ov08d10, reg_list);
++	if (!ret && ov08d10->cur_mode->window_regs.num_of_regs) {
++		ret = ov08d10_write_reg_list(ov08d10, &ov08d10->cur_mode->window_regs);
++		if (!ret)
++			ret = ov08d10_write_reg_list(ov08d10, &lane_2_mode_3264_suffix);
++	}
+ 	if (ret) {
+ 		dev_err(ov08d10->dev, "failed to set mode\n");
+ 		return ret;
+@@ -1578,9 +1645,12 @@
+ 		bus_cfg.bus.mipi_csi2.num_data_lanes);
+ 
+ 	ov08d10->priv_lane = &lane_cfg_2;
+-	ov08d10->modes_size = ov08d10_modes_num(ov08d10);
++	ov08d10->modes_size = ov08d10_modes_num(ov08d10) - 1;
+ 
+ #ifdef OV08D10_UKE
++	if (ov08d10->uke_power)
++		ov08d10->modes_size++;
++
+ 	if (ov08d10->uke_power &&
+ 	    (bus_cfg.bus.mipi_csi2.data_lanes[0] != 0 ||
+ 	     bus_cfg.bus.mipi_csi2.data_lanes[1] != 1 ||

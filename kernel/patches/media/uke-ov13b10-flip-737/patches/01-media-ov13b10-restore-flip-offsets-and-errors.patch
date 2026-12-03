@@ -1,0 +1,146 @@
+From: Uke Linux maintainers <75160848+MCC45TR@users.noreply.github.com>
+Subject: [PATCH] media: ov13b10: restore flip offsets and report bus errors
+
+Every HFLIP or VFLIP action used the live crop offset as its starting
+point. Repeating a flip moved the window again. Clearing the control
+left its layout bits and offset programmed. The control dispatcher
+also discarded the I2C error from either handler.
+
+Derive the crop correction from the active mode table. Preserve the
+other axis and the mode-default state when the control is cleared.
+Propagate transfer errors and try to restore the previous register
+pair after a partially applied update.
+
+Signed-off-by: Uke Linux maintainers <75160848+MCC45TR@users.noreply.github.com>
+
+--- a/drivers/media/i2c/ov13b10.c
++++ b/drivers/media/i2c/ov13b10.c
+@@ -924,66 +924,69 @@
+ 				 OV13B10_REG_VALUE_08BIT, val);
+ }
+ 
+-static int ov13b10_set_ctrl_hflip(struct ov13b10 *ov13b, u32 ctrl_val)
++static int ov13b10_mode_reg(const struct ov13b10_mode *mode, u16 address)
+ {
+-	int ret;
+-	u32 val;
+-
+-	ret = ov13b10_read_reg(ov13b, OV13B10_REG_FORMAT1,
+-			       OV13B10_REG_VALUE_08BIT, &val);
+-	if (ret)
+-		return ret;
+-
+-	ret = ov13b10_write_reg(ov13b, OV13B10_REG_FORMAT1,
+-				OV13B10_REG_VALUE_08BIT,
+-				ctrl_val ? val & ~BIT(3) : val);
++	const struct ov13b10_reg_list *list = &mode->reg_list;
++	unsigned int i;
+ 
+-	if (ret)
+-		return ret;
+-
+-	ret = ov13b10_read_reg(ov13b, OV13B10_REG_H_WIN_OFFSET,
+-			       OV13B10_REG_VALUE_08BIT, &val);
+-	if (ret)
+-		return ret;
++	for (i = list->num_of_regs; i > 0; i--)
++		if (list->regs[i - 1].address == address)
++			return list->regs[i - 1].val;
+ 
+-	/*
+-	 * Applying cropping offset to reverse the change of Bayer order
+-	 * after mirroring image
+-	 */
+-	return ov13b10_write_reg(ov13b, OV13B10_REG_H_WIN_OFFSET,
+-				 OV13B10_REG_VALUE_08BIT,
+-				 ctrl_val ? ++val : val);
++	return -EINVAL;
+ }
+ 
+-static int ov13b10_set_ctrl_vflip(struct ov13b10 *ov13b, u32 ctrl_val)
++static int ov13b10_set_flip(struct ov13b10 *ov13b, bool horizontal, bool enabled)
+ {
+-	int ret;
+-	u32 val;
++	u16 offset_reg = horizontal ? OV13B10_REG_H_WIN_OFFSET : OV13B10_REG_V_WIN_OFFSET;
++	u32 mask = horizontal ? BIT(3) : BIT(4) | BIT(5);
++	u32 old_format, old_offset, format;
++	int mode_format, offset, ret, restore_format, restore_offset;
++
++	mode_format = ov13b10_mode_reg(ov13b->cur_mode, OV13B10_REG_FORMAT1);
++	if (mode_format < 0)
++		return mode_format;
++
++	/* Derive the Bayer-preserving shift from the mode, even on repeat calls. */
++	offset = ov13b10_mode_reg(ov13b->cur_mode, offset_reg);
++	if (offset < 0)
++		return offset;
++	if (enabled)
++		offset += horizontal ? 1 : -1;
++	if (offset < 0 || offset > U8_MAX)
++		return -ERANGE;
+ 
+ 	ret = ov13b10_read_reg(ov13b, OV13B10_REG_FORMAT1,
+-			       OV13B10_REG_VALUE_08BIT, &val);
++			       OV13B10_REG_VALUE_08BIT, &old_format);
+ 	if (ret)
+ 		return ret;
+-
+-	ret = ov13b10_write_reg(ov13b, OV13B10_REG_FORMAT1,
+-				OV13B10_REG_VALUE_08BIT,
+-				ctrl_val ? val | BIT(4) | BIT(5)  : val);
+-
++	ret = ov13b10_read_reg(ov13b, offset_reg,
++			       OV13B10_REG_VALUE_08BIT, &old_offset);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = ov13b10_read_reg(ov13b, OV13B10_REG_V_WIN_OFFSET,
+-			       OV13B10_REG_VALUE_08BIT, &val);
+-	if (ret)
+-		return ret;
++	format = old_format & ~mask;
++	format |= enabled ? (horizontal ? 0 : mask) : (mode_format & mask);
++	if (format == old_format && (u32)offset == old_offset)
++		return 0;
+ 
+-	/*
+-	 * Applying cropping offset to reverse the change of Bayer order
+-	 * after flipping image
+-	 */
+-	return ov13b10_write_reg(ov13b, OV13B10_REG_V_WIN_OFFSET,
+-				 OV13B10_REG_VALUE_08BIT,
+-				 ctrl_val ? --val : val);
++	ret = ov13b10_write_reg(ov13b, offset_reg,
++				OV13B10_REG_VALUE_08BIT, offset);
++	if (!ret)
++		ret = ov13b10_write_reg(ov13b, OV13B10_REG_FORMAT1,
++					OV13B10_REG_VALUE_08BIT, format);
++	if (!ret)
++		return 0;
++
++	restore_format = ov13b10_write_reg(ov13b, OV13B10_REG_FORMAT1,
++					   OV13B10_REG_VALUE_08BIT, old_format);
++	restore_offset = ov13b10_write_reg(ov13b, offset_reg,
++					   OV13B10_REG_VALUE_08BIT, old_offset);
++	if (restore_format || restore_offset)
++		dev_err_ratelimited(ov13b->dev, "Failed to restore sensor flip: %d, %d\n",
++				    restore_format, restore_offset);
++
++	return ret;
+ }
+ 
+ static int ov13b10_set_ctrl(struct v4l2_ctrl *ctrl)
+@@ -1036,10 +1039,10 @@
+ 		ret = ov13b10_enable_test_pattern(ov13b, ctrl->val);
+ 		break;
+ 	case V4L2_CID_HFLIP:
+-		ov13b10_set_ctrl_hflip(ov13b, ctrl->val);
++		ret = ov13b10_set_flip(ov13b, true, ctrl->val);
+ 		break;
+ 	case V4L2_CID_VFLIP:
+-		ov13b10_set_ctrl_vflip(ov13b, ctrl->val);
++		ret = ov13b10_set_flip(ov13b, false, ctrl->val);
+ 		break;
+ 	default:
+ 		dev_info(ov13b->dev,

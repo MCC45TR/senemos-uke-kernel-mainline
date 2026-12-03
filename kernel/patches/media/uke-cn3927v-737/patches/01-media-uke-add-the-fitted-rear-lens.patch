@@ -1,0 +1,723 @@
+diff --git a/arch/arm64/kernel/uke-abl.c b/arch/arm64/kernel/uke-abl.c
+index 61bb690..e4804e0 100644
+--- a/arch/arm64/kernel/uke-abl.c
++++ b/arch/arm64/kernel/uke-abl.c
+@@ -184,6 +184,9 @@ static int UKE_INIT uke_empty_demura_regions(void *fdt)
+ #include "uke-camss-dt.h"
+ #if IS_BUILTIN(CONFIG_VIDEO_OV13B10) || IS_BUILTIN(CONFIG_VIDEO_OV08D10)
+ #include "uke-camera-stream-dt.h"
++#if IS_BUILTIN(CONFIG_VIDEO_OV13B10) && IS_BUILTIN(CONFIG_NVMEM) && IS_BUILTIN(CONFIG_REGMAP_I2C)
++#include "uke-camera-lens-dt.h"
++#endif
+ #endif
+ #endif
+ #endif
+@@ -1165,6 +1168,10 @@ void *__init uke_abl_prepare_fdt(void *input, int size, phys_addr_t *physical)
+ 						IS_BUILTIN(CONFIG_VIDEO_OV13B10) &&
+ 						IS_ENABLED(CONFIG_I2C_QCOM_CCI),
+ 						IS_BUILTIN(CONFIG_VIDEO_OV08D10));
++#if IS_BUILTIN(CONFIG_VIDEO_OV13B10) && IS_BUILTIN(CONFIG_NVMEM) && IS_BUILTIN(CONFIG_REGMAP_I2C)
++				if (!ret && new_camss && IS_ENABLED(CONFIG_I2C_QCOM_CCI))
++					ret = uke_camera_link_rear_lens(uke_fdt);
++#endif
+ #endif
+ 			}
+ #endif
+diff --git a/arch/arm64/kernel/uke-camera-lens-dt.h b/arch/arm64/kernel/uke-camera-lens-dt.h
+new file mode 100644
+index 0000000..01ee3c0
+--- /dev/null
++++ b/arch/arm64/kernel/uke-camera-lens-dt.h
+@@ -0,0 +1,144 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef UKE_CAMERA_LENS_DT_H
++#define UKE_CAMERA_LENS_DT_H
++
++#define UKE_LENS_CCI "/soc/i2c@ac15000/i2c-bus@1"
++#define UKE_LENS_NODE "lens@c"
++#define UKE_LENS_DT_RESERVE 1024
++
++static const struct {
++	const char *path;
++	const char *property;
++	const char *name;
++	unsigned int microvolt;
++} uke_lens_rails[] = {
++	{ "/soc/rsc@17a00000/drv@2/rpmh-regulator-bobb1/regulator-pmxr2230-bob1",
++	  "vboost-supply", "pmxr2230_bob", 3296000 },
++	{ "/soc/rsc@17a00000/drv@2/rpmh-regulator-ldob14/regulator-pmxr2230-l14",
++	  "vaf-supply", "pmxr2230_l14", 2800000 },
++	{ "/soc/rsc@17a00000/drv@2/rpmh-regulator-ldob20/regulator-pmxr2230-l20",
++	  "vio-supply", "pmxr2230_l20", 1800000 },
++};
++
++static bool UKE_INIT uke_lens_read_phandles(const void *fdt, uint32_t *handles)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(uke_lens_rails); i++) {
++		int node = fdt_path_offset(fdt, uke_lens_rails[i].path);
++		const fdt32_t *min, *max;
++		int len;
++
++		if (!uke_camss_available(fdt, node) ||
++		    !uke_front_bytes(fdt, node, "regulator-name", uke_lens_rails[i].name,
++				     strlen(uke_lens_rails[i].name) + 1))
++			return false;
++		min = fdt_getprop(fdt, node, "regulator-min-microvolt", &len);
++		if (!min || len != sizeof(*min) || fdt32_to_cpu(*min) > uke_lens_rails[i].microvolt)
++			return false;
++		max = fdt_getprop(fdt, node, "regulator-max-microvolt", &len);
++		if (!max || len != sizeof(*max) || fdt32_to_cpu(*max) < uke_lens_rails[i].microvolt)
++			return false;
++		handles[i] = fdt_get_phandle(fdt, node);
++		if (!handles[i] || fdt_node_offset_by_phandle(fdt, handles[i]) != node)
++			return false;
++	}
++	return true;
++}
++
++static int UKE_INIT uke_lens_calibration_cell(void *fdt, int rear, uint32_t phandle)
++{
++	const fdt32_t extent[] = { cpu_to_fdt32(39), cpu_to_fdt32(29) };
++	int layout, cell, ret;
++
++	layout = fdt_add_subnode(fdt, rear, "nvmem-layout");
++	if (layout < 0)
++		return layout;
++	ret = fdt_setprop_string(fdt, layout, "compatible", "fixed-layout");
++	if (ret)
++		return ret;
++	ret = fdt_setprop_u32(fdt, layout, "#address-cells", 1);
++	if (ret)
++		return ret;
++	ret = fdt_setprop_u32(fdt, layout, "#size-cells", 1);
++	if (ret)
++		return ret;
++	cell = fdt_add_subnode(fdt, layout, "focus-calibration@27");
++	if (cell < 0)
++		return cell;
++	ret = fdt_setprop(fdt, cell, "reg", extent, sizeof(extent));
++	if (ret)
++		return ret;
++	return fdt_setprop_u32(fdt, cell, "phandle", phandle);
++}
++
++static int UKE_INIT uke_camera_link_rear_lens(void *fdt)
++{
++	uint32_t rails[ARRAY_SIZE(uke_lens_rails)], cell_phandle, lens_phandle;
++	int cci, rear, child, lens, ret;
++	unsigned int i;
++
++	if (fdt_node_check_compatible(fdt, 0, "xiaomi,uke") ||
++	    fdt_node_check_compatible(fdt, 0, "qcom,sm7675"))
++		return 0;
++	cci = fdt_path_offset(fdt, UKE_LENS_CCI);
++	rear = fdt_path_offset(fdt, UKE_REAR_STREAM_SENSOR);
++	if (!uke_camss_available(fdt, cci) || !uke_camss_available(fdt, rear) ||
++	    !uke_front_u32(fdt, cci, "#address-cells", 1) ||
++	    !uke_front_u32(fdt, cci, "#size-cells", 0) ||
++	    fdt_node_check_compatible(fdt, rear, UKE_REAR_STREAM_COMPATIBLE) ||
++	    fdt_subnode_offset(fdt, cci, UKE_LENS_NODE) != -FDT_ERR_NOTFOUND ||
++	    fdt_subnode_offset(fdt, rear, "nvmem-layout") != -FDT_ERR_NOTFOUND ||
++	    fdt_getprop(fdt, rear, "lens-focus", NULL) || !uke_lens_read_phandles(fdt, rails))
++		return 0;
++	if (fdt_totalsize(fdt) - fdt_off_dt_strings(fdt) - fdt_size_dt_strings(fdt) <
++	    UKE_LENS_DT_RESERVE)
++		return 0;
++
++	fdt_for_each_subnode(child, fdt, cci) {
++		if (uke_front_u32(fdt, child, "reg", 0x0c))
++			return 0;
++	}
++
++	ret = fdt_generate_phandle(fdt, &cell_phandle);
++	if (ret || cell_phandle >= FDT_MAX_PHANDLE)
++		return ret ?: -FDT_ERR_NOPHANDLES;
++	lens_phandle = cell_phandle + 1;
++	ret = uke_lens_calibration_cell(fdt, rear, cell_phandle);
++	if (ret)
++		return ret;
++
++	lens = fdt_add_subnode(fdt, cci, UKE_LENS_NODE);
++	if (lens < 0)
++		return lens;
++	ret = fdt_setprop_string(fdt, lens, "status", "disabled");
++	if (ret)
++		return ret;
++	ret = fdt_setprop_string(fdt, lens, "compatible", "xiaomi,uke-cn3927v");
++	if (ret)
++		return ret;
++	ret = fdt_setprop_u32(fdt, lens, "reg", 0x0c);
++	if (ret)
++		return ret;
++	ret = fdt_setprop_u32(fdt, lens, "phandle", lens_phandle);
++	if (ret)
++		return ret;
++	ret = fdt_setprop_u32(fdt, lens, "nvmem-cells", cell_phandle);
++	if (ret)
++		return ret;
++	ret = fdt_setprop_string(fdt, lens, "nvmem-cell-names", "focus");
++	if (ret)
++		return ret;
++	for (i = 0; i < ARRAY_SIZE(uke_lens_rails); i++) {
++		ret = fdt_setprop_u32(fdt, lens, uke_lens_rails[i].property, rails[i]);
++		if (ret)
++			return ret;
++	}
++	rear = fdt_path_offset(fdt, UKE_REAR_STREAM_SENSOR);
++	ret = fdt_setprop_u32(fdt, rear, "lens-focus", lens_phandle);
++	if (ret)
++		return ret;
++	lens = fdt_path_offset(fdt, UKE_LENS_CCI "/" UKE_LENS_NODE);
++	return fdt_setprop_string(fdt, lens, "status", "okay");
++}
++#endif
+diff --git a/drivers/media/i2c/cn3927v-transport.h b/drivers/media/i2c/cn3927v-transport.h
+new file mode 100644
+index 0000000..1db1616
+--- /dev/null
++++ b/drivers/media/i2c/cn3927v-transport.h
+@@ -0,0 +1,102 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef UKE_CN3927V_TRANSPORT_H
++#define UKE_CN3927V_TRANSPORT_H
++
++#include <linux/delay.h>
++#include <linux/regmap.h>
++#include <linux/types.h>
++
++#include "uke-cn3927v-calibration.h"
++
++#define CN3927V_CONTROL		0x02
++#define CN3927V_DAC		0x03
++#define CN3927V_STATUS		0x05
++#define CN3927V_STATUS_BUSY	BIT(0)
++#define CN3927V_SAC_CONFIG	0x06
++#define CN3927V_SAC_PRESCALE	0x07
++#define CN3927V_SAC_TIME	0x08
++#define CN3927V_ADVANCED_MODE	0xed
++
++static int uke_cn3927v_initialize(struct regmap *map)
++{
++	/* Exact advanced-mode sequence from the fitted OEM actuator profile. */
++	const struct reg_sequence init[] = {
++		{ CN3927V_ADVANCED_MODE, 0xab, 100 },
++		{ CN3927V_CONTROL, 1, 0 },
++		{ CN3927V_CONTROL, 0, 0 },
++		{ CN3927V_SAC_CONFIG, 0x84, 100 },
++		{ CN3927V_SAC_PRESCALE, 0x01, 100 },
++		{ CN3927V_SAC_TIME, 0x55, 100 },
++	};
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < ARRAY_SIZE(init); i++) {
++		ret = regmap_write(map, init[i].reg, init[i].def);
++		if (ret)
++			return ret;
++		if (init[i].delay_us)
++			usleep_range(init[i].delay_us, init[i].delay_us + 25);
++	}
++	return 0;
++}
++
++static int uke_cn3927v_read_position(struct regmap *map, u16 *position)
++{
++	u8 bytes[2];
++	u16 value;
++	int ret;
++
++	ret = regmap_bulk_read(map, CN3927V_DAC, bytes, sizeof(bytes));
++	if (ret)
++		return ret;
++
++	value = get_unaligned_be16(bytes);
++	if (value > UKE_CN3927V_DAC_MAX)
++		return -EIO;
++
++	*position = value;
++	return 0;
++}
++
++static int uke_cn3927v_set_position(struct regmap *map, u16 position)
++{
++	unsigned int status;
++	u8 bytes[2];
++	int ret;
++
++	if (position > UKE_CN3927V_DAC_MAX)
++		return -ERANGE;
++
++	ret = regmap_read_poll_timeout(map, CN3927V_STATUS, status,
++				      !(status & CN3927V_STATUS_BUSY), 1000, 10000);
++	if (ret)
++		return ret;
++
++	put_unaligned_be16(position, bytes);
++	return regmap_bulk_write(map, CN3927V_DAC, bytes, sizeof(bytes));
++}
++
++static int uke_cn3927v_park(struct regmap *map, u16 middle)
++{
++	u16 position;
++	int ret;
++
++	if (middle > UKE_CN3927V_DAC_MAX)
++		return -ERANGE;
++
++	ret = uke_cn3927v_read_position(map, &position);
++	if (ret || !uke_cn3927v_should_park(position, middle))
++		return ret;
++
++	while (position > 10) {
++		position = uke_cn3927v_park_next(position);
++		ret = uke_cn3927v_set_position(map, position);
++		if (ret)
++			return ret;
++		usleep_range(UKE_CN3927V_PARK_WAIT_US, UKE_CN3927V_PARK_WAIT_US + 500);
++	}
++	return 0;
++}
++
++#endif
+diff --git a/drivers/media/i2c/uke-cn3927v-calibration.h b/drivers/media/i2c/uke-cn3927v-calibration.h
+new file mode 100644
+index 0000000..6ca7bf1
+--- /dev/null
++++ b/drivers/media/i2c/uke-cn3927v-calibration.h
+@@ -0,0 +1,60 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef UKE_CN3927V_CALIBRATION_H
++#define UKE_CN3927V_CALIBRATION_H
++
++#include <linux/errno.h>
++#include <linux/types.h>
++#include <linux/unaligned.h>
++
++#define UKE_CN3927V_DAC_MAX 1023
++#define UKE_CN3927V_AF_CELL_SIZE 29
++#define UKE_CN3927V_PARK_WAIT_US 13000
++
++struct uke_cn3927v_focus {
++	u16 infinity;
++	u16 macro;
++};
++
++/* The fitted OFILM EEPROM cell begins at byte 39 and includes its checksum. */
++static int uke_cn3927v_read_focus(const u8 *cell, size_t len,
++				  struct uke_cn3927v_focus *focus)
++{
++	struct uke_cn3927v_focus decoded;
++	unsigned int checksum = 0;
++	unsigned int i;
++
++	if (len != UKE_CN3927V_AF_CELL_SIZE || cell[0] != 1)
++		return -EINVAL;
++
++	for (i = 1; i < len - 1; i++)
++		checksum += cell[i];
++	if (cell[len - 1] != checksum % 255 + 1)
++		return -EBADMSG;
++
++	decoded.macro = get_unaligned_be16(cell + 6);
++	decoded.infinity = get_unaligned_be16(cell + 10);
++	if (decoded.macro > UKE_CN3927V_DAC_MAX ||
++	    decoded.infinity > UKE_CN3927V_DAC_MAX ||
++	    decoded.macro == decoded.infinity)
++		return -ERANGE;
++
++	*focus = decoded;
++	return 0;
++}
++
++static bool uke_cn3927v_should_park(u16 position, u16 middle)
++{
++	return position > middle + 10;
++}
++
++/* The threshold admits the trajectory once. Subsequent steps descend to 0–10. */
++static u16 uke_cn3927v_park_next(u16 position)
++{
++	if (position >= 51)
++		return position - 50;
++	if (position > 10)
++		return position - 10;
++	return position;
++}
++
++#endif
+diff --git a/drivers/media/i2c/uke-cn3927v.c b/drivers/media/i2c/uke-cn3927v.c
+new file mode 100644
+index 0000000..773b1e6
+--- /dev/null
++++ b/drivers/media/i2c/uke-cn3927v.c
+@@ -0,0 +1,357 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/limits.h>
++#include <linux/module.h>
++#include <linux/nvmem-consumer.h>
++#include <linux/of.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++#include <linux/slab.h>
++#include <media/v4l2-async.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++
++#include "cn3927v-transport.h"
++
++#define UKE_CN3927V_ADDRESS 0x0c
++#define UKE_CN3927V_PARK_MIDDLE 0
++
++static const struct {
++	const char *name;
++	const char *phandle;
++	const char *provider;
++	unsigned int voltage_uv;
++	unsigned int load_ua;
++	unsigned int rise_us;
++	unsigned int fall_us;
++} cn3927v_supplies[] = {
++	{ "vboost", "vboost-supply", "pmxr2230_bob", 3296000, 103000, 0, 0 },
++	{ "vaf", "vaf-supply", "pmxr2230_l14", 2800000, 150000, 10000, 1000 },
++	{ "vio", "vio-supply", "pmxr2230_l20", 1800000, 106000, 2000, 0 },
++};
++
++struct cn3927v {
++	struct v4l2_subdev sd;
++	struct v4l2_ctrl_handler ctrls;
++	struct regmap *map;
++	struct regulator *supplies[ARRAY_SIZE(cn3927v_supplies)];
++	unsigned long voltage_votes;
++	unsigned long load_votes;
++	unsigned long enabled;
++	bool initialized;
++	bool needs_park;
++};
++
++static const struct regmap_config cn3927v_regmap = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = CN3927V_ADVANCED_MODE,
++	.cache_type = REGCACHE_NONE,
++};
++
++static struct cn3927v *cn3927v_from_dev(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++
++	return container_of(sd, struct cn3927v, sd);
++}
++
++/* Keep the voltage and current votes scoped to this consumer. */
++static int cn3927v_release_supply(struct cn3927v *lens, unsigned int i)
++{
++	struct regulator *supply = lens->supplies[i];
++	int ret;
++
++	if (lens->enabled & BIT(i)) {
++		ret = regulator_disable(supply);
++		if (ret)
++			return ret;
++		lens->enabled &= ~BIT(i);
++		if (cn3927v_supplies[i].fall_us)
++			fsleep(cn3927v_supplies[i].fall_us);
++	}
++	if (lens->load_votes & BIT(i)) {
++		ret = regulator_set_load(supply, 0);
++		if (ret)
++			return ret;
++		lens->load_votes &= ~BIT(i);
++	}
++	if (lens->voltage_votes & BIT(i)) {
++		ret = regulator_set_voltage(supply, 0, INT_MAX);
++		if (ret)
++			return ret;
++		lens->voltage_votes &= ~BIT(i);
++	}
++	return 0;
++}
++
++static int cn3927v_power_off(struct cn3927v *lens)
++{
++	int i, ret;
++
++	lens->initialized = false;
++	for (i = ARRAY_SIZE(cn3927v_supplies) - 1; i >= 0; i--) {
++		ret = cn3927v_release_supply(lens, i);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++static int cn3927v_enable_supply(struct cn3927v *lens, unsigned int i)
++{
++	struct regulator *supply = lens->supplies[i];
++	unsigned int voltage = cn3927v_supplies[i].voltage_uv;
++	int ret;
++
++	if (lens->enabled & BIT(i))
++		return 0;
++	ret = regulator_set_voltage(supply, voltage, voltage);
++	if (ret)
++		return ret;
++	lens->voltage_votes |= BIT(i);
++	ret = regulator_set_load(supply, cn3927v_supplies[i].load_ua);
++	if (ret)
++		return ret;
++	lens->load_votes |= BIT(i);
++	ret = regulator_enable(supply);
++	if (ret)
++		return ret;
++	lens->enabled |= BIT(i);
++	if (cn3927v_supplies[i].rise_us)
++		fsleep(cn3927v_supplies[i].rise_us);
++	return 0;
++}
++
++static int cn3927v_runtime_resume(struct device *dev)
++{
++	struct cn3927v *lens = cn3927v_from_dev(dev);
++	unsigned int i;
++	int ret, cleanup;
++
++	for (i = 0; i < ARRAY_SIZE(cn3927v_supplies); i++) {
++		ret = cn3927v_enable_supply(lens, i);
++		if (ret)
++			goto rollback;
++	}
++	ret = uke_cn3927v_initialize(lens->map);
++	if (ret)
++		goto rollback;
++	lens->initialized = true;
++	return 0;
++
++rollback:
++	cleanup = cn3927v_power_off(lens);
++	if (cleanup)
++		dev_err_ratelimited(dev, "lens supply rollback failed: %d\n", cleanup);
++	return ret;
++}
++
++static int cn3927v_runtime_suspend(struct device *dev)
++{
++	struct cn3927v *lens = cn3927v_from_dev(dev);
++	int ret;
++
++	if (lens->needs_park) {
++		ret = uke_cn3927v_park(lens->map, UKE_CN3927V_PARK_MIDDLE);
++		if (ret)
++			return ret;
++		lens->needs_park = false;
++	}
++
++	ret = cn3927v_power_off(lens);
++	if (ret && cn3927v_runtime_resume(dev))
++		dev_err_ratelimited(dev, "failed to restore lens supplies\n");
++	return ret;
++}
++
++static int cn3927v_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct cn3927v *lens = container_of(ctrl->handler, struct cn3927v, ctrls);
++	struct device *dev = lens->sd.dev;
++	int ret;
++
++	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
++		return -EINVAL;
++
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret < 0)
++		return ret;
++	if (lens->initialized) {
++		/* After an I2C error the actuator may have received the command. */
++		lens->needs_park = true;
++		ret = uke_cn3927v_set_position(lens->map, ctrl->val);
++	} else {
++		ret = -EIO;
++	}
++	pm_runtime_put(dev);
++
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops cn3927v_ctrl_ops = {
++	.s_ctrl = cn3927v_set_ctrl,
++};
++
++static int cn3927v_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++{
++	/* Hold the lens through the session once the first focus request wakes it. */
++	pm_runtime_get_noresume(sd->dev);
++	return 0;
++}
++
++static int cn3927v_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++{
++	pm_runtime_put(sd->dev);
++	return 0;
++}
++
++static const struct v4l2_subdev_internal_ops cn3927v_internal_ops = {
++	.open = cn3927v_open,
++	.close = cn3927v_close,
++};
++
++static const struct v4l2_subdev_ops cn3927v_subdev_ops;
++
++static int cn3927v_read_calibration(struct device *dev,
++				    struct uke_cn3927v_focus *focus)
++{
++	struct nvmem_cell *cell;
++	size_t size;
++	void *value;
++	int ret;
++
++	cell = nvmem_cell_get(dev, "focus");
++	if (IS_ERR(cell))
++		return PTR_ERR(cell);
++	value = nvmem_cell_read(cell, &size);
++	nvmem_cell_put(cell);
++	if (IS_ERR(value))
++		return PTR_ERR(value);
++	ret = uke_cn3927v_read_focus(value, size, focus);
++	kfree_sensitive(value);
++	return ret;
++}
++
++static int cn3927v_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct uke_cn3927v_focus focus;
++	struct v4l2_ctrl *ctrl;
++	struct cn3927v *lens;
++	unsigned int i;
++	int ret;
++
++	if (!of_machine_is_compatible("xiaomi,uke") ||
++	    client->addr != UKE_CN3927V_ADDRESS)
++		return -ENODEV;
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
++		return -EOPNOTSUPP;
++
++	ret = cn3927v_read_calibration(dev, &focus);
++	if (ret)
++		return dev_err_probe(dev, ret, "fitted focus calibration unavailable\n");
++
++	lens = devm_kzalloc(dev, sizeof(*lens), GFP_KERNEL);
++	if (!lens)
++		return -ENOMEM;
++	lens->map = devm_regmap_init_i2c(client, &cn3927v_regmap);
++	if (IS_ERR(lens->map))
++		return PTR_ERR(lens->map);
++
++	for (i = 0; i < ARRAY_SIZE(cn3927v_supplies); i++) {
++		struct device_node *supply __free(device_node) =
++			of_parse_phandle(dev->of_node, cn3927v_supplies[i].phandle, 0);
++		const char *provider;
++
++		if (!supply || of_property_read_string(supply, "regulator-name", &provider) ||
++		    strcmp(provider, cn3927v_supplies[i].provider))
++			return dev_err_probe(dev, -EINVAL, "unexpected lens supply %s\n",
++					     cn3927v_supplies[i].name);
++		lens->supplies[i] = devm_regulator_get_optional(dev, cn3927v_supplies[i].name);
++		if (IS_ERR(lens->supplies[i]))
++			return dev_err_probe(dev, PTR_ERR(lens->supplies[i]),
++					     "missing lens supply %s\n", cn3927v_supplies[i].name);
++	}
++
++	v4l2_i2c_subdev_init(&lens->sd, client, &cn3927v_subdev_ops);
++	lens->sd.internal_ops = &cn3927v_internal_ops;
++	lens->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	lens->sd.entity.function = MEDIA_ENT_F_LENS;
++	ret = v4l2_ctrl_handler_init(&lens->ctrls, 1);
++	if (ret)
++		return ret;
++	ctrl = v4l2_ctrl_new_std(&lens->ctrls, &cn3927v_ctrl_ops,
++				V4L2_CID_FOCUS_ABSOLUTE, min(focus.infinity, focus.macro),
++				max(focus.infinity, focus.macro), 1, focus.infinity);
++	if (lens->ctrls.error) {
++		ret = lens->ctrls.error;
++		goto free_ctrls;
++	}
++	ctrl->flags |= V4L2_CTRL_FLAG_EXECUTE_ON_WRITE;
++	lens->sd.ctrl_handler = &lens->ctrls;
++	ret = media_entity_pads_init(&lens->sd.entity, 0, NULL);
++	if (ret)
++		goto free_ctrls;
++
++	pm_runtime_enable(dev);
++	ret = v4l2_async_register_subdev(&lens->sd);
++	if (ret)
++		goto free_pm;
++	return 0;
++
++free_pm:
++	pm_runtime_disable(dev);
++	media_entity_cleanup(&lens->sd.entity);
++free_ctrls:
++	v4l2_ctrl_handler_free(&lens->ctrls);
++	return ret;
++}
++
++static void cn3927v_remove(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct cn3927v *lens = cn3927v_from_dev(dev);
++	int ret;
++
++	v4l2_async_unregister_subdev(&lens->sd);
++	pm_runtime_disable(dev);
++	if (lens->voltage_votes || lens->load_votes || lens->enabled) {
++		ret = cn3927v_runtime_suspend(dev);
++		if (ret) {
++			dev_err(dev, "lens shutdown failed: %d\n", ret);
++			ret = cn3927v_power_off(lens);
++			if (ret)
++				dev_err(dev, "unable to release lens supplies: %d\n", ret);
++		}
++	}
++	pm_runtime_set_suspended(dev);
++	media_entity_cleanup(&lens->sd.entity);
++	v4l2_ctrl_handler_free(&lens->ctrls);
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(cn3927v_pm, cn3927v_runtime_suspend,
++				cn3927v_runtime_resume, NULL);
++
++static const struct of_device_id cn3927v_of_match[] = {
++	{ .compatible = "xiaomi,uke-cn3927v" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, cn3927v_of_match);
++
++static struct i2c_driver cn3927v_driver = {
++	.probe = cn3927v_probe,
++	.remove = cn3927v_remove,
++	.driver = {
++		.name = "uke-cn3927v",
++		.of_match_table = cn3927v_of_match,
++		.suppress_bind_attrs = true,
++		.pm = pm_ptr(&cn3927v_pm),
++	},
++};
++module_i2c_driver(cn3927v_driver);
++
++MODULE_DESCRIPTION("Fitted Uke CN3927V camera lens actuator");
++MODULE_LICENSE("GPL");
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -177,3 +177,8 @@
+ 
+ obj-$(CONFIG_SM_CAMCC_7675) += uke-front-camera-id.o
+ obj-$(CONFIG_SM_CAMCC_7675) += uke-rear-camera-id.o
++
++# The Uke lens follows the fitted built-in OV13B10 and its EEPROM provider.
++ifeq ($(CONFIG_SM_CAMCC_7675)$(CONFIG_VIDEO_OV13B10)$(CONFIG_NVMEM)$(CONFIG_REGMAP_I2C),yyyy)
++obj-$(CONFIG_VIDEO_QCOM_CAMSS) += uke-cn3927v.o
++endif
