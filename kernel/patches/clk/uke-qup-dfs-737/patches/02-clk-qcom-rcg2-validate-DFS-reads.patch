@@ -7,10 +7,10 @@ only after every entry has been read successfully.
 
 ---
 diff --git a/drivers/clk/qcom/clk-rcg2.c b/drivers/clk/qcom/clk-rcg2.c
-index 02f20d1..f733ec5 100644
+index aad834d..8398625 100644
 --- a/drivers/clk/qcom/clk-rcg2.c
 +++ b/drivers/clk/qcom/clk-rcg2.c
-@@ -1606,16 +1606,18 @@ const struct clk_ops clk_rcg2_shared_no_init_park_ops = {
+@@ -1611,16 +1611,18 @@ const struct clk_ops clk_rcg2_shared_no_init_park_ops = {
  EXPORT_SYMBOL_GPL(clk_rcg2_shared_no_init_park_ops);
  
  /* Common APIs to be used for DFS based RCGR */
@@ -33,7 +33,7 @@ index 02f20d1..f733ec5 100644
  
  	mask = BIT(rcg->hid_width) - 1;
  	f->pre_div = 1;
-@@ -1638,13 +1640,17 @@ static void clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
+@@ -1643,13 +1645,17 @@ static void clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
  	mode >>= CFG_MODE_SHIFT;
  	if (mode) {
  		mask = BIT(rcg->mnd_width) - 1;
@@ -55,7 +55,7 @@ index 02f20d1..f733ec5 100644
  		val = ~val;
  		val &= mask;
  		val += f->m;
-@@ -1652,21 +1658,27 @@ static void clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
+@@ -1657,21 +1663,27 @@ static void clk_rcg2_dfs_populate_freq(struct clk_hw *hw, unsigned int l,
  	}
  
  	f->freq = calc_rate(prate, f->m, f->n, mode, f->pre_div);
@@ -87,7 +87,7 @@ index 02f20d1..f733ec5 100644
  
  	return 0;
  }
-@@ -1695,10 +1707,14 @@ clk_rcg2_dfs_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+@@ -1700,10 +1712,14 @@ clk_rcg2_dfs_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
  	struct clk_rcg2 *rcg = to_clk_rcg2(hw);
  	u32 level, mask, cfg, m = 0, n = 0, mode, pre_div;
  
@@ -104,7 +104,7 @@ index 02f20d1..f733ec5 100644
  
  	if (rcg->freq_tbl)
  		return rcg->freq_tbl[level].freq;
-@@ -1710,8 +1726,9 @@ clk_rcg2_dfs_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+@@ -1715,8 +1731,9 @@ clk_rcg2_dfs_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
  	 * in determine_rate because we can't guarantee the parents
  	 * will be registered with the framework until then.
  	 */
@@ -116,7 +116,7 @@ index 02f20d1..f733ec5 100644
  
  	mask = BIT(rcg->hid_width) - 1;
  	pre_div = 1;
-@@ -1722,12 +1739,14 @@ clk_rcg2_dfs_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+@@ -1727,12 +1744,14 @@ clk_rcg2_dfs_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
  	mode >>= CFG_MODE_SHIFT;
  	if (mode) {
  		mask = BIT(rcg->mnd_width) - 1;
