@@ -1,53 +1,20 @@
-# Uke speaker gain 243 (Linux 7.3.6)
+# Uke FS19xx live gain protection
 
-Date: 3 December 2026.
+The FS19xx driver starts at gain 223 and clamps preset writes to that value.
+The optional `SND_SOC_FS19XX_UKE_QUALIFIED_GAIN` setting remains disabled by
+default. It permits a ceiling of 243 only on the protected Uke route.
+Feedback diagnostics still depend on the conservative profile.
 
-## Problem
+The final hardware writer requires a configured AudioReach protection graph
+during muted setup of a qualified higher gain. Once the output is unmuted,
+the writer requires the graph to be running. Loss of admission uses the
+existing write-error handling to stop output. The amplifier power-up,
+unmute, and fault handling gates remain in place.
 
-The four FS19xx speaker amplifiers stopped at volume 223 (register 0x16,
--12 dB). 243 (-4.5 dB, the value Xiaomi's Android uses) needed the optional
-`CONFIG_SND_SOC_FS19XX_UKE_QUALIFIED_GAIN`, which the recipe keeps disabled.
-Linux speakers were therefore 7.5 dB quieter than Android at the amplifier.
+This source layer requires the listed kernel post-patch input files.
+Invoke `build-with-layer.sh KERNEL_TREE LAYER_DIRECTORY COMMAND [ARG...]`
+to apply it for a wrapped build command. The wrapper verifies both sets
+of hashes and restores the driver source after the command exits.
 
-## Change
-
-`01-*.patch`:
-
-- `fs19xx.c`: one ceiling, `FS19XX_VOL_MAX` = 243, which is also the start
-  value. Removes `volume_limit`, the 223 tier and its `-EACCES` path.
-- `sound/soc/codecs/Kconfig`: removes `SND_SOC_FS19XX_UKE_QUALIFIED_GAIN`.
-- `sound/soc/qcom/Kconfig`: `SND_SOC_FS19XX_UKE_VI_DIAGNOSTIC` no longer depends
-  on it.
-
-Unchanged: the amplifiers are powered only after the AudioReach protection
-graph is configured (`fs19xx_power_on`), unmute still waits for it, and preset
-tables cannot exceed the ceiling.
-
-When this layer is used, the recipe's
-`# CONFIG_SND_SOC_FS19XX_UKE_QUALIFIED_GAIN is not set` checks must be dropped,
-because the symbol no longer exists.
-
-## Validation
-
-Xiaomi Pad 7, Fedora Rawhide KDE, 7.3.6-53-unstable. `snd-soc-fs19xx` rebuilt
-out of tree from the patched source (W=1, no warnings) and installed in
-`updates/`; not a full kernel build.
-
-| | Result |
-|---|---|
-| `Digital Volume` after boot | range 0..243, value 243 on all four |
-| Pink noise at 243, 3 min (sink 70 %) and 2 min (40 %) | no fault |
-| Protection State / DSP Enable State | Running (4) / RX and TX enabled (4) at every sample |
-| Coil temperature (DSP feedback) | 15-33 C at 70 % sink volume, 20-36 C at 100 %; same range as at 223 |
-| Battery guard / prediction controls | unchanged |
-
-The DSP reports its 25.0 C start value until the signal is loud enough to
-measure; at 40 % sink volume pink noise stayed below that point.
-
-Not tested: the limiter engaging, long playback, high ambient temperature,
-low battery, POCO Pad X1.
-
-## Development note
-
-The analysis, patch and tests were prepared with the AI assistant Claude Code
-(Anthropic).
+Higher gain remains subject to physical feedback and limiter validation
+on the fitted board. Source validation does not establish that result.
