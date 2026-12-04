@@ -1,0 +1,705 @@
+/* SPDX-License-Identifier: MIT */
+#include "unified-payload.h"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <dirent.h>
+#include <elf.h>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <linux/input.h>
+#include <limits>
+#include <limits.h>
+#include <memory>
+#include <poll.h>
+#include <signal.h>
+#include <span>
+#include <stdexcept>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysmacros.h>
+#include <sys/utsname.h>
+#include <system_error>
+#include <unistd.h>
+#include <utility>
+
+#if defined(UKE_BOOT_DISPATCH_VM_FIXTURE) && !defined(__x86_64__)
+#error "The QEMU fixture input is only available on the x86_64 test host."
+#endif
+
+namespace {
+
+using uke::boot::Entry;
+using uke::boot::Payload;
+constexpr auto staging_directory = "/.uke-dispatch";
+constexpr auto selection_record = "/.uke-boot-selection";
+constexpr auto fedora_root_config = "/etc/cmdline.d/85-uke-unified-root.conf";
+constexpr std::string_view fedora_root_arguments =
+    "root=PARTLABEL=linux rootfstype=ext4 rootflags=rw\n";
+constexpr auto next_init = "/.uke-init-next";
+constexpr auto manifest_path = "/.uke-dispatch/manifest";
+constexpr auto linux_payload = "/.uke-dispatch/linux.cpio.gz";
+constexpr auto android_payload = "/.uke-dispatch/android.cpio.gz";
+constexpr auto input_mount = "/.uke-dispatch/dev";
+constexpr auto input_directory = "/.uke-dispatch/dev/input";
+constexpr auto storage_sysfs = "/.uke-dispatch/sys";
+#if defined(__aarch64__)
+constexpr auto payload_machine = EM_AARCH64;
+#elif defined(__x86_64__)
+constexpr auto payload_machine = EM_X86_64;
+#else
+#error "Unsupported unified boot architecture."
+#endif
+
+void require(bool success, const char* action)
+{
+    if (!success)
+        throw std::system_error(errno, std::generic_category(), action);
+}
+
+struct File {
+    int fd;
+    ~File() { if (fd >= 0) close(fd); }
+};
+
+std::string_view take_token(std::string_view& input, char delimiter)
+{
+    const auto length = input.find(delimiter);
+    if (length == std::string_view::npos)
+        throw std::runtime_error("incomplete payload manifest");
+    const auto token = input.substr(0, length);
+    input.remove_prefix(length + 1);
+    return token;
+}
+
+std::size_t size_value(std::string_view value)
+{
+    std::size_t size = 0;
+    const auto [end, error] = std::from_chars(value.begin(), value.end(), size);
+    if (error != std::errc{} || end != value.end() || size == 0)
+        throw std::runtime_error("invalid payload length");
+    return size;
+}
+
+bool valid_id(std::string_view value)
+{
+    constexpr std::string_view allowed = "abcdefghijklmnopqrstuvwxyz0123456789.-_";
+    return !value.empty() && value.size() <= 63 && value.front() != '.' &&
+        value.find_first_not_of(allowed) == std::string_view::npos;
+}
+
+Payload payload_info(std::string_view compressed, std::string_view archive, std::string_view hash)
+{
+    if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string_view::npos)
+        throw std::runtime_error("invalid payload SHA-256");
+    return {size_value(compressed), size_value(archive), hash};
+}
+
+struct Profile {
+    std::string_view id;
+    Payload payload;
+};
+
+struct Manifest {
+    std::string_view release;
+    Profile linux_profile;
+    Profile android_profile;
+};
+
+Profile take_profile(std::string_view line, std::string_view target)
+{
+    if (take_token(line, ' ') != target)
+        throw std::runtime_error("unexpected target in payload manifest");
+    const auto id = take_token(line, ' ');
+    if (!valid_id(id))
+        throw std::runtime_error("invalid payload profile ID");
+    const auto compressed = take_token(line, ' ');
+    const auto archive = take_token(line, ' ');
+    return {id, payload_info(compressed, archive, line)};
+}
+
+Manifest parse_manifest(std::string_view manifest)
+{
+    if (take_token(manifest, '\n') != "uke-unified-payloads 1")
+        throw std::runtime_error("unsupported payload manifest version");
+    const auto release = take_token(manifest, '\n');
+    if (!valid_id(release))
+        throw std::runtime_error("invalid payload release ID");
+    const auto linux_profile = take_profile(take_token(manifest, '\n'), "linux");
+    const auto android_profile = take_profile(take_token(manifest, '\n'), "android");
+    if (linux_profile.id != "linux" || !manifest.empty())
+        throw std::runtime_error("unexpected profile or extra payload manifest data");
+    return {release, linux_profile, android_profile};
+}
+
+std::string read_manifest(const char* path)
+{
+    File file{open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+    require(file.fd >= 0, "open payload manifest");
+    struct stat info {};
+    require(fstat(file.fd, &info) == 0, "stat payload manifest");
+    if (!S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size > 512)
+        throw std::runtime_error("invalid payload manifest size");
+    std::string text(static_cast<std::size_t>(info.st_size), '\0');
+    const auto count = read(file.fd, text.data(), text.size());
+    if (count != info.st_size)
+        throw std::runtime_error("short payload manifest read");
+    return text;
+}
+
+bool volume_key_device(std::string_view device)
+{
+    if (device == "gpio-keys")
+        return true;
+#ifdef UKE_BOOT_DISPATCH_VM_FIXTURE
+    // The x86 QEMU fixture feeds the same KEY_VOLUMEUP evdev event via PS/2.
+    return device == "AT Translated Set 2 keyboard";
+#else
+    return false;
+#endif
+}
+
+int open_volume_key()
+{
+    const auto close_directory = [](DIR* dir) { closedir(dir); };
+    std::unique_ptr<DIR, decltype(close_directory)> directory(opendir(input_directory), close_directory);
+    if (!directory)
+        return -1;
+    File selected{-1};
+    while (const auto* entry = readdir(directory.get())) {
+        if (!std::string_view(entry->d_name).starts_with("event"))
+            continue;
+        File fd{openat(dirfd(directory.get()), entry->d_name,
+                       O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)};
+        if (fd.fd < 0)
+            continue;
+        std::array<char, 64> name{};
+        std::array<unsigned char, KEY_MAX / 8 + 1> supported{};
+        constexpr auto mask = 1u << (KEY_VOLUMEUP % 8);
+        if (ioctl(fd.fd, EVIOCGNAME(name.size()), name.data()) < 0)
+            continue;
+        const std::string_view device(name.data(), strnlen(name.data(), name.size()));
+        if (!volume_key_device(device))
+            continue;
+        if (ioctl(fd.fd, EVIOCGBIT(EV_KEY, supported.size()), supported.data()) < 0 ||
+            !(supported[KEY_VOLUMEUP / 8] & mask))
+            continue;
+        if (selected.fd >= 0)
+            return -1;
+        selected.fd = std::exchange(fd.fd, -1);
+    }
+    return std::exchange(selected.fd, -1);
+}
+
+using BootClock = std::chrono::steady_clock;
+
+bool wait_for_volume_press(int fd, BootClock::time_point deadline)
+{
+    std::array<input_event, 32> events{};
+    for (;;) {
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - BootClock::now());
+        if (remaining.count() <= 0)
+            return false;
+        pollfd input{fd, POLLIN, 0};
+        const int ready = poll(&input, 1, static_cast<int>(remaining.count()));
+        if (ready < 0 && errno == EINTR)
+            continue;
+        if (ready <= 0 || (input.revents & (POLLERR | POLLHUP | POLLNVAL)) || !(input.revents & POLLIN))
+            return false;
+        const auto bytes = read(fd, events.data(), sizeof(events));
+        if (bytes < 0 && (errno == EAGAIN || errno == EINTR))
+            continue;
+        if (bytes <= 0 || static_cast<std::size_t>(bytes) % sizeof(input_event) || BootClock::now() >= deadline)
+            return false;
+        const auto batch = std::span(events).first(static_cast<std::size_t>(bytes) / sizeof(input_event));
+        if (std::ranges::any_of(batch, [](const auto& event) {
+                return event.type == EV_SYN && event.code == SYN_DROPPED;
+            }))
+            return false;
+        if (std::ranges::any_of(batch, [](const auto& event) {
+                return event.type == EV_KEY && event.code == KEY_VOLUMEUP && event.value == 1;
+            }))
+            return true;
+    }
+}
+
+bool read_volume_key()
+{
+    const File input{open_volume_key()};
+    if (input.fd < 0)
+        return false;
+    std::array<unsigned char, KEY_MAX / 8 + 1> pressed{};
+    if (ioctl(input.fd, EVIOCGKEY(pressed.size()), pressed.data()) < 0)
+        return false;
+    constexpr auto mask = 1u << (KEY_VOLUMEUP % 8);
+    if (pressed[KEY_VOLUMEUP / 8] & mask)
+        return true;
+    std::fputs("uke-boot-dispatch: press Volume Up now for Android\n", stderr);
+    return wait_for_volume_press(input.fd, BootClock::now() + std::chrono::seconds(2));
+}
+
+enum class Selection { linux_default, android_key, android_fixture };
+
+#ifdef UKE_BOOT_DISPATCH_VM_FIXTURE
+bool fixture_android_requested()
+{
+    constexpr auto proc = "/.uke-dispatch/proc";
+    require(mkdir(proc, 0700) == 0, "create fixture proc mountpoint");
+    require(mount("proc", proc, "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, nullptr) == 0,
+            "mount fixture proc");
+    bool android = false;
+    {
+        const File cmdline{open("/.uke-dispatch/proc/cmdline", O_RDONLY | O_CLOEXEC)};
+        require(cmdline.fd >= 0, "open fixture cmdline");
+        std::array<char, 4097> buffer{};
+        const auto bytes = read(cmdline.fd, buffer.data(), buffer.size());
+        if (bytes <= 0 || static_cast<std::size_t>(bytes) >= buffer.size())
+            throw std::runtime_error("fixture cmdline exceeds buffer");
+        auto line = std::string_view(buffer.data(), static_cast<std::size_t>(bytes));
+        if (line.ends_with('\n'))
+            line.remove_suffix(1);
+        while (!line.empty()) {
+            const auto key = line.find(' ') == std::string_view::npos ? std::exchange(line, {}) :
+                take_token(line, ' ');
+            if (key == "uke.dispatch.fixture=android")
+                android = true;
+        }
+    }
+    require(umount(proc) == 0, "unmount fixture proc");
+    require(rmdir(proc) == 0, "remove fixture proc mountpoint");
+    return android;
+}
+#endif
+
+Selection select_target()
+{
+#ifdef UKE_BOOT_DISPATCH_VM_FIXTURE
+    if (fixture_android_requested())
+        return Selection::android_fixture;
+#endif
+    // Use an isolated devtmpfs mount. Android creates its own /dev mounts.
+    require(mkdir(input_mount, 0700) == 0, "create selector input mountpoint");
+    bool android = false;
+    if (mount("devtmpfs", input_mount, "devtmpfs", MS_NOSUID | MS_NOEXEC, nullptr) == 0) {
+        android = read_volume_key();
+        require(umount(input_mount) == 0, "unmount selector devtmpfs");
+    }
+    require(rmdir(input_mount) == 0, "remove selector input mountpoint");
+    return android ? Selection::android_key : Selection::linux_default;
+}
+
+struct Partition {
+    std::string name;
+    std::string disk;
+    dev_t device{};
+    unsigned long long start{};
+    unsigned long long size{};
+};
+
+constexpr std::array<std::string_view, 5> android_partition_labels{
+    "linux", "userdata", "metadata", "super", "persist"};
+using AndroidPartitions = std::array<Partition, android_partition_labels.size()>;
+constexpr auto missing_android_partitions =
+    "separate linux, userdata, metadata, super and persist partitions are required";
+
+constexpr auto close_stream = [](FILE* stream) { fclose(stream); };
+using Stream = std::unique_ptr<FILE, decltype(close_stream)>;
+
+unsigned long long read_sysfs_number(const std::string& path)
+{
+    Stream input(fopen(path.c_str(), "re"));
+    unsigned long long value;
+    if (!input || fscanf(input.get(), "%llu", &value) != 1)
+        throw std::runtime_error("cannot read partition geometry");
+    return value;
+}
+
+// Linux uses the same fitted controller path in its root guard.
+bool find_partitions(std::string_view sysfs, AndroidPartitions& partitions)
+{
+    const auto& labels = android_partition_labels;
+    const std::string blocks = std::string(sysfs) + "/class/block/";
+    const auto close_directory = [](DIR* dir) { closedir(dir); };
+    std::unique_ptr<DIR, decltype(close_directory)> directory(opendir(blocks.c_str()), close_directory);
+    require(directory != nullptr, "scan block partitions");
+    while (const auto* entry = readdir(directory.get())) {
+        const std::string path = blocks + entry->d_name;
+        if (access((path + "/partition").c_str(), R_OK) != 0)
+            continue;
+        Stream event(fopen((path + "/uevent").c_str(), "re"));
+        require(event != nullptr, "read partition identity");
+        unsigned int major_number = 0, minor_number = 0;
+        std::array<char, 4096> line{};
+        auto label = labels.end();
+        while (fgets(line.data(), static_cast<int>(line.size()), event.get())) {
+            const std::string_view field(line.data());
+            if (field.starts_with("PARTNAME=") && field.ends_with('\n'))
+                label = std::find(labels.begin(), labels.end(), field.substr(9, field.size() - 10));
+            else if (field.starts_with("MAJOR="))
+                require(sscanf(line.data() + 6, "%u", &major_number) == 1, "read partition major");
+            else if (field.starts_with("MINOR="))
+                require(sscanf(line.data() + 6, "%u", &minor_number) == 1, "read partition minor");
+        }
+        if (label == labels.end())
+            continue;
+        std::array<char, PATH_MAX> physical{};
+        require(realpath(path.c_str(), physical.data()) != nullptr, "resolve physical partition path");
+        const std::string_view resolved(physical.data());
+        auto& partition = partitions[static_cast<std::size_t>(label - labels.begin())];
+        if (!partition.name.empty() || major_number == 0 ||
+            resolved.find("/1d84000.ufshc/") == std::string_view::npos ||
+            resolved.find("/block/") == std::string_view::npos)
+            throw std::runtime_error("ambiguous or non-Uke partition: " + std::string(*label));
+        const auto start = read_sysfs_number(path + "/start");
+        const auto size = read_sysfs_number(path + "/size");
+        if (start == 0 || size == 0 || start > std::numeric_limits<unsigned long long>::max() - size)
+            throw std::runtime_error("invalid partition geometry: " + std::string(*label));
+        partition = {entry->d_name, std::string(resolved.substr(0, resolved.rfind('/'))),
+                     makedev(major_number, minor_number), start, size};
+    }
+    return std::all_of(partitions.begin(), partitions.end(), [](const auto& partition) {
+        return !partition.name.empty();
+    });
+}
+
+void check_partition_ranges(const AndroidPartitions& partitions)
+{
+    for (std::size_t i = 0; i < partitions.size(); ++i) {
+        const auto& left = partitions[i];
+        for (std::size_t j = 0; j < i; ++j) {
+            const auto& right = partitions[j];
+            if (left.device == right.device || (left.disk == right.disk &&
+                left.start < right.start + right.size && right.start < left.start + left.size))
+                throw std::runtime_error("Android and Fedora partition roles overlap");
+        }
+    }
+}
+
+template <std::size_t N>
+std::array<unsigned char, N> read_at(int fd, off_t offset)
+{
+    std::array<unsigned char, N> bytes{};
+    ssize_t count;
+    do {
+        count = pread(fd, bytes.data(), bytes.size(), offset);
+    } while (count < 0 && errno == EINTR);
+    if (count != static_cast<ssize_t>(bytes.size()))
+        throw std::runtime_error("cannot read filesystem signature");
+    return bytes;
+}
+
+void check_android_filesystems(int linux_fd, int userdata_fd, int metadata_fd)
+{
+    constexpr std::array<unsigned char, 2> ext_magic{0x53, 0xef};
+    constexpr std::array<unsigned char, 4> f2fs_magic{0x10, 0x20, 0xf5, 0xf2};
+    constexpr std::array<unsigned char, 10> linux_label{'U', 'K', 'E', '_', 'L', 'I', 'N', 'U', 'X', 0};
+    constexpr std::array<unsigned char, 20> f2fs_linux_label{
+        'U', 0, 'K', 0, 'E', 0, '_', 0, 'L', 0, 'I', 0, 'N', 0, 'U', 0, 'X', 0, 0, 0};
+    if (read_at<2>(linux_fd, 1024 + 56) != ext_magic ||
+        read_at<10>(linux_fd, 1024 + 120) != linux_label)
+        throw std::runtime_error("linux is missing the provisioned Fedora root signature");
+    constexpr std::array<unsigned char, 4> xfs_magic{'X', 'F', 'S', 'B'};
+    constexpr std::array<unsigned char, 8> btrfs_magic{'_', 'B', 'H', 'R', 'f', 'S', '_', 'M'};
+    if (read_at<2>(userdata_fd, 1024 + 56) == ext_magic || read_at<4>(userdata_fd, 0) == xfs_magic ||
+        read_at<8>(userdata_fd, 65536 + 64) == btrfs_magic)
+        throw std::runtime_error("userdata has an existing Linux filesystem signature");
+    bool metadata_f2fs = false;
+    // F2FS stores the UTF-16 volume name at byte 124 of each superblock.
+    for (const off_t offset : {1024, 4096 + 1024}) {
+        if (read_at<4>(userdata_fd, offset) == f2fs_magic &&
+            read_at<20>(userdata_fd, offset + 124) == f2fs_linux_label)
+            throw std::runtime_error("userdata contains a UKE_LINUX F2FS volume");
+        if (read_at<4>(metadata_fd, offset) == f2fs_magic)
+            metadata_f2fs = true;
+    }
+    if (!metadata_f2fs || read_at<2>(metadata_fd, 1024 + 56) == ext_magic)
+        throw std::runtime_error("metadata is missing the required F2FS filesystem signature");
+}
+
+int open_partition(const Partition& partition)
+{
+    const std::string path = std::string(input_mount) + "/" + partition.name;
+    File file{open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+    require(file.fd >= 0, "open partition read-only");
+    struct stat status {};
+    require(fstat(file.fd, &status) == 0, "stat partition device");
+    if (!S_ISBLK(status.st_mode) || status.st_rdev != partition.device)
+        throw std::runtime_error("partition node does not match the kernel device number");
+    return std::exchange(file.fd, -1);
+}
+
+void protect_android_persist(const Partition& persist)
+{
+    const File device{open_partition(persist)};
+    int readonly = 1;
+    // Android fs_mgr can run fsck on dirty ext4 even without the fstab check flag.
+    require(ioctl(device.fd, BLKROSET, &readonly) == 0, "protect persist from writes");
+    readonly = 0;
+    require(ioctl(device.fd, BLKROGET, &readonly) == 0, "read persist write protection");
+    if (readonly != 1)
+        throw std::runtime_error("persist block device remains writable");
+}
+
+void load_android_storage_module(const std::string& directory, const char* module,
+                                 const char* parameters)
+{
+    const File file{open((directory + module).c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+    require(file.fd >= 0, "open verified early UFS module");
+    if (syscall(SYS_finit_module, file.fd, parameters, 0) != 0 && errno != EEXIST)
+        throw std::system_error(errno, std::generic_category(), module);
+}
+
+void guard_android_storage(std::string_view release)
+{
+    constexpr auto flags = MS_RDONLY | MS_NOSUID | MS_NOEXEC;
+    require(mkdir(storage_sysfs, 0700) == 0, "create selector sysfs mountpoint");
+    require(mount("sysfs", storage_sysfs, "sysfs", flags | MS_NODEV, nullptr) == 0, "mount selector sysfs");
+
+    // The AxionOS fstab uses wrapped keys. Select the mode before UFS probes ICE.
+    const std::string module_root = "/lib/modules/" + std::string(release) + "/kernel/drivers/";
+    load_android_storage_module(module_root, "phy/qualcomm/phy-qcom-qmp-ufs.ko", "");
+    load_android_storage_module(module_root, "soc/qcom/qcom_ice.ko", "use_wrapped_keys=1");
+    {
+        const std::string path = std::string(storage_sysfs) + "/module/qcom_ice/parameters/use_wrapped_keys";
+        const Stream mode(fopen(path.c_str(), "re"));
+        if (!mode || fgetc(mode.get()) != 'Y' || fgetc(mode.get()) != '\n' ||
+            fgetc(mode.get()) != EOF || ferror(mode.get()))
+            throw std::runtime_error("AxionOS requires the ICE hardware-wrapped key setting");
+    }
+    load_android_storage_module(module_root, "ufs/host/ufs-qcom.ko", "");
+
+    require(mkdir(input_mount, 0700) == 0, "create selector device mountpoint");
+    require(mount("devtmpfs", input_mount, "devtmpfs", flags, nullptr) == 0, "mount selector devtmpfs");
+    AndroidPartitions partitions;
+    for (int seconds = 0; !find_partitions(storage_sysfs, partitions); ++seconds) {
+        if (seconds == 44)
+            throw std::runtime_error(missing_android_partitions);
+        partitions = {};
+        sleep(1);
+    }
+    check_partition_ranges(partitions);
+    {
+        const File linux{open_partition(partitions[0])};
+        const File userdata{open_partition(partitions[1])};
+        const File metadata{open_partition(partitions[2])};
+        const File super{open_partition(partitions[3])};
+        check_android_filesystems(linux.fd, userdata.fd, metadata.fd);
+    }
+    protect_android_persist(partitions.back());
+    require(umount(input_mount) == 0, "unmount selector devtmpfs");
+    require(umount(storage_sysfs) == 0, "unmount selector sysfs");
+    require(rmdir(input_mount) == 0, "remove selector device mountpoint");
+    require(rmdir(storage_sysfs) == 0, "remove selector sysfs mountpoint");
+}
+
+std::string filesystem_path(std::string_view entry)
+{
+    return entry == "init" ? next_init : "/" + std::string(entry);
+}
+
+void write_all(int fd, std::span<const unsigned char> bytes)
+{
+    while (!bytes.empty()) {
+        const auto count = write(fd, bytes.data(), bytes.size());
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count == 0)
+            throw std::runtime_error("short payload write");
+        require(count > 0, "write payload file");
+        bytes = bytes.subspan(static_cast<std::size_t>(count));
+    }
+}
+
+void apply_metadata(const std::string& path, const Entry& entry)
+{
+    const bool symlink = S_ISLNK(entry.mode);
+    require(lchown(path.c_str(), entry.uid, entry.gid) == 0, "set payload owner");
+    if (!symlink)
+        require(chmod(path.c_str(), entry.mode & 07777u) == 0, "set payload permissions");
+    const timespec times[]{{entry.mtime, 0}, {entry.mtime, 0}};
+    require(utimensat(AT_FDCWD, path.c_str(), times, AT_SYMLINK_NOFOLLOW) == 0,
+            "set payload mtime");
+}
+
+void extract_entry(const Entry& entry)
+{
+    const auto path = filesystem_path(entry.path);
+    if (S_ISREG(entry.mode)) {
+        File file{open(path.c_str(), O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)};
+        require(file.fd >= 0, "create payload file");
+        write_all(file.fd, entry.contents);
+    } else if (S_ISLNK(entry.mode)) {
+        const auto target = std::string(reinterpret_cast<const char*>(entry.contents.data()),
+                                        entry.contents.size());
+        require(symlink(target.c_str(), path.c_str()) == 0, "create payload symlink");
+    } else {
+        // Kernel PID 1 already has the original console open. Keep the single
+        // canonical console node from the common archive in place.
+        struct stat console {};
+        require(lstat(path.c_str(), &console) == 0, "read common console");
+        if (!S_ISCHR(console.st_mode) || console.st_rdev != makedev(5, 1))
+            throw std::runtime_error("unexpected common console");
+    }
+    apply_metadata(path, entry);
+}
+
+void extract_payload(std::vector<Entry> entries)
+{
+    std::ranges::sort(entries, {}, &Entry::path);
+    for (const auto& entry : entries) {
+        if (!S_ISDIR(entry.mode) || entry.path == ".")
+            continue;
+        const auto path = filesystem_path(entry.path);
+        if (entry.path != "dev") {
+            require(mkdir(path.c_str(), 0700) == 0, "create payload directory");
+            continue;
+        }
+        struct stat dev {};
+        require(lstat(path.c_str(), &dev) == 0, "read common /dev");
+        if (!S_ISDIR(dev.st_mode))
+            throw std::runtime_error("common /dev must be a directory");
+    }
+
+    for (const auto& entry : entries) {
+        if (!S_ISDIR(entry.mode) && entry.link_source.empty())
+            extract_entry(entry);
+    }
+    for (const auto& entry : entries) {
+        if (!entry.link_source.empty())
+            require(link(filesystem_path(entry.link_source).c_str(), filesystem_path(entry.path).c_str()) == 0,
+                    "create payload hardlink");
+    }
+    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+        if (S_ISDIR(it->mode) && it->path != ".")
+            apply_metadata(filesystem_path(it->path), *it);
+    }
+}
+
+void write_boot_file(const char* path, std::string_view contents)
+{
+    File output{open(path, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)};
+    require(output.fd >= 0, "create boot handoff file");
+    require(fchmod(output.fd, 0600) == 0, "set boot handoff file mode");
+    write_all(output.fd, {reinterpret_cast<const unsigned char*>(contents.data()), contents.size()});
+}
+
+void record_selection(const Manifest& manifest, Selection selection)
+{
+    const bool android = selection != Selection::linux_default;
+    std::string record = "schema_version=1\n";
+    record += android ? "target_os=android\nandroid_bootstrap_id=" : "target_os=linux\nlinux_root_profile=";
+    record += android ? manifest.android_profile.id : manifest.linux_profile.id;
+    record += "\nsource=";
+    switch (selection) {
+    case Selection::linux_default: record += "default"; break;
+    case Selection::android_key: record += "physical-key"; break;
+    case Selection::android_fixture: record += "fixture"; break;
+    }
+    record += "\nrelease_id=";
+    record += manifest.release;
+    record += '\n';
+    write_boot_file(selection_record, record);
+    if (!android)
+        write_boot_file(fedora_root_config, fedora_root_arguments);
+}
+
+void dispatch()
+{
+    const auto text = read_manifest(manifest_path);
+    const auto manifest = parse_manifest(text);
+    struct utsname kernel {};
+    require(uname(&kernel) == 0, "read kernel release");
+    if (manifest.release != kernel.release)
+        throw std::runtime_error("payload manifest release does not match kernel");
+
+    const auto selection = select_target();
+    const bool android = selection != Selection::linux_default;
+    const auto& profile = android ? manifest.android_profile : manifest.linux_profile;
+    {
+        const auto archive = uke::boot::load_payload(android ? android_payload : linux_payload, profile.payload);
+        const auto kind = android ? uke::boot::Archive::android : uke::boot::Archive::linux;
+        extract_payload(uke::boot::inspect_archive(archive, payload_machine, kind));
+    }
+    if (android && profile.id != "fixture")
+        guard_android_storage(manifest.release);
+    record_selection(manifest, selection);
+    for (const auto* path : {linux_payload, android_payload, manifest_path})
+        require(unlink(path) == 0, "remove staged payload input");
+    require(rmdir(staging_directory) == 0, "remove selector staging directory");
+    require(rename(next_init, "/init") == 0, "replace selector with target init");
+    std::fprintf(stderr, "uke-boot-dispatch: handing PID 1 to %s (%.*s)\n",
+                 android ? "Android" : "Linux", static_cast<int>(profile.id.size()), profile.id.data());
+
+    require(close_range(3, ~0u, 0) == 0, "close selector file descriptors");
+    sigset_t signals;
+    require(sigemptyset(&signals) == 0 && sigprocmask(SIG_SETMASK, &signals, nullptr) == 0,
+            "reset selector signal mask");
+    umask(022);
+    char executable[] = "/init";
+    char path[] = "PATH=/usr/sbin:/usr/bin:/sbin:/bin";
+    char* const args[]{executable, nullptr};
+    char* const environment[]{path, nullptr};
+    execve(executable, args, environment);
+    require(false, "exec target init");
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try {
+        if (getpid() == 1) {
+            dispatch();
+            return 1;
+        }
+        const std::string_view command = argc > 1 ? argv[1] : "";
+        if (argc == 6 && (command == "--inspect-android" || command == "--android-trailer-offset")) {
+            const auto archive = uke::boot::load_payload(argv[2], payload_info(argv[3], argv[4], argv[5]));
+            std::size_t offset = 0;
+            const auto entries = uke::boot::inspect_archive(archive, EM_AARCH64, uke::boot::Archive::android,
+                                                             &offset);
+            if (command == "--android-trailer-offset")
+                std::printf("%zu\n", offset);
+            else
+                std::printf("%zu AArch64 payload entries\n", entries.size());
+            return 0;
+        }
+        if (argc == 5 && (command == "--verify" || command == "--verify-aarch64")) {
+            const auto machine = static_cast<std::uint16_t>(command == "--verify-aarch64" ? EM_AARCH64 : payload_machine);
+            const auto text = read_manifest(argv[2]);
+            const auto manifest = parse_manifest(text);
+            uke::boot::inspect_archive(uke::boot::load_payload(argv[3], manifest.linux_profile.payload),
+                                       machine, uke::boot::Archive::linux);
+            uke::boot::inspect_archive(uke::boot::load_payload(argv[4], manifest.android_profile.payload),
+                                       machine, uke::boot::Archive::android);
+            return 0;
+        }
+        if (argc == 6 && command == "--check-android-storage") {
+            AndroidPartitions partitions;
+            if (!find_partitions(argv[2], partitions))
+                throw std::runtime_error(missing_android_partitions);
+            check_partition_ranges(partitions);
+            const File linux{open(argv[3], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+            const File userdata{open(argv[4], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+            const File metadata{open(argv[5], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+            require(linux.fd >= 0 && userdata.fd >= 0 && metadata.fd >= 0, "open storage inputs read-only");
+            check_android_filesystems(linux.fd, userdata.fd, metadata.fd);
+            return 0;
+        }
+        std::fprintf(stderr, "Usage: %s --verify|--verify-aarch64 MANIFEST LINUX_PAYLOAD ANDROID_PAYLOAD\n"
+                             "       %s --inspect-android|--android-trailer-offset PAYLOAD GZIP_BYTES ARCHIVE_BYTES SHA256\n"
+                             "       %s --check-android-storage SYSFS LINUX USERDATA METADATA\n",
+                     argv[0], argv[0], argv[0]);
+        return 2;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "uke-boot-dispatch: %s\n", error.what());
+        return 1;
+    }
+}

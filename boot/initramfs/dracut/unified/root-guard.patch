@@ -1,0 +1,70 @@
+--- a/usr/libexec/uke-root-guard
++++ b/usr/libexec/uke-root-guard
+@@ -37,19 +37,47 @@
+     exit "$status"
+ }
+ trap 'root_probe_diagnostics' EXIT
+-partlabel=''
++reject_selection() {
++    echo "UKE_ROOT_REJECTED: $1" >&2
++    exit 1
++}
++
++contract=0
++init=0
++read -r command_line < /proc/cmdline || reject_selection 'missing kernel command line'
+ set -f
+-# shellcheck disable=SC2013
+-for argument in $(cat /proc/cmdline); do
++for argument in $command_line; do
+     case "$argument" in
+-        root=PARTLABEL=linux|root=PARTLABEL=userdata)
+-            [ -z "$partlabel" ] || { echo 'UKE_ROOT_REJECTED: multiple root selectors' >&2; exit 1; }
+-            partlabel=${argument#root=PARTLABEL=};;
+-        root=*) echo 'UKE_ROOT_REJECTED: unsupported root selector' >&2; exit 1;;
++        senemos.boot=unified-v1) contract=$((contract + 1));;
++        rdinit=/init) init=$((init + 1));;
++        senemos.boot=*|rdinit=*|root=*|rootfstype=*|rootflags=*|resume=*|resume_offset=*|\
++        senemos.root=*|senemos.super=*|senemos.role=*)
++            reject_selection 'conflicting boot or storage argument';;
+     esac
+ done
+ set +f
+-[ -n "$partlabel" ] || { echo 'UKE_ROOT_REJECTED: missing root selector' >&2; exit 1; }
++[ "$contract:$init" = 1:1 ] || reject_selection 'missing or ambiguous unified boot contract'
++
++record=/.uke-boot-selection
++root_config=/etc/cmdline.d/85-uke-unified-root.conf
++for handoff in "$record" "$root_config"; do
++    [ -f "$handoff" ] && [ ! -L "$handoff" ] &&
++        [ "$(stat -c '%u:%g:%a' -- "$handoff")" = 0:0:600 ] ||
++        reject_selection 'invalid handoff file ownership or mode'
++done
++release=$(uname -r)
++cmp -s "$record" - <<EOF_RECORD || reject_selection 'selection record does not match dedicated Linux root'
++schema_version=1
++target_os=linux
++linux_root_profile=linux
++source=default
++release_id=$release
++EOF_RECORD
++cmp -s "$root_config" - <<'EOF_ROOT' || reject_selection 'dracut root configuration does not match selection'
++root=PARTLABEL=linux rootfstype=ext4 rootflags=rw
++EOF_ROOT
++
++partlabel=linux
+ selected=/dev/disk/by-partlabel/$partlabel
+ read -r uptime _ < /proc/uptime
+ started=${uptime%%.*}
+@@ -108,9 +136,9 @@
+             linux:ext4|userdata:f2fs|userdata:ext4|userdata:xfs|userdata:btrfs) :;;
+             *) echo 'UKE_ROOT_REJECTED: unexpected filesystem identity' >&2; exit 1;;
+         esac
+-        if [ "$partlabel" = userdata ]; then
++        if [ "$partlabel" = linux ]; then
+             [ "$fslabel" = UKE_LINUX ] || {
+-                echo 'UKE_ROOT_REJECTED: userdata is not a provisioned UKE_LINUX filesystem' >&2; exit 1;
++                echo 'UKE_ROOT_REJECTED: linux is not a provisioned UKE_LINUX filesystem' >&2; exit 1;
+             }
+         fi
+         if [ "$expected" = btrfs ]; then

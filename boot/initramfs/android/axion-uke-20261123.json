@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "profile_id": "axionos-2.9-20261123-uke",
+  "snapshot_backend": "dm-snapshot",
+  "metadata_encryption": "wrappedkey_v0",
+  "tee_driver": "qcomtee",
+  "firmware_filesystem_modules": [
+    "kernel/fs/fat/fat.ko.zst",
+    "kernel/fs/fat/vfat.ko.zst"
+  ],
+  "memory_modules": [
+    "kernel/lib/842/842_decompress.ko.zst",
+    "kernel/lib/842/842_compress.ko.zst",
+    "kernel/lib/lz4/lz4hc_compress.ko.zst",
+    "kernel/drivers/block/zram/zram.ko.zst"
+  ],
+  "usb": {
+    "udc": "a600000.ssusb",
+    "early_modules": [
+      "kernel/drivers/usb/repeater/repeater-qti-pmic-eusb2-uke.ko.zst",
+      "kernel/drivers/usb/phy/phy-msm-snps-eusb2-uke.ko.zst",
+      "kernel/drivers/usb/typec/typec.ko.zst",
+      "kernel/drivers/gpu/drm/bridge/aux-bridge.ko.zst",
+      "kernel/drivers/phy/qualcomm/phy-qcom-qmp-combo.ko.zst",
+      "kernel/drivers/soc/qcom/qmi_helpers.ko.zst",
+      "kernel/drivers/soc/qcom/qcom_pdr_msg.ko.zst",
+      "kernel/drivers/soc/qcom/pdr_interface.ko.zst",
+      "kernel/drivers/soc/qcom/pmic_glink.ko.zst",
+      "kernel/drivers/gpu/drm/bridge/aux-hpd-bridge.ko.zst",
+      "kernel/drivers/soc/qcom/pmic_glink_altmode.ko.zst",
+      "kernel/drivers/power/supply/qcom_battmgr.ko.zst",
+      "kernel/drivers/usb/typec/ucsi/typec_ucsi.ko.zst",
+      "kernel/drivers/usb/typec/ucsi/ucsi_glink.ko.zst",
+      "kernel/drivers/usb/dwc3/dwc3.ko.zst",
+      "kernel/drivers/usb/dwc3/dwc3-qcom.ko.zst",
+      "kernel/drivers/usb/gadget/libcomposite.ko.zst",
+      "kernel/drivers/usb/gadget/function/usb_f_fs.ko.zst"
+    ]
+  },
+  "ota_sha256": "b7653e7ae9782ddf0c4d9c57782e0820fdbc60102d82d1e4c900e25924e8971b",
+  "logical_partition_bytes": {
+    "product": 2590760960,
+    "system_ext": 1095929856,
+    "vendor": 1544220672,
+    "odm": 1396088832,
+    "system": 898322432,
+    "vendor_dlkm": 87916544
+  },
+  "system_chain_fstab_sha256": "06ae577f807947251cf7bb950cf6965091f3982166eff936e02c82b7f3366619",
+  "system_companion_reference": {
+    "system_sha256": "088b85cb852c860943d01c85a10869e8905711191ea6bad6af75831b58436d3e",
+    "init_sha256": "106dff9344597928276e6ac88e01be15c1ee3a0c586d8a091e7283f8a00f8e42"
+  },
+  "lab_adb_product_reference": {
+    "product_sha256": "267f585bdef2b2dc569647476691922d04faaf9f2157032f3c44bec02907ca9a",
+    "build_prop_sha256": "ad1200a3feb455916954a7dac4bc0859a4db121344f023dfd3519c72dded6752"
+  },
+  "p3_ota_isolation_reference": {
+    "system_ext_sha256": "6059b9aa748a899ee7edbefdaa58f0ad7459618fce76f2b3e75d0179778afe00",
+    "build_prop_sha256": "99f99df5a0442c1146f95c44d2730e68561191f84f71507c03c213ef1102107e",
+    "updater_sha256": "c2bb4134ffce9058f816d8ab5d7c6dbdb17c6fda4afa19077d49ed64a7427f4d"
+  },
+  "p3_stock_avb_images": {
+    "recovery.img": "de253b7dcc549f3c1b044de033dc22854088916a183b7c98b07b6030dd40b400",
+    "system_dlkm.img": "9d2b564d3027a03f7eb38403d3058c39fc326806b4e01922a146fdd0511d8533",
+    "vendor_dlkm.img": "acf0f89546d40e48d9c3428e2c39b4dfcc69d1b91536bc6f289039131ec68d00"
+  },
+  "files": {
+    "init_boot.img": "de0c75e96c3e8283b13a42615919f8405a7b30b1a3502ae4dac4fb2ea0989772",
+    "fstab.qcom": "2714faf42e1ab680144ed8518fdd96d8a74f1a131baba42f2a42fd294d9daa06",
+    "vendor_boot.img": "1e044a501426f82319c0e96007bf1f7cc9899b77073579ffee11a1be4940cbda",
+    "dtbo.img": "2f6c71b658f82423a1d54d9c81c48c312d087733ef44125a2210bba74be4e3b0",
+    "vbmeta.img": "4bcd33f80a23fa72b9dc10395f65e6cd5e0d5fe6b46fa31f4837e49ebe528e28",
+    "vbmeta_system.img": "c6087a6faf9485577cca422b86317117bb7c51783149c0dbe936e5fab20287a0"
+  }
+}
