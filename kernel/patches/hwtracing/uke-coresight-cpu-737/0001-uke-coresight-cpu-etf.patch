@@ -1,0 +1,201 @@
+diff --git a/drivers/amba/bus.c b/drivers/amba/bus.c
+index d721d64..dbbaa11 100644
+--- a/drivers/amba/bus.c
++++ b/drivers/amba/bus.c
+@@ -20,6 +20,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/property.h>
+ #include <linux/reset.h>
++#include <linux/of.h>
+ #include <linux/of_irq.h>
+ #include <linux/of_device.h>
+ #include <linux/acpi.h>
+@@ -177,12 +178,48 @@ err_out:
+ 	return ret;
+ }
+ 
++static bool uke_coresight_amba_match(const struct amba_device *adev,
++				   const struct device_driver *drv)
++{
++	if (!of_machine_is_compatible("xiaomi,uke"))
++		return true;
++
++	/* The fitted CPU sources are system-register ETE devices. */
++	if (!strcmp(drv->name, "coresight-etm4x"))
++		return false;
++
++	/* The OEM CPU route terminates at the AOSS on-chip trace FIFO. */
++	if (!strcmp(drv->name, "coresight-tmc"))
++		return adev->dev.of_node && adev->res.start == 0x10b05000;
++
++	if (!strcmp(drv->name, "coresight-dynamic-funnel")) {
++		if (!adev->dev.of_node)
++			return false;
++
++		switch (adev->res.start) {
++		case 0x13810000: /* APSS */
++		case 0x10042000: /* Funnel input 1 */
++		case 0x10045000: /* QDSS */
++		case 0x10b04000: /* AOSS */
++			return true;
++		default:
++			return false;
++		}
++	}
++
++	return true;
++}
++
+ static int amba_match(struct device *dev, const struct device_driver *drv)
+ {
+ 	struct amba_device *pcdev = to_amba_device(dev);
+ 	const struct amba_driver *pcdrv = to_amba_driver(drv);
+ 	int ret;
+ 
++	/* Reject unrelated Uke trace devices before supplying a clock or reading IDs. */
++	if (!uke_coresight_amba_match(pcdev, drv))
++		return 0;
++
+ 	mutex_lock(&pcdev->periphid_lock);
+ 	if (!pcdev->periphid) {
+ 		ret = amba_read_periphid(pcdev);
+diff --git a/drivers/hwtracing/coresight/coresight-core.c b/drivers/hwtracing/coresight/coresight-core.c
+index 928488a..3016cc2 100644
+--- a/drivers/hwtracing/coresight/coresight-core.c
++++ b/drivers/hwtracing/coresight/coresight-core.c
+@@ -17,6 +17,8 @@
+ #include <linux/slab.h>
+ #include <linux/stringhash.h>
+ #include <linux/mutex.h>
++#include <linux/moduleparam.h>
++#include <linux/of.h>
+ #include <linux/clk.h>
+ #include <linux/coresight.h>
+ #include <linux/property.h>
+@@ -40,6 +42,16 @@ static DEFINE_RAW_SPINLOCK(coresight_dev_lock);
+ static DEFINE_PER_CPU(struct coresight_device *, csdev_source);
+ static DEFINE_PER_CPU(bool, percpu_pm_failed);
+ 
++static bool uke_cpu_trace;
++module_param(uke_cpu_trace, bool, 0400);
++MODULE_PARM_DESC(uke_cpu_trace, "Allow the fitted POCO Pad X1 CPU trace path");
++
++bool coresight_uke_cpu_trace_blocked(void)
++{
++	return of_machine_is_compatible("xiaomi,uke") && !uke_cpu_trace;
++}
++EXPORT_SYMBOL_GPL(coresight_uke_cpu_trace_blocked);
++
+ /**
+  * struct coresight_node - elements of a path, from source to sink
+  * @csdev:	Address of an element.
+diff --git a/drivers/hwtracing/coresight/coresight-etm4x-core.c b/drivers/hwtracing/coresight/coresight-etm4x-core.c
+index 61e9971..3dcb8bc 100644
+--- a/drivers/hwtracing/coresight/coresight-etm4x-core.c
++++ b/drivers/hwtracing/coresight/coresight-etm4x-core.c
+@@ -2555,6 +2555,9 @@ static int __init etm4x_init(void)
+ {
+ 	int ret;
+ 
++	if (coresight_uke_cpu_trace_blocked())
++		return -ENODEV;
++
+ 	ret = etm4_pm_setup();
+ 
+ 	/* etm4_pm_setup() does its own cleanup - exit on error */
+diff --git a/drivers/hwtracing/coresight/coresight-funnel.c b/drivers/hwtracing/coresight/coresight-funnel.c
+index 0abc11f..9c891dc 100644
+--- a/drivers/hwtracing/coresight/coresight-funnel.c
++++ b/drivers/hwtracing/coresight/coresight-funnel.c
+@@ -314,6 +314,10 @@ static int funnel_platform_probe(struct platform_device *pdev)
+ 	struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+ 	int ret;
+ 
++	if (of_machine_is_compatible("xiaomi,uke") &&
++	    !of_node_name_eq(pdev->dev.of_node, "funnel_ete"))
++		return -ENODEV;
++
+ 	pm_runtime_get_noresume(&pdev->dev);
+ 	pm_runtime_set_active(&pdev->dev);
+ 	pm_runtime_enable(&pdev->dev);
+@@ -412,6 +416,9 @@ static struct amba_driver dynamic_funnel_driver = {
+ 
+ static int __init funnel_init(void)
+ {
++	if (coresight_uke_cpu_trace_blocked())
++		return -ENODEV;
++
+ 	return coresight_init_driver("funnel", &dynamic_funnel_driver, &funnel_driver);
+ }
+ 
+diff --git a/drivers/hwtracing/coresight/coresight-priv.h b/drivers/hwtracing/coresight/coresight-priv.h
+index dddac94..1b7714f 100644
+--- a/drivers/hwtracing/coresight/coresight-priv.h
++++ b/drivers/hwtracing/coresight/coresight-priv.h
+@@ -14,6 +14,7 @@
+ 
+ extern struct mutex coresight_mutex;
+ extern const struct device_type coresight_dev_type[];
++bool coresight_uke_cpu_trace_blocked(void);
+ 
+ /*
+  * Coresight management registers (0xf00-0xfcc)
+diff --git a/drivers/hwtracing/coresight/coresight-tmc-core.c b/drivers/hwtracing/coresight/coresight-tmc-core.c
+index bc5a133..43db63d 100644
+--- a/drivers/hwtracing/coresight/coresight-tmc-core.c
++++ b/drivers/hwtracing/coresight/coresight-tmc-core.c
+@@ -617,7 +617,7 @@ static bool tmc_etr_can_use_sg(struct device *dev)
+ 	return false;
+ }
+ 
+-static bool tmc_etr_has_non_secure_access(struct tmc_drvdata *drvdata)
++static bool tmc_has_non_secure_access(struct tmc_drvdata *drvdata)
+ {
+ 	u32 auth = readl_relaxed(drvdata->base + TMC_AUTHSTATUS);
+ 
+@@ -685,7 +685,7 @@ static int tmc_etr_setup_caps(struct device *parent, u32 devid,
+ 	struct tmc_drvdata *drvdata = dev_get_drvdata(parent);
+ 	void *dev_caps;
+ 
+-	if (!tmc_etr_has_non_secure_access(drvdata))
++	if (!tmc_has_non_secure_access(drvdata))
+ 		return -EACCES;
+ 
+ 	tmc_pid = coresight_get_pid(access);
+@@ -800,6 +800,16 @@ static int __tmc_probe(struct device *dev, struct resource *res)
+ 
+ 	devid = readl_relaxed(drvdata->base + CORESIGHT_DEVID);
+ 	drvdata->config_type = BMVAL(devid, 6, 7);
++	if (of_machine_is_compatible("xiaomi,uke")) {
++		if (drvdata->config_type != TMC_CONFIG_TYPE_ETF) {
++			ret = -ENODEV;
++			goto out;
++		}
++		if (!tmc_has_non_secure_access(drvdata)) {
++			ret = -EACCES;
++			goto out;
++		}
++	}
+ 	drvdata->memwidth = tmc_get_memwidth(devid);
+ 	/* This device is not associated with a session */
+ 	drvdata->pid = -1;
+@@ -969,6 +979,9 @@ static int tmc_platform_probe(struct platform_device *pdev)
+ 	struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+ 	int ret = 0;
+ 
++	if (of_machine_is_compatible("xiaomi,uke"))
++		return -ENODEV;
++
+ 	pm_runtime_get_noresume(&pdev->dev);
+ 	pm_runtime_set_active(&pdev->dev);
+ 	pm_runtime_enable(&pdev->dev);
+@@ -1046,6 +1059,9 @@ static struct platform_driver tmc_platform_driver = {
+ 
+ static int __init tmc_init(void)
+ {
++	if (coresight_uke_cpu_trace_blocked())
++		return -ENODEV;
++
+ 	return coresight_init_driver("tmc", &tmc_driver, &tmc_platform_driver);
+ }
+ 
