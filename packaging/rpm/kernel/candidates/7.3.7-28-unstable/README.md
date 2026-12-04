@@ -1,6 +1,6 @@
 # Linux 7.3.7-28 unstable source
 
-This source recipe was submitted for Fedora Rawhide AArch64.
+The Uke development repository published signed Fedora Rawhide AArch64 packages.
 [COPR build 11436317](https://copr.fedorainfracloud.org/coprs/build/11436317/).
 
 SSC stream ownership remains active while raw and proximity consumers wait for
