@@ -8,6 +8,7 @@
 # sched_switch for the KWin main PID, and drm_vblank_event_delivered.
 # Mark each open and close with uke_overview <arm>.<open|close>.<trial> and
 # finish with uke_overview <arm>.done. Delivery timing uses a 320 ms window.
+# With -v gap_bounds=1, append the timestamp bounds needed by drm-call-latency.awk.
 # With -v render_breakdown=1, record call-site entry and next-instruction
 # return probes named <stage>_in and <stage>_out. Trace qml_create for
 # QQmlComponent::create and kwin_view for the OffscreenQuickView constructor.
@@ -72,6 +73,8 @@ function finish_open(now,    cpu, quick) {
         screens, 1000 * screen_total, 1000 * (composited - opened), 1000 * cpu,
         1000 * (first_delivery - opened), 1000 * gap, gap_step, 1000 * quick)
     if (render_breakdown) rows[trial] = rows[trial] finish_breakdown()
+    if (gap_bounds)
+        rows[trial] = rows[trial] sprintf("\t%.6f\t%.6f", gap_from, gap_from + gap)
     opened = scene_start = scene_left = screen_start = screens = screen_total = composited = 0
     first_delivery = last_delivery = last_seq = gap = gap_from = gap_step = updates = 0
     delete quick_from
@@ -246,6 +249,7 @@ END {
         for (i = 3; i <= stage_count; i++)
             header = header "\tworst_gap_" stages[i] "_ms"
     }
+    if (gap_bounds) header = header "\tgap_start_s\tgap_end_s"
     print header
     for (i = 1; i <= trial; i++) print rows[i]
 }
