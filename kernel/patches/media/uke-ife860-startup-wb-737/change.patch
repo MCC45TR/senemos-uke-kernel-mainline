@@ -625,7 +625,7 @@ diff --git a/drivers/media/i2c/ov13b10.c b/drivers/media/i2c/ov13b10.c
  		.reg_list = {
  			.num_of_regs = ARRAY_SIZE(uke_mode_2104x1184_regs),
  			.regs = uke_mode_2104x1184_regs,
-@@ -1071,11 +1073,11 @@
+@@ -1068,11 +1070,11 @@
  	if (mode_format < 0)
  		return mode_format;
  
