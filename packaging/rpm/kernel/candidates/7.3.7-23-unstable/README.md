@@ -4,7 +4,7 @@
 published signed Fedora Rawhide AArch64 packages. The change corrects
 the channel order of both IFE860 white-balance statistics banks. Consumers
 continue to receive red, blue, green-on-red, green-on-blue and luma in
-the documented order. The tablet acceptance check is pending.
+the documented order. Both cameras passed tablet acceptance.
 
 This directory preserves the signed RPM spec and the source archive added
 after 7.3.7-22. Verify the complete SRPM against the Uke COPR key and
