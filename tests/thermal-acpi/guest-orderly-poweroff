@@ -1,0 +1,9 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+exec >/dev/ttyS0 2>&1
+echo THERMAL_LAB_ORDERLY_HELPER
+: > /helper_started
+case " $(</proc/cmdline) " in
+    *" thermal_lab=stall "*) echo THERMAL_LAB_HELPER_STALLED; exec /usr/bin/sleep 60 ;;
+esac

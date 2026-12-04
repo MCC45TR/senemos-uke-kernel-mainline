@@ -1,0 +1,67 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -Eeuo pipefail
+export PATH=/usr/bin
+trap 'echo THERMAL_LAB_FIXTURE_FAILURE line=$LINENO; exec /usr/bin/fixture-poweroff' ERR
+mount -t devtmpfs devtmpfs /dev
+exec >/dev/ttyS0 2>&1
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+[[ $$ == 1 ]]
+case " $(</proc/cmdline) " in
+    *" thermal_lab=below "*) mode=below ;;
+    *" thermal_lab=critical "*) mode=critical ;;
+    *" thermal_lab=stall "*) mode=stall ;;
+    *" thermal_lab=sensor-loss "*) mode=sensor-loss ;;
+    *) echo THERMAL_LAB_INVALID_MODE; exit 1 ;;
+esac
+
+zone=
+for candidate in /sys/class/thermal/thermal_zone*; do
+    [[ -r $candidate/type && $(<"$candidate/type") == acpitz ]] || continue
+    [[ ! $zone ]]
+    zone=$candidate
+done
+[[ -n $zone && $(<"$zone/trip_point_0_type") == critical ]]
+temperature=$(<"$zone/temp")
+critical=$(<"$zone/trip_point_0_temp")
+((temperature < critical))
+printf 'THERMAL_LAB_READY mode=%s temperature=%s trip=%s\n' "$mode" "$temperature" "$critical"
+
+wait_for_helper() {
+    for ((tick=0; tick<180; tick++)); do
+        [[ ! -e /helper_started ]] || return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+case $mode in
+    below)
+        sleep 8
+        [[ ! -e /helper_started ]]
+        echo THERMAL_LAB_BELOW_OK
+        ;;
+    critical)
+        wait_for_helper
+        echo THERMAL_LAB_ORDERLY_ACCEPTED
+        exec /usr/bin/fixture-poweroff
+        ;;
+    stall)
+        wait_for_helper
+        printf 'THERMAL_LAB_ALARM_STALLED_AT %s\n' "$(< /proc/uptime)"
+        sleep 10
+        printf 'THERMAL_LAB_STALL_ALIVE %s\n' "$(< /proc/uptime)"
+        ;;
+    sensor-loss)
+        sleep 12
+        if temperature=$(cat "$zone/temp" 2>/dev/null); then
+            printf 'THERMAL_LAB_SENSOR_AFTER_FAULT readable=%s\n' "$temperature"
+            exit 1
+        fi
+        [[ ! -e /helper_started ]]
+        echo THERMAL_LAB_SENSOR_AFTER_FAULT unavailable
+        ;;
+esac
+echo THERMAL_LAB_CLEANUP
+exec /usr/bin/fixture-poweroff
