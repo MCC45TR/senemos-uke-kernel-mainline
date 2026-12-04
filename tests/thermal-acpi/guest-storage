@@ -8,12 +8,13 @@ storage_mark() {
 }
 
 write_records() {
-    local record=0 stopping=0
+    local record=0 stopping=0 payload
+    printf -v payload '%08192d' 0
     exec 3>>/workspace/stream.txt
     trap 'stopping=1' TERM
     while (( ! stopping )); do
         record=$((record + 1))
-        printf 'durable fixture record %d\n' "$record" >&3
+        printf 'durable fixture record %d %s\n' "$record" "$payload" >&3
         if ((record == 1)); then
             sync -f /workspace
             : > /writer_ready
@@ -36,7 +37,7 @@ start_writer() {
         [[ ! -b /dev/sda ]] || break
         sleep 0.1
     done
-    # Require exactly the disposable disk attached through QEMU's UAS interface.
+    # Require the guest's disk to use QEMU's UAS interface.
     device=$(readlink -f /sys/class/block/sda/device)
     driver=$(readlink -f "${device%/host*}/driver")
     [[ ${driver##*/} == uas ]]

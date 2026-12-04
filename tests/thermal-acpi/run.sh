@@ -55,7 +55,7 @@ if [[ ${6:-} == --storage ]]; then
         sha256sum "$module"
     done < guest/fixture-modules > storage-modules.sha256
     mkdir storage-seed
-    printf 'protected fixture data\n' > storage-seed/protected.txt
+    awk 'BEGIN {for (line=0; line<4096; line++) printf "protected fixture record %08d\n", line}' > storage-seed/protected.txt
     truncate -s 256M storage.seed
     mkfs.btrfs -q -m single -d single -r storage-seed storage.seed
 fi
@@ -141,7 +141,10 @@ verify_storage() {
     btrfs restore "$mode.raw" "$mode.restore" > "$mode.btrfs-restore.log" 2>&1
     cmp storage-seed/protected.txt "$mode.restore/protected.txt"
     awk '
-        /^durable fixture record [0-9]+$/ && !closed && $4 == count+1 { count++; next }
+        /^durable fixture record [0-9]+ 0+$/ && !closed && $4 == count+1 && length($5) == 8192 {
+            count++
+            next
+        }
         /^gracefully closed at [0-9]+$/ && !closed && count && $4 == count { closed=1; next }
         { invalid=1; exit }
         END { if (invalid || !closed) exit 1; print count }' "$mode.restore/stream.txt" > "$mode.closed-records"
