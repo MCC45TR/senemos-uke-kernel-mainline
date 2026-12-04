@@ -8,3 +8,7 @@ The thermal unwind fixture extracts the current admission and output callbacks
 from the applied driver. It exercises thermal register errors, partial
 programming, an ambiguous stop and preservation of an independently active
 flash channel.
+
+The same fixture checks the applied strobe getter and channel-gate path.
+A fitted torch keeps flash status clear. A failed stop retains the last
+confirmed flash status. Unpaired hardware retains its existing behavior.

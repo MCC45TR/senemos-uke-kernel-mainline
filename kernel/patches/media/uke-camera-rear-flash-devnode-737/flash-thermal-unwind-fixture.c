@@ -6,16 +6,20 @@
 #include <stdio.h>
 #include <string.h>
 
+typedef uint8_t u8;
 typedef uint32_t u32;
 #define BIT(num) (1U << (num))
+#define FIELD_PREP(mask, value) (((value) << __builtin_ctz(mask)) & (mask))
+#define READ_ONCE(value) (value)
+#define WRITE_ONCE(value, state) ((value) = (state))
 #define min_t(type, a, b) ((type)(a) < (type)(b) ? (type)(a) : (type)(b))
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define dev_dbg(...)
 enum { QCOM_MVFLASH_3CH, QCOM_MVFLASH_4CH };
-enum { REG_THERM_THRSH1, REG_THERM_THRSH2, REG_THERM_THRSH3, REG_STATUS2, REG_FIELDS };
+enum { REG_THERM_THRSH1, REG_THERM_THRSH2, REG_THERM_THRSH3, REG_STATUS2, REG_CHAN_STROBE, REG_CHAN_EN, REG_FIELDS };
 enum led_brightness { LED_OFF, STEP_ONE, STEP_TWO };
 enum led_mode { FLASH_MODE, TORCH_MODE };
-enum led_strobe { SW_STROBE };
+enum led_strobe { SW_STROBE, HW_STROBE };
 
 struct led_classdev { unsigned int max_brightness; };
 struct led_classdev_flash { struct led_classdev led_cdev; };
@@ -27,14 +31,18 @@ struct qcom_flash_data {
 struct qcom_flash_led {
 	struct led_classdev_flash flash;
 	struct qcom_flash_data *flash_data;
-	u32 max_torch_current_ma, current_in_use_ma, chan_count;
+	u32 max_torch_current_ma, current_in_use_ma;
+	u8 chan_count;
 	u32 flash_current_ma, flash_timeout_ms;
+	const u8 *chan_id;
+	bool strobe_active, uke_paired_torch;
 };
 
 static unsigned int registers[REG_FIELDS], access_count, fail_access, enable_calls;
 static unsigned int current_calls, timeout_calls, module_mask, active_mask;
 static bool fail_current, fail_timeout, fail_module_on, fail_module_off;
 static bool fail_strobe_on, refuse_stop_after_start;
+static const u8 our_channel_ids[] = {0, 3};
 static const unsigned int our_channels = 1U | 8U;
 static const unsigned int peer_channel = 2U;
 
@@ -90,19 +98,23 @@ static int set_flash_module_en(struct qcom_flash_led *led, bool enable)
 	module_mask &= ~our_channels;
 	return 0;
 }
-static int set_flash_strobe(struct qcom_flash_led *led, enum led_strobe mode,
-			    enum led_mode light_mode, bool enable)
+static int regmap_fields_write(unsigned int field, unsigned int channel, u8 value)
 {
-	(void)led;
-	(void)mode;
-	(void)light_mode;
-	if (enable) {
-		active_mask |= our_channels;
+	assert(field == REG_CHAN_STROBE && (our_channels & BIT(channel)));
+	assert(value & BIT(0));
+	return 0;
+}
+
+static int regmap_field_update_bits(unsigned int field, u8 mask, u8 selected)
+{
+	assert(field == REG_CHAN_EN && mask == our_channels);
+	if (selected) {
+		active_mask |= mask;
 		return fail_strobe_on ? -EIO : 0;
 	}
-	if (refuse_stop_after_start && (active_mask & our_channels))
+	if (refuse_stop_after_start && (active_mask & mask))
 		return -EIO;
-	active_mask &= ~our_channels;
+	active_mask &= ~mask;
 	return 0;
 }
 
@@ -112,15 +124,17 @@ static void prepare(struct qcom_flash_data *data, struct qcom_flash_led *led)
 {
 	*data = (struct qcom_flash_data) {
 		.lock = 0, .total_ma = 50, .hw_type = QCOM_MVFLASH_4CH,
-		.r_fields = { REG_THERM_THRSH1, REG_THERM_THRSH2, REG_THERM_THRSH3, REG_STATUS2 },
+		.r_fields = { REG_THERM_THRSH1, REG_THERM_THRSH2, REG_THERM_THRSH3, REG_STATUS2,
+			      REG_CHAN_STROBE, REG_CHAN_EN },
 	};
 	*led = (struct qcom_flash_led){
 		.flash = {.led_cdev = {.max_brightness = STEP_TWO}},
 		.flash_data = data,
 		.max_torch_current_ma = 40, .chan_count = 2,
 		.flash_current_ma = 100, .flash_timeout_ms = 100,
+		.chan_id = our_channel_ids, .uke_paired_torch = true,
 	};
-	memcpy(registers, (unsigned int[]){9, 14, 6, 0}, sizeof(registers));
+	memcpy(registers, (unsigned int[REG_FIELDS]){9, 14, 6}, sizeof(registers));
 	access_count = fail_access = enable_calls = current_calls = timeout_calls = 0;
 	fail_current = fail_timeout = fail_module_on = fail_module_off = false;
 	fail_strobe_on = refuse_stop_after_start = false;
@@ -147,10 +161,50 @@ static void require_off(const char *test, const struct qcom_flash_data *data,
 	assert(data->lock == 0);
 }
 
+
+static void require_strobe(struct qcom_flash_led *led, bool expected)
+{
+	bool actual = !expected;
+
+	assert(qcom_flash_strobe_get(&led->flash, &actual) == 0);
+	assert(actual == expected);
+}
+
+static void check_mode_readback(struct qcom_flash_data *data, struct qcom_flash_led *led)
+{
+	prepare(data, led);
+	assert(set_brightness(led, false, true) == 0);
+	assert(active_mask == (peer_channel | our_channels));
+	require_strobe(led, false);
+	assert(set_brightness(led, false, false) == 0);
+	require_off("paired torch stop", data, led);
+
+	assert(set_brightness(led, true, true) == 0);
+	require_strobe(led, true);
+	refuse_stop_after_start = true;
+	assert(set_brightness(led, true, false) == -EIO);
+	require_strobe(led, true);
+	refuse_stop_after_start = false;
+	assert(set_brightness(led, true, false) == 0);
+	require_strobe(led, false);
+	require_off("paired flash stop", data, led);
+
+	prepare(data, led);
+	led->uke_paired_torch = false;
+	assert(set_brightness(led, false, true) == 0);
+	require_strobe(led, true);
+	assert(set_brightness(led, false, false) == 0);
+	require_strobe(led, false);
+	require_off("unchanged common torch readback", data, led);
+	puts("Flash readback separates paired torch, retains ambiguous stop, preserves unpaired behavior.");
+}
+
 int main(void)
 {
 	struct qcom_flash_data data;
 	struct qcom_flash_led led;
+
+	check_mode_readback(&data, &led);
 
 	for (int mode = 0; mode < 2; mode++) {
 		for (unsigned int failure = 1; failure <= 7; failure++) {
