@@ -1,0 +1,76 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+
+storage_mark() {
+    local uptime idle
+    read -r uptime idle < /proc/uptime
+    printf 'THERMAL_LAB_STORAGE_%s %s\n' "$1" "$uptime"
+}
+
+write_records() {
+    local record=0 stopping=0
+    exec 3>>/workspace/stream.txt
+    trap 'stopping=1' TERM
+    while (( ! stopping )); do
+        record=$((record + 1))
+        printf 'durable fixture record %d\n' "$record" >&3
+        if ((record == 1)); then
+            sync -f /workspace
+            : > /writer_ready
+        fi
+        sleep 0.2
+    done
+    printf 'gracefully closed at %d\n' "$record" >&3
+    sync -f /workspace
+    exec 3>&-
+    storage_mark WRITER_CLOSED
+}
+
+start_writer() {
+    local module device driver tick
+    while IFS= read -r module; do
+        insmod "$module"
+    done </fixture-modules
+
+    for ((tick=0; tick<30; tick++)); do
+        [[ ! -b /dev/sda ]] || break
+        sleep 0.1
+    done
+    # Require exactly the disposable disk attached through QEMU's UAS interface.
+    device=$(readlink -f /sys/class/block/sda/device)
+    driver=$(readlink -f "${device%/host*}/driver")
+    [[ ${driver##*/} == uas ]]
+    mount -t btrfs /dev/sda /workspace
+    storage_mark MOUNTED_UAS
+
+    write_records &
+    writer=$!
+    for ((tick=0; tick<30; tick++)); do
+        [[ ! -e /writer_ready ]] || break
+        sleep 0.1
+    done
+    [[ -e /writer_ready && -e /proc/$writer/fd/3 ]]
+    storage_mark WRITER_READY
+}
+
+drain_storage() {
+    [[ -e /proc/$writer/fd/3 ]]
+    if [[ $mode == storage-busy ]]; then
+        storage_mark BUSY_TEST
+        if umount /workspace > /unmount.log 2>&1; then
+            echo THERMAL_LAB_FIXTURE_FAILURE unexpected_unmount
+            return 1
+        fi
+        grep -Fi 'target is busy' /unmount.log
+        [[ -e /proc/$writer/fd/3 ]]
+        grep -Fq ' /workspace ' /proc/self/mountinfo
+        storage_mark BUSY_REFUSED
+    fi
+
+    kill -TERM "$writer"
+    wait "$writer"
+    umount /workspace
+    if grep -Fq ' /workspace ' /proc/self/mountinfo; then return 1; fi
+    storage_mark UNMOUNTED
+    [[ ! -e /helper_started ]]
+}

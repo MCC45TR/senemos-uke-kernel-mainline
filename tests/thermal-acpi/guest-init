@@ -14,6 +14,8 @@ case " $(</proc/cmdline) " in
     *" thermal_lab=stall "*) mode=stall ;;
     *" thermal_lab=sensor-loss "*) mode=sensor-loss ;;
     *" thermal_lab=passive-warning "*) mode=passive-warning ;;
+    *" thermal_lab=storage-drain "*) mode=storage-drain ;;
+    *" thermal_lab=storage-busy "*) mode=storage-busy ;;
     *) echo THERMAL_LAB_INVALID_MODE; exit 1 ;;
 esac
 
@@ -37,7 +39,12 @@ wait_for_helper() {
     return 1
 }
 
-if [[ $mode == passive-warning ]]; then
+if [[ $mode == storage-* ]]; then
+    source /usr/bin/fixture-storage
+    start_writer
+fi
+
+if [[ $mode == passive-warning || $mode == storage-* ]]; then
     passive=
     for path in "$zone"/trip_point_*_type; do
         [[ $(<"$path") == passive ]] || continue
@@ -53,13 +60,17 @@ if [[ $mode == passive-warning ]]; then
     /usr/bin/fixture-thermal-trip "$family" "$group" "${zone##*thermal_zone}" "$passive"
 fi
 
+if [[ $mode == storage-* ]]; then
+    drain_storage
+fi
+
 case $mode in
     below)
         sleep 8
         [[ ! -e /helper_started ]]
         echo THERMAL_LAB_BELOW_OK
         ;;
-    critical|passive-warning)
+    critical|passive-warning|storage-drain|storage-busy)
         wait_for_helper
         echo THERMAL_LAB_ORDERLY_ACCEPTED
         exec /usr/bin/fixture-poweroff
