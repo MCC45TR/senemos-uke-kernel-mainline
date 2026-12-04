@@ -8,6 +8,8 @@
 # A short but valid cohort prints its results and exits 3. Use
 # -v minimum_frames=N for short diagnostic runs. Intra-window skipped vblanks
 # and gaps near both window boundaries are reported independently.
+# For one capture, slice_start and slice_end optionally select an exact trace
+# interval inside the workload window with an inclusive start and exclusive end.
 # DRM can trace a completion after its client was closed. Such a record has
 # no file owner and does not count as a client delivery.
 
@@ -44,9 +46,15 @@ BEGIN {
     if (minimum_frames != "" && minimum_frames !~ /^[1-9][0-9]*$/)
         refuse("minimum_frames requires a positive integer")
     floor = minimum_frames ? minimum_frames : 100000
+    if (slice_start != "" || slice_end != "") {
+        if (slice_start !~ /^[0-9]+[.][0-9]+$/ || slice_end !~ /^[0-9]+[.][0-9]+$/ ||
+            slice_end + 0 <= slice_start + 0) refuse("invalid slice bounds")
+        slice = 1
+    }
 }
 
 BEGINFILE {
+    if (slice && blocks) refuse("slice requires one capture")
     chunk = drmf = running = started = finished = began = ended = count = gaps = steady = 0
     dropped = repeats = ownerless = first = last = last_seq = 0
     delete stats
@@ -94,8 +102,12 @@ match($0, /^[[:space:]]*((commit )?overrun|dropped events):[[:space:]]*([0-9]+)$
     if ($NF == chunk ".start" && !began) {
         if (now < previous_end) refuse("overlapping or unordered chunks")
         began = now
+        if (slice && slice_start + 0 < began) refuse("slice starts before workload")
+        window_start = slice ? slice_start + 0 : began
     } else if ($NF == chunk ".end" && began && !ended && now > began && now >= last) {
         ended = now
+        if (slice && slice_end + 0 > ended) refuse("slice ends after workload")
+        window_end = slice ? slice_end + 0 : ended
     } else {
         refuse("unexpected workload marker")
     }
@@ -110,6 +122,7 @@ began && !ended && /drm_vblank_event_delivered: / {
     if (seq > 4294967295) refuse("sequence exceeds uint32")
     now = trace_time()
     if (now < began || now < last) refuse("out-of-order delivery")
+    if (slice && (now < window_start || now >= slice_end + 0)) next
     if (event[1] ~ /^0+$/) {
         ownerless++
         next
@@ -139,9 +152,9 @@ began && !ended && /drm_vblank_event_delivered: / {
 
 ENDFILE {
     if (!finished || !gaps) refuse("incomplete chunk or fewer than two distinct deliveries")
-    span = 1000 * (ended - began)
-    startup = 1000 * (first - began)
-    tail = 1000 * (ended - last)
+    span = 1000 * (window_end - window_start)
+    startup = 1000 * (first - window_start)
+    tail = 1000 * (window_end - last)
     chunks[chunk] = 1
     rows[++blocks] = row(chunk, span, count, gaps, steady, dropped, repeats, startup, tail, block_values, ownerless)
     previous_end = ended
