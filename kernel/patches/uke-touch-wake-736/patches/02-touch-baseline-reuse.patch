@@ -1,0 +1,462 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 17:13:59 +0530
+Subject: [PATCH] input: nt36532-uke: reuse the baseline after a reload,
+ unbound work
+
+After a firmware reload about 2300 of 2400 nodes stay within 10 counts
+of the saved baseline, while 84-153 scattered nodes are off by 50-90
+counts with either sign, a different set on each wake. The single-frame
+comparison therefore never matched and every wake spent 32 calibration
+frames before reporting contacts.
+
+Average four frames, fit the drift per row and column, take isolated
+outliers from the averaged frames and keep the moved saved baseline
+elsewhere. Recalibrate over 8 frames instead when a raised node has two
+raised neighbours (a finger), when any node is off by more than two
+contact thresholds, or when more than 1/8 of the nodes moved.
+
+Apply the charger filter 500 ms after touch starts; supply changes still
+apply it immediately. Queue the driver work on system_unbound_wq: on the
+per-CPU queue it waited 147 ms behind the real-time card2-crtc0 thread
+in one traced wake. Use usleep_range() with 200 us slack instead of
+fsleep(), and poll the firmware boot state every 1 ms.
+
+Report the outcome in input_stats and expose the averaged drift of the
+last attempt as the root-only binary attribute wake_drift.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ .../nt36532-uke/nt36532-uke-matrix.c          | 150 ++++++++++++++++--
+ .../nt36532-uke/nt36532-uke-matrix.h          |  19 +++
+ .../nt36532-uke/nt36532-uke-protocol.c        |   4 +-
+ .../touchscreen/nt36532-uke/nt36532-uke-spi.c |  66 ++++++--
+ 4 files changed, 209 insertions(+), 30 deletions(-)
+
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c
+index 9944024..91135ff 100644
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c
+@@ -4,6 +4,9 @@
+  * No userspace contact-core source or device-private reference is embedded.
+  */
+ #include <linux/errno.h>
++#include <linux/limits.h>
++#include <linux/math64.h>
++#include <linux/minmax.h>
+ #include <linux/string.h>
+ #include <linux/unaligned.h>
+ #include "nt36532-uke-matrix.h"
+@@ -24,6 +27,10 @@ void nvt_uke_matrix_reset(struct nvt_uke_matrix *m)
+ 	}
+ 	memset(m->reference, 0, sizeof(m->reference));
+ 	m->samples = 0;
++	m->reuse_tries = 0;
++	m->reuse_frames = 0;
++	m->reused = false;
++	m->fast_calibration = false;
+ 	m->quiet = 0;
+ 	m->wet = (struct nvt_uke_wet_state){};
+ }
+@@ -129,6 +136,114 @@ static u16 nvt_axis(u64 weighted, u32 weight, const u32 *map,
+ 	return (u16)value;
+ }
+ 
++/* Count 4-neighbours raised above the noise floor (Q5 residuals). */
++static unsigned int nvt_raised_neighbours(const s32 *residual, unsigned int node)
++{
++	const unsigned int row = node / NVT_UKE_COLUMNS;
++	const unsigned int column = node % NVT_UKE_COLUMNS;
++	const s32 floor = NVT_NOISE * NVT_UKE_CALIBRATION_FRAMES;
++	unsigned int raised = 0;
++
++	if (column && residual[node - 1] >= floor)
++		raised++;
++	if (column + 1 < NVT_UKE_COLUMNS && residual[node + 1] >= floor)
++		raised++;
++	if (row && residual[node - NVT_UKE_COLUMNS] >= floor)
++		raised++;
++	if (row + 1 < NVT_UKE_ROWS && residual[node + NVT_UKE_COLUMNS] >= floor)
++		raised++;
++	return raised;
++}
++
++/*
++ * A firmware reload retunes the sense lines, so the raw matrix drifts by
++ * different amounts per row and per column. delta[] holds the sum of
++ * NVT_UKE_REUSE_FRAMES frames. Fit the drift from the saved baseline as row
++ * plus column offsets (least squares on the full grid) and accept the moved
++ * baseline when every node is then within the noise floor. All values are Q5.
++ */
++static bool nvt_reuse_fit(struct nvt_uke_matrix *m)
++{
++	const s32 scale = NVT_UKE_CALIBRATION_FRAMES / NVT_UKE_REUSE_FRAMES;
++	s32 row[NVT_UKE_ROWS], column[NVT_UKE_COLUMNS];
++	s32 d, offset, worst = 0, residual = 0, common = 0, row_span = 0, column_span = 0;
++	unsigned int node, r, c, outliers = 0;
++	s64 sum = 0, line;
++
++	for (node = 0; node < NVT_UKE_NODES; node++) {
++		d = m->delta[node] * scale - m->saved_reference[node];
++		m->delta[node] = d;
++		m->drift[node] = clamp_t(s32, d / NVT_UKE_CALIBRATION_FRAMES, S16_MIN, S16_MAX);
++		sum += d;
++		worst = max(worst, abs(d));
++		if (abs(d) >= NVT_NOISE * NVT_UKE_CALIBRATION_FRAMES)
++			outliers++;
++	}
++	offset = (s32)div_s64(sum, NVT_UKE_NODES);
++	for (node = 0; node < NVT_UKE_NODES; node++)
++		common = max(common, abs(m->delta[node] - offset));
++	for (r = 0; r < NVT_UKE_ROWS; r++) {
++		line = 0;
++		for (c = 0; c < NVT_UKE_COLUMNS; c++)
++			line += m->delta[r * NVT_UKE_COLUMNS + c];
++		row[r] = (s32)div_s64(line, NVT_UKE_COLUMNS);
++		row_span = max(row_span, abs(row[r]));
++	}
++	for (c = 0; c < NVT_UKE_COLUMNS; c++) {
++		line = 0;
++		for (r = 0; r < NVT_UKE_ROWS; r++)
++			line += m->delta[r * NVT_UKE_COLUMNS + c] - row[r];
++		column[c] = (s32)div_s64(line, NVT_UKE_ROWS);
++		column_span = max(column_span, abs(column[c]));
++	}
++	for (r = 0; r < NVT_UKE_ROWS; r++)
++		for (c = 0; c < NVT_UKE_COLUMNS; c++) {
++			node = r * NVT_UKE_COLUMNS + c;
++			m->delta[node] -= row[r] + column[c];
++			residual = max(residual, abs(m->delta[node]));
++		}
++
++	m->reuse_deviation = worst / NVT_UKE_CALIBRATION_FRAMES;
++	m->reuse_offset = offset / NVT_UKE_CALIBRATION_FRAMES;
++	m->reuse_residual = residual / NVT_UKE_CALIBRATION_FRAMES;
++	m->reuse_common_residual = common / NVT_UKE_CALIBRATION_FRAMES;
++	m->reuse_row_span = row_span / NVT_UKE_CALIBRATION_FRAMES;
++	m->reuse_column_span = column_span / NVT_UKE_CALIBRATION_FRAMES;
++	m->reuse_outliers = outliers;
++	m->reuse_replaced = 0;
++
++	if (row_span + column_span >= 4 * NVT_UKE_PEAK_DOWN * NVT_UKE_CALIBRATION_FRAMES)
++		return false;
++	/*
++	 * After the fit, most nodes match within the noise floor and a few
++	 * percent are off by one retune step (about 50-90 counts, either sign)
++	 * at scattered positions. Take those nodes from the averaged frames.
++	 * A finger instead raises a connected group of nodes, and anything
++	 * larger than two contact thresholds is not a retune step: recalibrate.
++	 */
++	for (node = 0; node < NVT_UKE_NODES; node++) {
++		d = m->delta[node];
++		if (abs(d) < NVT_NOISE * NVT_UKE_CALIBRATION_FRAMES)
++			continue;
++		if (abs(d) >= 2 * NVT_UKE_PEAK_DOWN * NVT_UKE_CALIBRATION_FRAMES)
++			return false;
++		if (d > 0 && nvt_raised_neighbours(m->delta, node) >= 2)
++			return false;
++		m->reuse_replaced++;
++	}
++	if (m->reuse_replaced > NVT_UKE_NODES / 8)
++		return false;
++	for (r = 0; r < NVT_UKE_ROWS; r++)
++		for (c = 0; c < NVT_UKE_COLUMNS; c++) {
++			node = r * NVT_UKE_COLUMNS + c;
++			d = m->delta[node];
++			m->reference[node] = m->saved_reference[node] + row[r] + column[c];
++			if (abs(d) >= NVT_NOISE * NVT_UKE_CALIBRATION_FRAMES)
++				m->reference[node] += d;
++		}
++	return true;
++}
++
+ int nvt_uke_matrix_process(struct nvt_uke_matrix *m,
+ 	const struct nvt_uke_frame *frame, u16 max_x, u16 max_y,
+ 	struct nvt_uke_contacts *contacts)
+@@ -156,28 +271,37 @@ int nvt_uke_matrix_process(struct nvt_uke_matrix *m,
+ 		    (node && m->rows[node] <= m->rows[node - 1]))
+ 			return -EINVAL;
+ 	/*
+-	 * After a firmware reload, reuse the previous baseline when the first
+-	 * frame matches it within the noise floor on every node. Otherwise, for
+-	 * example with a finger already on the panel, calibrate as before.
++	 * After a firmware reload, average a few frames and try to reuse the
++	 * previous baseline. Otherwise, for example with a finger already on the
++	 * panel, calibrate again over a shorter interval.
+ 	 */
+ 	if (!m->samples && m->saved_valid) {
+ 		for (node = 0; node < NVT_UKE_NODES; node++) {
+-			value = (s16)get_unaligned_le16(frame->matrix_le + node * 2) -
+-				m->saved_reference[node] / 32;
+-			if (value >= NVT_NOISE || value <= -NVT_NOISE)
+-				break;
++			value = (s16)get_unaligned_le16(frame->matrix_le + node * 2);
++			m->delta[node] = m->reuse_frames ? m->delta[node] + value : value;
+ 		}
+-		m->saved_valid = false;
+-		if (node == NVT_UKE_NODES) {
+-			memcpy(m->reference, m->saved_reference, sizeof(m->reference));
++		if (++m->reuse_frames < NVT_UKE_REUSE_FRAMES)
++			return 0;
++		m->reuse_frames = 0;
++		if (nvt_reuse_fit(m)) {
+ 			m->samples = NVT_UKE_CALIBRATION_FRAMES;
++			m->saved_valid = false;
++			m->reused = true;
++		} else if (++m->reuse_tries >= NVT_UKE_REUSE_TRIES) {
++			m->saved_valid = false;
++			m->fast_calibration = true;
+ 		}
++		return 0;
+ 	}
+ 	if (m->samples < NVT_UKE_CALIBRATION_FRAMES) {
++		unsigned int weight = m->fast_calibration ?
++			NVT_UKE_CALIBRATION_FRAMES / NVT_UKE_FAST_CALIBRATION_FRAMES : 1;
++
+ 		for (node = 0; node < NVT_UKE_NODES; node++)
+-			m->reference[node] += (s16)get_unaligned_le16(frame->matrix_le + node * 2);
+-		m->samples++;
+-		/* The sum of 32 frames is the baseline in Q5 units. */
++			m->reference[node] += weight *
++				(s16)get_unaligned_le16(frame->matrix_le + node * 2);
++		m->samples += weight;
++		/* The weighted sum of 32 frames is the baseline in Q5 units. */
+ 		return 0;
+ 	}
+ 	for (node = 0; node < NVT_UKE_NODES; node++) {
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.h b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.h
+index a8ea641..34d0347 100644
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.h
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.h
+@@ -7,6 +7,11 @@
+ #define NVT_UKE_ROWS 40
+ #define NVT_UKE_COLUMNS 60
+ #define NVT_UKE_CALIBRATION_FRAMES 32
++/* Frames averaged before the saved baseline is compared, and comparisons tried. */
++#define NVT_UKE_REUSE_FRAMES 4
++#define NVT_UKE_REUSE_TRIES 2
++/* Short calibration after a rejected reuse; quiet-frame tracking refines it. */
++#define NVT_UKE_FAST_CALIBRATION_FRAMES 8
+ /* Raw Uke multifinger peaks are weaker than the vendor processed-signal scale. */
+ #define NVT_UKE_PEAK_DOWN 100
+ #define NVT_UKE_PEAK_UP 70
+@@ -26,6 +31,20 @@ struct nvt_uke_matrix {
+ 	/* Baseline of the previous firmware run, offered to the next one. */
+ 	s32 saved_reference[NVT_UKE_NODES];
+ 	bool saved_valid;
++	/* Largest |frame - saved baseline| seen by the last reuse attempt. */
++	s32 reuse_deviation;
++	/*
++	 * Common offset, largest per-node residual after the row and column fit,
++	 * the same with only the common offset removed, the largest row and
++	 * column shifts, and nodes beyond the noise floor before the fit.
++	 */
++	s32 reuse_offset, reuse_residual, reuse_common_residual;
++	s32 reuse_row_span, reuse_column_span;
++	unsigned int reuse_outliers, reuse_replaced;
++	unsigned int reuse_tries, reuse_frames;
++	bool reused, fast_calibration;
++	/* Averaged drift from the saved baseline seen by the last reuse attempt. */
++	s16 drift[NVT_UKE_NODES];
+ 	struct nvt_uke_wet_state wet;
+ 	bool wet_filter_enabled;
+ };
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c
+index df5d832..e91c6be 100644
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c
+@@ -347,7 +347,7 @@ int nvt_uke_boot(const struct nvt_uke_io *io, const u8 *data, size_t size, bool
+ 	if (ret)
+ 		return ret;
+ 	io->delay_ms(io->context, 5);
+-	ret = nvt_uke_wait(io, 0x11c460, 50, 10, 0xa0, 0xaf);
++	ret = nvt_uke_wait(io, 0x11c460, 500, 1, 0xa0, 0xaf);
+ 	if (ret)
+ 		return ret;
+ 	ret = nvt_uke_read(io, 0x11c478, metadata, sizeof(metadata), false);
+@@ -355,7 +355,7 @@ int nvt_uke_boot(const struct nvt_uke_io *io, const u8 *data, size_t size, bool
+ 		return ret;
+ 	if (memcmp(metadata, (const u8[]){ 0x11, 0xee, 60, 40, 0x7d, 0, 0x53, 0x70 }, 8))
+ 		return -ENODEV;
+-	ret = nvt_uke_wait(io, 0x11c460, 50, 10, 0xa1, 0xaf);
++	ret = nvt_uke_wait(io, 0x11c460, 500, 1, 0xa1, 0xaf);
+ 	if (ret)
+ 		return ret;
+ 	/* Mode diagnostics cost ~70 ms each; check them on verified boots. */
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+index 76b9963..5bc7eba 100644
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+@@ -43,7 +43,7 @@ struct nvt_uke_touch {
+ 	const struct firmware *firmware;
+ 	struct nvt_uke_io io;
+ 	struct work_struct boot_work;
+-	struct work_struct charger_work;
++	struct delayed_work charger_work;
+ 	struct delayed_work poll_work;
+ 	struct nvt_uke_matrix matrix;
+ 	/* ctrl changes state; workers never acquire it or a panel lock. */
+@@ -93,7 +93,7 @@ static void nvt_schedule_poll(struct nvt_uke_touch *t)
+ 	spin_lock_irqsave(&t->state_lock, flags);
+ 	if (nvt_active(t) && t->booted && !t->gesture_armed &&
+ 	    t->transfer_epoch == t->epoch)
+-		mod_delayed_work(system_long_wq, &t->poll_work, delay);
++		mod_delayed_work(system_unbound_wq, &t->poll_work, delay);
+ 	spin_unlock_irqrestore(&t->state_lock, flags);
+ }
+ 
+@@ -328,7 +328,10 @@ static int nvt_write(void *context, u32 address, const void *data, size_t size,
+ 
+ static void nvt_delay(void *context, unsigned int milliseconds)
+ {
+-	fsleep((unsigned long)milliseconds * USEC_PER_MSEC);
++	unsigned long us = (unsigned long)milliseconds * USEC_PER_MSEC;
++
++	/* fsleep() adds up to 25% slack and msleep() rounds to 4 ms jiffies. */
++	usleep_range(us, us + 200);
+ }
+ 
+ static int nvt_sha256(void *context, const u8 *data, size_t size, u8 digest[32])
+@@ -374,7 +377,7 @@ static void nvt_quiesce(struct nvt_uke_touch *t)
+ 			t->irq_wake = false;
+ 	}
+ 	cancel_work_sync(&t->boot_work);
+-	cancel_work_sync(&t->charger_work);
++	cancel_delayed_work_sync(&t->charger_work);
+ 	mutex_lock(&t->io_lock);
+ 	nvt_release_contacts(t);
+ 	t->booted = false;
+@@ -429,7 +432,8 @@ static void nvt_apply_charger(struct nvt_uke_touch *t)
+ 
+ static void nvt_charger_worker(struct work_struct *work)
+ {
+-	struct nvt_uke_touch *t = container_of(work, struct nvt_uke_touch, charger_work);
++	struct nvt_uke_touch *t = container_of(to_delayed_work(work), struct nvt_uke_touch,
++						 charger_work);
+ 
+ 	mutex_lock(&t->io_lock);
+ 	nvt_apply_charger(t);
+@@ -443,7 +447,7 @@ static int nvt_supply_changed(struct notifier_block *nb, unsigned long event, vo
+ 
+ 	if (event == PSY_EVENT_PROP_CHANGED &&
+ 	    !strcmp(supply->desc->name, "qcom-battmgr-usb"))
+-		queue_work(system_long_wq, &t->charger_work);
++		mod_delayed_work(system_unbound_wq, &t->charger_work, 0);
+ 	return NOTIFY_OK;
+ }
+ 
+@@ -487,8 +491,11 @@ static void nvt_boot_worker(struct work_struct *work)
+ 	mutex_unlock(&t->io_lock);
+ 	if (!ret) {
+ 		nvt_irq_set(t, true);
+-		/* Report contacts first; the charger filter follows, as on the OEM kernel. */
+-		queue_work(system_long_wq, &t->charger_work);
++		/*
++		 * Report contacts first. The charger filter holds io_lock for about
++		 * 130 ms of command waits, so apply it once touch is running.
++		 */
++		mod_delayed_work(system_unbound_wq, &t->charger_work, msecs_to_jiffies(500));
+ 	}
+ }
+ 
+@@ -521,7 +528,7 @@ static void nvt_read_contacts(struct nvt_uke_touch *t)
+ 				"THP frame read failed: %d; bounded recovery=%u\n",
+ 				ret, (unsigned int)recovery);
+ 			/* The worker disables IRQ outside this threaded handler. */
+-			queue_work(system_long_wq, &t->boot_work);
++			queue_work(system_unbound_wq, &t->boot_work);
+ 		}
+ 		return;
+ 	}
+@@ -542,7 +549,7 @@ static void nvt_read_contacts(struct nvt_uke_touch *t)
+ 		t->idle_reset = watchdog == 0xfe;
+ 		t->booted = false;
+ 		t->firmware_ready = false;
+-		queue_work(system_long_wq, &t->boot_work);
++		queue_work(system_unbound_wq, &t->boot_work);
+ 		return;
+ 	}
+ 	/* Advance the contact state and matrix calibration once per scan. */
+@@ -646,7 +653,7 @@ static int nvt_panel_changed(struct notifier_block *nb, unsigned long event, voi
+ 		active = nvt_active(t);
+ 		spin_unlock_irqrestore(&t->state_lock, flags);
+ 		if (active)
+-			queue_work(system_long_wq, &t->boot_work);
++			queue_work(system_unbound_wq, &t->boot_work);
+ 	}
+ out:
+ 	mutex_unlock(&t->ctrl);
+@@ -681,12 +688,20 @@ static ssize_t input_stats_show(struct device *dev,
+ 
+ 	mutex_lock(&t->io_lock);
+ 	ret = sysfs_emit(buf, "packets=%llu errors=%llu active=0x%x calibrated=%u ready=%u "
+-		"io_errors=%llu recoveries=%llu fault=%u panel_ready=%u suspended=%u irq_enabled=%u\n",
++		"io_errors=%llu recoveries=%llu fault=%u panel_ready=%u suspended=%u irq_enabled=%u "
++		"baseline_reused=%u reuse_deviation=%d reuse_offset=%d reuse_residual=%d "
++		"reuse_outliers=%u reuse_common_residual=%d reuse_row_span=%d "
++		"reuse_column_span=%d fast_calibration=%u reuse_replaced=%u\n",
+ 			t->input_packets, t->input_errors, t->contacts_active,
+ 			t->matrix.samples == NVT_UKE_CALIBRATION_FRAMES,
+ 		t->booted && t->matrix.samples == NVT_UKE_CALIBRATION_FRAMES,
+ 		t->io_errors, t->recovery_attempts, READ_ONCE(t->fault),
+-		READ_ONCE(t->panel_ready), READ_ONCE(t->suspended), READ_ONCE(t->irq_enabled));
++		READ_ONCE(t->panel_ready), READ_ONCE(t->suspended), READ_ONCE(t->irq_enabled),
++		t->matrix.reused, t->matrix.reuse_deviation, t->matrix.reuse_offset,
++		t->matrix.reuse_residual, t->matrix.reuse_outliers,
++		t->matrix.reuse_common_residual, t->matrix.reuse_row_span,
++		t->matrix.reuse_column_span, t->matrix.fast_calibration,
++		t->matrix.reuse_replaced);
+ 	mutex_unlock(&t->io_lock);
+ 	return ret;
+ }
+@@ -741,8 +756,29 @@ static umode_t nvt_attr_visible(struct kobject *kobj, struct attribute *attr, in
+ 	return attr->mode;
+ }
+ 
++/* Raw s16 drift per node (row-major) seen by the last baseline reuse attempt. */
++static ssize_t wake_drift_read(struct file *file, struct kobject *kobj,
++		const struct bin_attribute *attr, char *buf, loff_t off, size_t count)
++{
++	struct nvt_uke_touch *t = dev_get_drvdata(kobj_to_dev(kobj));
++	ssize_t ret;
++
++	mutex_lock(&t->io_lock);
++	ret = memory_read_from_buffer(buf, count, &off, t->matrix.drift,
++				      sizeof(t->matrix.drift));
++	mutex_unlock(&t->io_lock);
++	return ret;
++}
++static BIN_ATTR_ADMIN_RO(wake_drift, sizeof_field(struct nvt_uke_matrix, drift));
++
++static const struct bin_attribute *const nvt_bin_attrs[] = {
++	&bin_attr_wake_drift,
++	NULL
++};
++
+ static const struct attribute_group nvt_group = {
+ 	.attrs = nvt_attrs,
++	.bin_attrs = nvt_bin_attrs,
+ 	.is_visible = nvt_attr_visible,
+ };
+ 
+@@ -804,7 +840,7 @@ static int nvt_probe(struct spi_device *spi)
+ 	mutex_init(&t->irq_lock);
+ 	spin_lock_init(&t->state_lock);
+ 	INIT_WORK(&t->boot_work, nvt_boot_worker);
+-	INIT_WORK(&t->charger_work, nvt_charger_worker);
++	INIT_DELAYED_WORK(&t->charger_work, nvt_charger_worker);
+ 	INIT_DELAYED_WORK(&t->poll_work, nvt_poll_worker);
+ 	if (device_property_read_u32_array(dev, "novatek,column-map", t->matrix.columns, NVT_UKE_COLUMNS) ||
+ 	    device_property_read_u32_array(dev, "novatek,row-map", t->matrix.rows, NVT_UKE_ROWS))
+@@ -971,7 +1007,7 @@ static int nvt_resume(struct device *dev)
+ 	active = nvt_active(t);
+ 	spin_unlock_irqrestore(&t->state_lock, flags);
+ 	if (active)
+-		queue_work(system_long_wq, &t->boot_work);
++		queue_work(system_unbound_wq, &t->boot_work);
+ 	mutex_unlock(&t->ctrl);
+ 	return 0;
+ }
+-- 
+2.43.0
+
