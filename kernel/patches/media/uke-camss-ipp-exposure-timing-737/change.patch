@@ -1,0 +1,89 @@
+diff --git a/drivers/media/platform/qcom/camss/camss-csid-gen3.c b/drivers/media/platform/qcom/camss/camss-csid-gen3.c
+index 189de65..65f8d42 100644
+--- a/drivers/media/platform/qcom/camss/camss-csid-gen3.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-gen3.c
+@@ -104,6 +104,8 @@
+ #define		IPP_CFG0_EN			BIT(31)
+ #define CSID_IPP_CTRL			0x304
+ #define		IPP_CTRL_START_CMD		BIT(0)
++#define CSID_860_IPP_SOF_CURRENT	0x398
++#define CSID_860_IPP_SOF_PREVIOUS	0x3a0
+ #define CSID_860_IPP_EOF_CURRENT	0x3a8
+ #define CSID_860_IPP_EOF_PREVIOUS	0x3b0
+ #define CSID_860_IPP_FRAME_ID		0x400
+@@ -406,7 +408,8 @@ static u64 csid_7675_tick(struct csid_device *csid, u32 offset)
+ 
+ static void csid_7675_trace_ipp_done(struct csid_device *csid, u32 done)
+ {
+-	u64 eof, previous, confirmed;
++	u64 eof, previous, sof, previous_sof;
++	bool stable_sof, stable_eof;
+ 	u32 frame_id;
+ 
+ 	if (!done || !trace_camss_7675_ipp_done_enabled())
+@@ -414,10 +417,21 @@ static void csid_7675_trace_ipp_done(struct csid_device *csid, u32 done)
+ 
+ 	eof = csid_7675_tick(csid, CSID_860_IPP_EOF_CURRENT);
+ 	previous = csid_7675_tick(csid, CSID_860_IPP_EOF_PREVIOUS);
++	sof = csid_7675_tick(csid, CSID_860_IPP_SOF_CURRENT);
++	previous_sof = csid_7675_tick(csid, CSID_860_IPP_SOF_PREVIOUS);
+ 	frame_id = readl(csid->base + CSID_860_IPP_FRAME_ID);
+-	confirmed = csid_7675_tick(csid, CSID_860_IPP_EOF_CURRENT);
++
++	/*
++	 * The next SOF can arrive before the previous image DMA completion.
++	 * Capture both SOF latches and reject a snapshot that spans a change.
++	 */
++	stable_sof = previous_sof && sof > previous_sof &&
++		     previous_sof == csid_7675_tick(csid, CSID_860_IPP_SOF_PREVIOUS) &&
++		     sof == csid_7675_tick(csid, CSID_860_IPP_SOF_CURRENT);
++	stable_eof = eof > previous &&
++		     eof == csid_7675_tick(csid, CSID_860_IPP_EOF_CURRENT);
+ 	trace_camss_7675_ipp_done(csid->id, done, frame_id, eof, previous,
+-				 eof == confirmed && eof > previous);
++				 stable_eof, sof, previous_sof, stable_sof);
+ }
+ 
+ /*
+diff --git a/drivers/media/platform/qcom/camss/camss-frame-trace.h b/drivers/media/platform/qcom/camss/camss-frame-trace.h
+index ace8977..fa91332 100644
+--- a/drivers/media/platform/qcom/camss/camss-frame-trace.h
++++ b/drivers/media/platform/qcom/camss/camss-frame-trace.h
+@@ -61,8 +61,8 @@ TRACE_EVENT(camss_7675_rdi_done,
+ 
+ TRACE_EVENT(camss_7675_ipp_done,
+ 	TP_PROTO(u8 csid, u32 groups, u32 frame_id, u64 eof, u64 previous_eof,
+-		 bool stable),
+-	TP_ARGS(csid, groups, frame_id, eof, previous_eof, stable),
++		 bool stable, u64 sof, u64 previous_sof, bool stable_sof),
++	TP_ARGS(csid, groups, frame_id, eof, previous_eof, stable, sof, previous_sof, stable_sof),
+ 	TP_STRUCT__entry(
+ 		__field(u8, csid)
+ 		__field(u32, groups)
+@@ -70,6 +70,9 @@ TRACE_EVENT(camss_7675_ipp_done,
+ 		__field(u64, eof)
+ 		__field(u64, previous_eof)
+ 		__field(bool, stable)
++		__field(u64, sof)
++		__field(u64, previous_sof)
++		__field(bool, stable_sof)
+ 	),
+ 	TP_fast_assign(
+ 		__entry->csid = csid;
+@@ -78,10 +81,14 @@ TRACE_EVENT(camss_7675_ipp_done,
+ 		__entry->eof = eof;
+ 		__entry->previous_eof = previous_eof;
+ 		__entry->stable = stable;
++		__entry->sof = sof;
++		__entry->previous_sof = previous_sof;
++		__entry->stable_sof = stable_sof;
+ 	),
+-	TP_printk("csid=%u groups=%#x frame_id=%u eof=%llu prev_eof=%llu stable=%u",
++	TP_printk("csid=%u groups=%#x frame_id=%u eof=%llu prev_eof=%llu stable=%u sof=%llu prev_sof=%llu stable_sof=%u",
+ 		  __entry->csid, __entry->groups, __entry->frame_id, __entry->eof,
+-		  __entry->previous_eof, __entry->stable)
++		  __entry->previous_eof, __entry->stable,
++		  __entry->sof, __entry->previous_sof, __entry->stable_sof)
+ );
+ 
+ #endif
