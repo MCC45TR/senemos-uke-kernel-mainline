@@ -2,6 +2,7 @@
 # LC_ALL=C gawk -f drm-call-latency.awk overview-gaps.tsv overview.trace
 # Obtain the first argument from overview-phases.awk with -v gap_bounds=1
 # using the same monotonic capture supplied as the second argument.
+# Pass the same -v gap_window_ms=N to both analyzers for a nondefault window.
 # Record entry and return probes named prime_*_in/out and msm_*_in/out.
 # Before TRACE_START, include KERNEL_PROBE_STATS <event> <hits> <misses>
 # for each configured kernel probe. Function durations are inclusive wall time
@@ -32,6 +33,9 @@ function sample(name, from, to,    left, right, duration) {
 
 BEGIN {
     if (ARGC != 3) refuse("expected a gap table and its trace")
+    if (gap_window_ms != "" && gap_window_ms !~ /^[1-9][0-9]*$/)
+        refuse("gap_window_ms requires a positive integer")
+    window_s = (gap_window_ms ? gap_window_ms : 320) / 1000
 }
 
 ARGIND == 1 {
@@ -97,7 +101,7 @@ ARGIND == 1 {
     if ($NF == arm ".open." (trial + 1) && !opened && trial < gaps) {
         opened = now
         trial++
-        if (gap_start[trial] < opened || gap_end[trial] > opened + 0.320001)
+        if (gap_start[trial] < opened || gap_end[trial] > opened + window_s + 0.000001)
             refuse("delivery gap outside the marked opening")
     } else if ($NF == arm ".close." trial && opened && now > gap_end[trial]) {
         for (name in call_start)

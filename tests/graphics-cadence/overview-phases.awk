@@ -7,7 +7,8 @@
 # Compositor::composite, quick_enter/leave for OffscreenQuickView::update,
 # sched_switch for the KWin main PID, and drm_vblank_event_delivered.
 # Mark each open and close with uke_overview <arm>.<open|close>.<trial> and
-# finish with uke_overview <arm>.done. Delivery timing uses a 320 ms window.
+# finish with uke_overview <arm>.done. The default delivery window is 320 ms.
+# With -v gap_window_ms=N, measure N ms from each opening marker.
 # With -v gap_bounds=1, append the timestamp bounds needed by drm-call-latency.awk.
 # With -v render_breakdown=1, record call-site entry and next-instruction
 # return probes named <stage>_in and <stage>_out. Trace qml_create for
@@ -60,7 +61,7 @@ function finish_breakdown(    i, name, milliseconds, columns) {
 }
 
 function finish_open(now,    cpu, quick) {
-    if (now - opened < 0.320 || !scene_left || screen_start ||
+    if (now - opened < window_s || !scene_left || screen_start ||
         !screens || !composited || !first_delivery || !gap ||
         !first_switch || first_switch >= opened || quick_start)
         refuse("incomplete opening for trial " trial)
@@ -83,6 +84,9 @@ function finish_open(now,    cpu, quick) {
 
 BEGIN {
     if (crtc !~ /^[0-9]+$/) refuse("select the internal CRTC with -v crtc=N")
+    if (gap_window_ms != "" && gap_window_ms !~ /^[1-9][0-9]*$/)
+        refuse("gap_window_ms requires a positive integer")
+    window_s = (gap_window_ms ? gap_window_ms : 320) / 1000
     if (render_breakdown)
         stage_count = split("qml_create kwin_view quick_context quick_swapchain quick_acquire quick_polish quick_begin quick_sync quick_render quick_end", stages, " ")
 }
@@ -214,7 +218,7 @@ render_breakdown && match($0, / (qml_create|kwin_view|quick_(context|swapchain|a
 composited && / drm_vblank_event_delivered: / {
     now = trace_time()
     if (now < composited) refuse("delivery precedes composition")
-    if (now - opened > 0.320) next
+    if (now - opened > window_s) next
     if (!match($0, /file=([[:xdigit:]]+), crtc=([0-9]+), seq=([0-9]+)/, event))
         refuse("missing DRM file, CRTC or sequence")
     if (event[2] != crtc) next
