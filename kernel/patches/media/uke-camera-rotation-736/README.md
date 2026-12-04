@@ -37,3 +37,15 @@ rotation. POCO Pad X1 was not tested.
 
 The analysis, patch and tests were prepared with the AI assistant Claude Code
 (Anthropic).
+
+## Compatibility with Linux 7.3.7
+
+On POCO Pad X1 with Linux 7.3.7-27 and Fedora libcamera 0.8.0,
+both sensors apply the fitted 180-degree correction when a client
+requests upright frames. Plasma Camera 26.11.90 also applies the
+static mounting property, producing an extra half-turn in its
+viewfinder on that configuration. Preview clients should use the
+orientation returned by libcamera after validating the stream.
+The active display orientation belongs to the presentation layer.
+
+[libcamera stream orientation](https://docs.libcamera.org/master/public-api/classlibcamera_1_1CameraConfiguration.html)
