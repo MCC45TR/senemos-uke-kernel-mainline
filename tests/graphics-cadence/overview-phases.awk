@@ -8,6 +8,12 @@
 # sched_switch for the KWin main PID, and drm_vblank_event_delivered.
 # Mark each open and close with uke_overview <arm>.<open|close>.<trial> and
 # finish with uke_overview <arm>.done. Delivery timing uses a 320 ms window.
+# With -v render_breakdown=1, record call-site entry and next-instruction
+# return probes named <stage>_in and <stage>_out. Trace qml_create for
+# QQmlComponent::create and kwin_view for the OffscreenQuickView constructor.
+# In the OpenGL update branch trace quick_context, quick_swapchain,
+# quick_acquire, quick_polish, quick_begin, quick_sync, quick_render and
+# quick_end. The render stage columns measure wall time within the worst gap.
 
 function refuse(message) {
     print "Overview phases: " message > "/dev/stderr"
@@ -31,6 +37,27 @@ function overlap(from, to, starts, ends, count,    i, first, last, duration) {
     return duration
 }
 
+function finish_breakdown(    i, name, milliseconds, columns) {
+    if (length(call_start) || !call_count["qml_create"] ||
+        !call_count["kwin_view"] || !call_count["quick_render"])
+        refuse("incomplete call-site capture for trial " trial)
+    for (i = 1; i <= stage_count; i++) {
+        name = stages[i]
+        milliseconds = 0
+        if (i <= 2)
+            milliseconds = 1000 * call_total[name]
+        else if (name in call_count)
+            milliseconds = 1000 * overlap(gap_from, gap_from + gap,
+                call_from[name], call_to[name], call_count[name])
+        columns = columns sprintf("\t%.3f", milliseconds)
+    }
+    delete call_count
+    delete call_total
+    delete call_from
+    delete call_to
+    return columns
+}
+
 function finish_open(now,    cpu, quick) {
     if (now - opened < 0.320 || !scene_left || screen_start ||
         !screens || !composited || !first_delivery || !gap ||
@@ -44,6 +71,7 @@ function finish_open(now,    cpu, quick) {
         arm, trial, 1000 * (scene_start - opened), 1000 * (scene_left - scene_start),
         screens, 1000 * screen_total, 1000 * (composited - opened), 1000 * cpu,
         1000 * (first_delivery - opened), 1000 * gap, gap_step, 1000 * quick)
+    if (render_breakdown) rows[trial] = rows[trial] finish_breakdown()
     opened = scene_start = scene_left = screen_start = screens = screen_total = composited = 0
     first_delivery = last_delivery = last_seq = gap = gap_from = gap_step = updates = 0
     delete quick_from
@@ -52,6 +80,8 @@ function finish_open(now,    cpu, quick) {
 
 BEGIN {
     if (crtc !~ /^[0-9]+$/) refuse("select the internal CRTC with -v crtc=N")
+    if (render_breakdown)
+        stage_count = split("qml_create kwin_view quick_context quick_swapchain quick_acquire quick_polish quick_begin quick_sync quick_render quick_end", stages, " ")
 }
 
 /^[[:space:]]*((commit )?overrun|dropped events):[[:space:]]*[1-9]/ {
@@ -123,6 +153,26 @@ BEGIN {
 
 !opened { next }
 
+render_breakdown && match($0, / (qml_create|kwin_view|quick_(context|swapchain|acquire|polish|begin|sync|render|end))_(in|out): /, call) {
+    if (!($1 ~ ("-" pid "$"))) next
+    now = trace_time()
+    name = call[1]
+    if ((name ~ /^quick_/ && !quick_start) || (name !~ /^quick_/ && !screen_start))
+        refuse("call-site probe outside its parent for " name)
+    if (call[3] == "in") {
+        if (name in call_start) refuse("repeated call-site entry for " name)
+        call_start[name] = now
+    } else {
+        if (!(name in call_start) || now < call_start[name])
+            refuse("unpaired call-site return for " name)
+        call_from[name][++call_count[name]] = call_start[name]
+        call_to[name][call_count[name]] = now
+        call_total[name] += now - call_start[name]
+        delete call_start[name]
+    }
+    next
+}
+
 / (scene_(enter|leave)|screen_(enter|leave)|compositor_enter|quick_(enter|leave)): / {
     if (!($1 ~ ("-" pid "$"))) next
     now = trace_time()
@@ -190,6 +240,12 @@ composited && / drm_vblank_event_delivered: / {
 END {
     if (failed) exit 65
     if (!finished || !trial) refuse("missing complete trace or opening trials")
-    print "arm\ttrial\tmarker_to_scene_ms\tscene_ms\tscreen_count\tscreens_ms\tmarker_to_composite_ms\tmain_cpu_to_composite_ms\tmarker_to_delivery_ms\tworst_post_delivery_gap_ms\tworst_gap_vblank_step\tworst_gap_quick_overlap_ms"
+    header = "arm\ttrial\tmarker_to_scene_ms\tscene_ms\tscreen_count\tscreens_ms\tmarker_to_composite_ms\tmain_cpu_to_composite_ms\tmarker_to_delivery_ms\tworst_post_delivery_gap_ms\tworst_gap_vblank_step\tworst_gap_quick_overlap_ms"
+    if (render_breakdown) {
+        header = header "\tqml_create_ms\tkwin_view_ms"
+        for (i = 3; i <= stage_count; i++)
+            header = header "\tworst_gap_" stages[i] "_ms"
+    }
+    print header
     for (i = 1; i <= trial; i++) print rows[i]
 }
