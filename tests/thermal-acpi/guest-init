@@ -13,6 +13,7 @@ case " $(</proc/cmdline) " in
     *" thermal_lab=critical "*) mode=critical ;;
     *" thermal_lab=stall "*) mode=stall ;;
     *" thermal_lab=sensor-loss "*) mode=sensor-loss ;;
+    *" thermal_lab=passive-warning "*) mode=passive-warning ;;
     *) echo THERMAL_LAB_INVALID_MODE; exit 1 ;;
 esac
 
@@ -36,13 +37,29 @@ wait_for_helper() {
     return 1
 }
 
+if [[ $mode == passive-warning ]]; then
+    passive=
+    for path in "$zone"/trip_point_*_type; do
+        [[ $(<"$path") == passive ]] || continue
+        [[ ! $passive ]]
+        passive=${path##*/trip_point_}
+        passive=${passive%_type}
+    done
+    [[ $passive =~ ^[0-9]+$ ]]
+    (( $(<"$zone/trip_point_${passive}_temp") < critical ))
+    genl -j ctrl get name thermal > /thermal-family.json
+    family=$(jq -er '.[0].id' /thermal-family.json)
+    group=$(jq -er '.[0].mcast[] | select(.name=="event") | .id' /thermal-family.json)
+    /usr/bin/fixture-thermal-trip "$family" "$group" "${zone##*thermal_zone}" "$passive"
+fi
+
 case $mode in
     below)
         sleep 8
         [[ ! -e /helper_started ]]
         echo THERMAL_LAB_BELOW_OK
         ;;
-    critical)
+    critical|passive-warning)
         wait_for_helper
         echo THERMAL_LAB_ORDERLY_ACCEPTED
         exec /usr/bin/fixture-poweroff
