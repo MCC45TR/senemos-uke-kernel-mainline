@@ -8,6 +8,8 @@
 # A short but valid cohort prints its results and exits 3. Use
 # -v minimum_frames=N for short diagnostic runs. Intra-window skipped vblanks
 # and gaps near both window boundaries are reported independently.
+# DRM can trace a completion after its client was closed. Such a record has
+# no file owner and does not count as a client delivery.
 
 function refuse(message) {
     print "DRM endurance: " message > "/dev/stderr"
@@ -26,15 +28,15 @@ function quantile(sorted, fraction, count,    at) {
     return sorted[at + (at < count * fraction)]
 }
 
-function row(label, duration, count, gaps, steady, dropped, repeats, first, tail, values,
+function row(label, duration, count, gaps, steady, dropped, repeats, first, tail, values, unowned,
              sorted, i, longest) {
     asort(values, sorted)
     for (i = gaps; i >= 1 && i > gaps - 10; i--)
         longest = longest (i == gaps ? "" : ",") sprintf("%.3f", sorted[i])
-    return sprintf("%s\t%.3f\t%d\t%d\t%d\t%d\t%d\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%s",
+    return sprintf("%s\t%.3f\t%d\t%d\t%d\t%d\t%d\t%.3f\t%.3f\t%.3f\t%.3f\t%.3f\t%s\t%d",
         label, duration, count, gaps, steady, dropped, repeats, first, tail,
         quantile(sorted, 0.95, gaps), quantile(sorted, 0.99, gaps),
-        quantile(sorted, 0.999, gaps), longest)
+        quantile(sorted, 0.999, gaps), longest, unowned)
 }
 
 BEGIN {
@@ -46,7 +48,7 @@ BEGIN {
 
 BEGINFILE {
     chunk = drmf = running = started = finished = began = ended = count = gaps = steady = 0
-    dropped = repeats = first = last = last_seq = 0
+    dropped = repeats = ownerless = first = last = last_seq = 0
     delete stats
     delete block_values
 }
@@ -105,11 +107,15 @@ began && !ended && /drm_vblank_event_delivered: / {
         refuse("missing DRM file, CRTC or sequence")
     if (event[2] != crtc) next
     seq = event[3] + 0
-    if (seq > 4294967295 || (drmf && drmf != event[1]))
-        refuse("invalid sequence or ambiguous DRM file")
-    drmf = event[1]
+    if (seq > 4294967295) refuse("sequence exceeds uint32")
     now = trace_time()
     if (now < began || now < last) refuse("out-of-order delivery")
+    if (event[1] ~ /^0+$/) {
+        ownerless++
+        next
+    }
+    if (drmf && drmf != event[1]) refuse("ambiguous DRM file")
+    drmf = event[1]
     if (!last) {
         first = now
     } else {
@@ -137,13 +143,14 @@ ENDFILE {
     startup = 1000 * (first - began)
     tail = 1000 * (ended - last)
     chunks[chunk] = 1
-    rows[++blocks] = row(chunk, span, count, gaps, steady, dropped, repeats, startup, tail, block_values)
+    rows[++blocks] = row(chunk, span, count, gaps, steady, dropped, repeats, startup, tail, block_values, ownerless)
     previous_end = ended
     total_span += span
     frames += count
     total_steady += steady
     total_dropped += dropped
     total_repeats += repeats
+    total_ownerless += ownerless
     if (startup > max_startup) max_startup = startup
     if (tail > max_tail) max_tail = tail
 }
@@ -151,9 +158,9 @@ ENDFILE {
 END {
     if (failed) exit 65
     if (!blocks) refuse("no complete chunks")
-    print "chunk\tduration_ms\tunique_frames\tintervals\tone_refresh\tskipped_vblanks\tduplicates\tfirst_delay_ms\tlast_to_end_ms\tp95_ms\tp99_ms\tp99_9_ms\tworst_ms_desc"
+    print "chunk\tduration_ms\tunique_frames\tintervals\tone_refresh\tskipped_vblanks\tduplicates\tfirst_delay_ms\tlast_to_end_ms\tp95_ms\tp99_ms\tp99_9_ms\tworst_ms_desc\townerless_notifications"
     for (i = 1; i <= blocks; i++) print rows[i]
     print row("total", total_span, frames, all_gaps, total_steady, total_dropped,
-        total_repeats, max_startup, max_tail, all_values)
+        total_repeats, max_startup, max_tail, all_values, total_ownerless)
     if (frames < floor) exit 3
 }
