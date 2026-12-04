@@ -1,0 +1,520 @@
+diff --git a/drivers/iio/common/uke-ssc/uke-ssc-heading-input.h b/drivers/iio/common/uke-ssc/uke-ssc-heading-input.h
+index c521cf4..c21aa78 100644
+--- a/drivers/iio/common/uke-ssc/uke-ssc-heading-input.h
++++ b/drivers/iio/common/uke-ssc/uke-ssc-heading-input.h
+@@ -18,59 +18,45 @@ static void ssc_heading_feed_locked(struct ssc_sensor *s)
+ }
+ 
+ static int ssc_heading_read_raw(struct iio_dev *iio,
+-         const struct iio_chan_spec *channel,
+-         int *val, int *val2, long mask)
++				const struct iio_chan_spec *channel,
++				int *val, int *val2, long mask)
+ {
+- struct ssc_sensor *s = *(struct ssc_sensor **)iio_priv(iio);
+- struct ssc_controller *c = s->controller;
+- unsigned long flags;
+- s64 q[4];
+- s32 heading = 0;
+- bool cached;
+- int ret, stop_ret;
++	struct ssc_sensor *s = *(struct ssc_sensor **)iio_priv(iio);
++	struct ssc_controller *c = s->controller;
++	unsigned long flags;
++	s64 q[SSC_SAMPLE_MAX];
++	s32 heading = 0;
++	int ret, stop_ret;
+ 
+- if (mask == IIO_CHAN_INFO_SCALE) {
+-  *val = 0;
+-  *val2 = 1;
+-  return IIO_VAL_INT_PLUS_MICRO;
+- }
+- if (mask != IIO_CHAN_INFO_RAW)
+-  return -EINVAL;
+- if (!iio_device_claim_direct(iio))
+-  return -EBUSY;
+- mutex_lock(&c->control);
+- ret = ssc_stream_get(s, SSC_STREAM_HEADING_DIRECT);
+- if (!ret) {
+-  spin_lock_irqsave(&c->state, flags);
+-  cached = ssc_current(c) && s->ready && s->stream_active &&
+-     !s->error && s->ticks;
+-  spin_unlock_irqrestore(&c->state, flags);
+-  if (!cached && !wait_for_completion_timeout(&s->sample_done, SSC_TIMEOUT))
+-   ret = -ETIMEDOUT;
+-  spin_lock_irqsave(&c->state, flags);
+-  if (!ret) {
+-   if (!ssc_current(c) || !s->ready || !s->stream_active || s->error || !s->ticks)
+-    ret = s->error ? s->error : -ENODATA;
+-   else
+-    memcpy(q, s->sample, sizeof(q));
+-  }
+-  spin_unlock_irqrestore(&c->state, flags);
+-  if (!ret)
+-   ret = uke_ssc_heading_microdegrees(q, &heading);
+-  stop_ret = ssc_stream_put(s, SSC_STREAM_HEADING_DIRECT);
+-  if (!ret)
+-   ret = stop_ret;
+- }
+- spin_lock_irqsave(&c->state, flags);
+- if (!ret && (!ssc_current(c) || !s->ready))
+-  ret = -ENOTCONN;
+- spin_unlock_irqrestore(&c->state, flags);
+- mutex_unlock(&c->control);
+- iio_device_release_direct(iio);
+- if (ret)
+-  return ret;
+- *val = heading;
+- return IIO_VAL_INT;
++	if (mask == IIO_CHAN_INFO_SCALE) {
++		*val = 0;
++		*val2 = 1;
++		return IIO_VAL_INT_PLUS_MICRO;
++	}
++	if (mask != IIO_CHAN_INFO_RAW)
++		return -EINVAL;
++	if (!iio_device_claim_direct(iio))
++		return -EBUSY;
++	mutex_lock(&c->control);
++	ret = ssc_stream_get(s, SSC_STREAM_HEADING_DIRECT);
++	if (!ret) {
++		ret = ssc_wait_sample(s, q, NULL);
++		if (!ret)
++			ret = uke_ssc_heading_microdegrees(q, &heading);
++		stop_ret = ssc_stream_put(s, SSC_STREAM_HEADING_DIRECT);
++		if (!ret)
++			ret = stop_ret;
++	}
++	spin_lock_irqsave(&c->state, flags);
++	if (!ret && (!ssc_current(c) || !s->ready))
++		ret = -ENOTCONN;
++	spin_unlock_irqrestore(&c->state, flags);
++	mutex_unlock(&c->control);
++	iio_device_release_direct(iio);
++	if (ret)
++		return ret;
++	*val = heading;
++	return IIO_VAL_INT;
+ }
+ 
+ static int ssc_heading_buffer_enable(struct iio_dev *iio)
+diff --git a/drivers/iio/common/uke-ssc/uke-ssc-iio.c b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
+index 45d239e..4095bcc 100644
+--- a/drivers/iio/common/uke-ssc/uke-ssc-iio.c
++++ b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
+@@ -23,6 +23,7 @@
+ #include <linux/soc/qcom/qmi.h>
+ #include <linux/spinlock.h>
+ #include <linux/sysfs.h>
++#include <linux/wait.h>
+ #include <linux/workqueue.h>
+ #include <linux/timekeeping.h>
+ #if defined(CONFIG_ARM64) && defined(CONFIG_ARM_ARCH_TIMER)
+@@ -127,8 +128,9 @@ struct ssc_sensor {
+ 	struct uke_ssc_attributes attributes;
+ 	struct iio_mount_matrix mount_matrix;
+ 	bool has_mount_matrix;
+-	struct completion metadata_done, sample_done;
+-	u64 revision, sample_sequence, ticks;
++	struct completion metadata_done;
++	wait_queue_head_t sample_wait;
++	u64 revision, sample_epoch, sample_sequence, ticks;
+ 	s64 last_acquisition_ns;
+ 	bool use_arrival_time;
+ 	s64 sample[SSC_SAMPLE_MAX];
+@@ -151,7 +153,7 @@ struct ssc_dual_light {
+ 	struct input_handler lid_handler;
+ 	struct uke_ssc_light_pair pair;
+ 	u64 epoch, lid_revision, front_floor_sequence;
+-	struct completion sample_done;
++	wait_queue_head_t sample_wait;
+ 	u64 result_sequence;
+ 	s64 result;
+ 	int error;
+@@ -452,7 +454,14 @@ static void ssc_dual_reset_locked(struct ssc_controller *c, int error)
+ 	d->result_valid = false;
+ 	d->result = 0;
+ 	d->error = error;
+-	complete_all(&d->sample_done);
++	wake_up_all(&d->sample_wait);
++}
++
++static void ssc_sample_invalidate_locked(struct ssc_sensor *s)
++{
++	lockdep_assert_held(&s->controller->state);
++	s->sample_epoch++;
++	wake_up_all(&s->sample_wait);
+ }
+ 
+ static void ssc_invalidate_locked(struct ssc_controller *c)
+@@ -476,7 +485,7 @@ static void ssc_invalidate_locked(struct ssc_controller *c)
+ 		s->last_color_tick = 0;
+ 		memset(s->sample, 0, sizeof(s->sample));
+ 		complete_all(&s->metadata_done);
+-		complete_all(&s->sample_done);
++		ssc_sample_invalidate_locked(s);
+ 	}
+ }
+ 
+@@ -601,7 +610,7 @@ static void ssc_publish_locked(struct ssc_sensor *s, const s64 value[SSC_SAMPLE_
+ 		memcpy(scan, s->sample, sizeof(s->sample));
+ 		iio_push_to_buffers_with_ts(s->iio, scan, sizeof(scan), ssc_iio_timestamp(s));
+ 	}
+-	complete(&s->sample_done);
++	wake_up_all(&s->sample_wait);
+ 	ssc_dual_feed_locked(s);
+ 	ssc_proximity_feed_locked(s);
+ 	ssc_heading_feed_locked(s);
+@@ -868,14 +877,14 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+ 					s->have_suid = s->ready = s->stream_active = false;
+ 					s->revision++;
+ 					s->error = -ENODEV;
+-					complete_all(&s->sample_done);
++					ssc_sample_invalidate_locked(s);
+ 				} else if (!s->have_suid || !ssc_uid_equal(s->suid, suids.suid[0])) {
+ 					s->suid = suids.suid[0];
+ 					s->have_suid = s->need_metadata = true;
+ 					s->ready = s->stream_active = false;
+ 					s->revision++;
+ 					s->error = -EAGAIN;
+-					complete_all(&s->sample_done);
++					ssc_sample_invalidate_locked(s);
+ 					ssc_schedule_locked(c);
+ 				}
+ 				continue;
+@@ -903,7 +912,7 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+ 				}
+ 				if (!s->ready) {
+ 					s->need_stop |= s->stream_active;
+-					complete_all(&s->sample_done);
++					ssc_sample_invalidate_locked(s);
+ 				}
+ 				s->need_apply = true;
+ 				complete_all(&s->metadata_done);
+@@ -923,7 +932,7 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+ 				s->need_stop |= s->stream_active;
+ 				s->error = -EREMOTEIO;
+ 				complete_all(&s->metadata_done);
+-				complete_all(&s->sample_done);
++				ssc_sample_invalidate_locked(s);
+ 				ssc_schedule_locked(c);
+ 				continue;
+ 			}
+@@ -1022,7 +1031,7 @@ static int ssc_start(struct ssc_sensor *s)
+ 			ssc_schedule_locked(c);
+ 	}
+ 	s->error = 0;
+-	reinit_completion(&s->sample_done);
++	ssc_sample_invalidate_locked(s);
+ 	spin_unlock_irqrestore(&c->state, flags);
+ 	ret = ssc_request(c, s, on_change ? UKE_SSC_ON_CHANGE : UKE_SSC_STREAM, uid, NULL, rate);
+ 	if (ret) {
+@@ -1051,6 +1060,7 @@ static int ssc_stop(struct ssc_sensor *s)
+ 	s->stream_active = false;
+ 	s->need_stop = false;
+ 	s->ticks = 0;
++	ssc_sample_invalidate_locked(s);
+ 	if (s == &c->sensor[SSC_FRONT_LIGHT] || s == &c->sensor[SSC_REAR_LIGHT]) {
+ 		ssc_dual_reset_locked(c, -EAGAIN);
+ 		if (c->dual.iio && (c->dual.direct || c->dual.buffered))
+@@ -1070,13 +1080,12 @@ static int ssc_stop(struct ssc_sensor *s)
+ 	return ret;
+ }
+ 
+-/* Keep persistent demand across a namespace reset. The old buffer's fault
+- * latch prevents its automatic restart; it does not own another consumer.
++/* Restore persistent demand across namespace changes. A direct reader drops
++ * its own bit when its sample epoch ends; it never restarts after a reset.
+  */
+ static unsigned int ssc_stream_wanted(const struct ssc_sensor *s)
+ {
+-	return s->stream_users & (SSC_STREAM_DIRECT | SSC_STREAM_DUAL |
+-		SSC_STREAM_HEADING_DIRECT | (s->buffer_fault ? 0U :
++	return s->stream_users & (SSC_STREAM_DUAL | (s->buffer_fault ? 0U :
+ 		(SSC_STREAM_BUFFER | SSC_STREAM_HEADING_BUFFER)));
+ }
+ 
+@@ -1144,6 +1153,71 @@ static int ssc_stream_put(struct ssc_sensor *s, unsigned int user)
+ 	return remaining ? 0 : ssc_stop(s);
+ }
+ 
++struct ssc_sample_identity {
++	u64 generation, revision, sequence;
++};
++
++static int ssc_sample_status_locked(struct ssc_sensor *s, u64 epoch)
++{
++	struct ssc_controller *c = s->controller;
++
++	lockdep_assert_held(&c->state);
++	if (!ssc_current(c) || s->sample_epoch != epoch)
++		return s->error ? s->error : -ENOTCONN;
++	if (!s->ready || !s->stream_active || s->need_stop || s->error)
++		return s->error ? s->error : -ENODATA;
++	return s->ticks ? 0 : -EINPROGRESS;
++}
++
++static bool ssc_sample_wait_done(struct ssc_sensor *s, u64 epoch)
++{
++	struct ssc_controller *c = s->controller;
++	unsigned long flags;
++	bool done;
++
++	spin_lock_irqsave(&c->state, flags);
++	done = ssc_sample_status_locked(s, epoch) != -EINPROGRESS;
++	spin_unlock_irqrestore(&c->state, flags);
++	return done;
++}
++
++/* The caller keeps the IIO direct-mode claim and its stream user bit.
++ * Only the first-sample wait may run outside the QMI transaction lock.
++ */
++static int ssc_wait_sample(struct ssc_sensor *s, s64 sample[SSC_SAMPLE_MAX],
++			   struct ssc_sample_identity *identity)
++{
++	struct ssc_controller *c = s->controller;
++	unsigned long flags;
++	u64 epoch;
++	int ret;
++
++	lockdep_assert_held(&c->control);
++	spin_lock_irqsave(&c->state, flags);
++	epoch = s->sample_epoch;
++	ret = ssc_sample_status_locked(s, epoch);
++	spin_unlock_irqrestore(&c->state, flags);
++	if (ret == -EINPROGRESS) {
++		mutex_unlock(&c->control);
++		ret = wait_event_timeout(s->sample_wait, ssc_sample_wait_done(s, epoch),
++					 SSC_TIMEOUT) ? 0 : -ETIMEDOUT;
++		mutex_lock(&c->control);
++	}
++	spin_lock_irqsave(&c->state, flags);
++	if (!ret)
++		ret = ssc_sample_status_locked(s, epoch);
++	if (!ret) {
++		memcpy(sample, s->sample, sizeof(s->sample));
++		if (identity)
++			*identity = (struct ssc_sample_identity) {
++				.generation = c->generation, .revision = s->revision,
++				.sequence = s->sample_sequence,
++			};
++	}
++	spin_unlock_irqrestore(&c->state, flags);
++	return ret;
++}
++
+ #include "uke-ssc-proximity-input.h"
+ #include "uke-ssc-heading-input.h"
+ 
+@@ -1178,7 +1252,7 @@ static int ssc_read_sample(struct iio_dev *iio, s64 value[SSC_SAMPLE_MAX],
+ 	struct ssc_sensor *s = *(struct ssc_sensor **)iio_priv(iio);
+ 	struct ssc_controller *c = s->controller;
+ 	bool accel = s->description->kind == SSC_ACCEL && axis < 3;
+-	u64 generation = 0, revision = 0, sequence = 0;
++	struct ssc_sample_identity identity = {};
+ 	unsigned long flags;
+ 	bool cached;
+ 	int ret, stop_ret;
+@@ -1198,28 +1272,7 @@ static int ssc_read_sample(struct iio_dev *iio, s64 value[SSC_SAMPLE_MAX],
+ 	}
+ 	ret = ssc_stream_get(s, SSC_STREAM_DIRECT);
+ 	if (!ret) {
+-		spin_lock_irqsave(&c->state, flags);
+-		cached = ssc_current(c) && s->ready && s->stream_active &&
+-			 !s->error && s->ticks;
+-		spin_unlock_irqrestore(&c->state, flags);
+-		/* A continuously subscribed on-change stream may have no new event
+-		 * when illumination is unchanged. Its admitted current sample is
+-		 * valid; do not restart it or wait for an unrelated light change.
+-		 */
+-		if (!cached && !wait_for_completion_timeout(&s->sample_done, SSC_TIMEOUT))
+-			ret = -ETIMEDOUT;
+-		spin_lock_irqsave(&c->state, flags);
+-		if (!ret) {
+-			if (!ssc_current(c) || !s->ready || !s->stream_active || s->error || !s->ticks)
+-				ret = s->error ? s->error : -ENODATA;
+-			else {
+-				memcpy(value, s->sample, sizeof(s->sample));
+-				generation = c->generation;
+-				revision = s->revision;
+-				sequence = s->sample_sequence;
+-			}
+-		}
+-		spin_unlock_irqrestore(&c->state, flags);
++		ret = ssc_wait_sample(s, value, &identity);
+ 		stop_ret = ssc_stream_put(s, SSC_STREAM_DIRECT);
+ 		if (!ret)
+ 			ret = stop_ret;
+@@ -1228,11 +1281,11 @@ static int ssc_read_sample(struct iio_dev *iio, s64 value[SSC_SAMPLE_MAX],
+ 	if (!ret && (!ssc_current(c) || !s->ready))
+ 		ret = -ENOTCONN;
+ 	if (!ret && accel && !axis && ssc_accel_batch_available(s) &&
+-	    generation == c->generation && revision == s->revision &&
+-	    sequence == s->sample_sequence) {
++	    identity.generation == c->generation && identity.revision == s->revision &&
++	    identity.sequence == s->sample_sequence) {
+ 		c->accel_batch = (struct ssc_accel_batch) {
+-			.generation = generation, .revision = revision,
+-			.sequence = sequence, .reader_start = current->start_boottime,
++			.generation = identity.generation, .revision = identity.revision,
++			.sequence = identity.sequence, .reader_start = current->start_boottime,
+ 			.stopped_ns = ktime_get_boottime_ns(),
+ 			.y = value[1], .z = value[2], .reader = task_pid_nr(current),
+ 			.next_axis = 1,
+@@ -1412,7 +1465,7 @@ static void ssc_close_client(struct ssc_controller *c)
+ 		s->ticks = 0;
+ 		memset(s->sample, 0, sizeof(s->sample));
+ 		complete_all(&s->metadata_done);
+-		complete_all(&s->sample_done);
++		ssc_sample_invalidate_locked(s);
+ 	}
+ 	spin_unlock_irqrestore(&c->state, flags);
+ 	if (open)
+@@ -1685,7 +1738,7 @@ static void ssc_dual_feed_locked(struct ssc_sensor *s)
+ 		scan[0] = value;
+ 		iio_push_to_buffers_with_ts(d->iio, scan, sizeof(scan), iio_get_time_ns(d->iio));
+ 	}
+-	complete(&d->sample_done);
++	wake_up_all(&d->sample_wait);
+ }
+ 
+ /* Called with control held. Each blocking request is surrounded by current
+@@ -1793,12 +1846,11 @@ static int ssc_dual_reconcile(struct ssc_controller *c)
+ 			d->reset_pending = false;
+ 			d->result_valid = false;
+ 			d->error = -EAGAIN;
+-			reinit_completion(&d->sample_done);
+ 			ssc_dual_feed_locked(&c->sensor[SSC_FRONT_LIGHT]);
+ 			ssc_dual_feed_locked(&c->sensor[SSC_REAR_LIGHT]);
+ 		} else {
+ 			d->error = ret;
+-			complete_all(&d->sample_done);
++			wake_up_all(&d->sample_wait);
+ 			ssc_schedule_locked(c);
+ 		}
+ 	}
+@@ -1806,6 +1858,29 @@ static int ssc_dual_reconcile(struct ssc_controller *c)
+ 	return ret;
+ }
+ 
++static int ssc_dual_status_locked(struct ssc_controller *c, u64 epoch)
++{
++	struct ssc_dual_light *d = &c->dual;
++
++	lockdep_assert_held(&c->state);
++	if (!ssc_current(c) || !d->pair.active || d->reset_pending || d->epoch != epoch)
++		return d->error ? d->error : -ENOTCONN;
++	if (d->result_valid)
++		return d->error;
++	return -EINPROGRESS;
++}
++
++static bool ssc_dual_wait_done(struct ssc_controller *c, u64 epoch)
++{
++	unsigned long flags;
++	bool done;
++
++	spin_lock_irqsave(&c->state, flags);
++	done = ssc_dual_status_locked(c, epoch) != -EINPROGRESS;
++	spin_unlock_irqrestore(&c->state, flags);
++	return done;
++}
++
+ static int ssc_dual_read_raw(struct iio_dev *iio, const struct iio_chan_spec *channel,
+ 			     int *val, int *val2, long mask)
+ {
+@@ -1813,7 +1888,7 @@ static int ssc_dual_read_raw(struct iio_dev *iio, const struct iio_chan_spec *ch
+ 	struct ssc_dual_light *d = &c->dual;
+ 	unsigned long flags;
+ 	s64 value = 0;
+-	bool valid;
++	u64 epoch;
+ 	int ret, stop_ret;
+ 
+ 	if (mask == IIO_CHAN_INFO_SCALE) {
+@@ -1832,19 +1907,20 @@ static int ssc_dual_read_raw(struct iio_dev *iio, const struct iio_chan_spec *ch
+ 	ret = ssc_dual_reconcile(c);
+ 	if (!ret) {
+ 		spin_lock_irqsave(&c->state, flags);
+-		valid = ssc_current(c) && d->pair.active && !d->reset_pending &&
+-			d->result_valid && !d->error;
++		epoch = d->epoch;
++		ret = ssc_dual_status_locked(c, epoch);
+ 		spin_unlock_irqrestore(&c->state, flags);
+-		if (!valid && !wait_for_completion_timeout(&d->sample_done, SSC_TIMEOUT))
+-			ret = -ETIMEDOUT;
+-		spin_lock_irqsave(&c->state, flags);
+-		if (!ret) {
+-			if (!ssc_current(c) || !d->pair.active || d->reset_pending ||
+-			    !d->result_valid || d->error)
+-				ret = d->error ? d->error : -ENODATA;
+-			else
+-				value = d->result;
++		if (ret == -EINPROGRESS) {
++			mutex_unlock(&c->control);
++			ret = wait_event_timeout(d->sample_wait, ssc_dual_wait_done(c, epoch),
++						 SSC_TIMEOUT) ? 0 : -ETIMEDOUT;
++			mutex_lock(&c->control);
+ 		}
++		spin_lock_irqsave(&c->state, flags);
++		if (!ret)
++			ret = ssc_dual_status_locked(c, epoch);
++		if (!ret)
++			value = d->result;
+ 		spin_unlock_irqrestore(&c->state, flags);
+ 	}
+ 	spin_lock_irqsave(&c->state, flags);
+@@ -2195,14 +2271,14 @@ static int ssc_probe(struct platform_device *pdev)
+ 	c->dev = dev;
+ 	mutex_init(&c->control);
+ 	spin_lock_init(&c->state);
+-	init_completion(&c->dual.sample_done);
++	init_waitqueue_head(&c->dual.sample_wait);
+ 	INIT_LIST_HEAD(&c->endpoints);
+ 	INIT_WORK(&c->reconcile, ssc_reconcile);
+ 	for (i = 0; i < SSC_SENSOR_COUNT; i++) {
+ 		c->sensor[i].controller = c;
+ 		c->sensor[i].description = &ssc_descriptions[i];
+ 		init_completion(&c->sensor[i].metadata_done);
+-		init_completion(&c->sensor[i].sample_done);
++		init_waitqueue_head(&c->sensor[i].sample_wait);
+ 	}
+ 	for_each_available_child_of_node(dev->of_node, child) {
+ 		const char *datatype;
+diff --git a/drivers/iio/common/uke-ssc/uke-ssc-proximity-input.h b/drivers/iio/common/uke-ssc/uke-ssc-proximity-input.h
+index 7a7a2b8..c14b9e8 100644
+--- a/drivers/iio/common/uke-ssc/uke-ssc-proximity-input.h
++++ b/drivers/iio/common/uke-ssc/uke-ssc-proximity-input.h
+@@ -23,7 +23,7 @@ static int ssc_proximity_open(struct input_dev *input)
+ 	struct ssc_sensor *s = input_get_drvdata(input);
+ 	struct ssc_controller *c = s->controller;
+ 	unsigned long flags;
+-	bool cached;
++	s64 sample[SSC_SAMPLE_MAX];
+ 	int ret;
+ 
+ 	mutex_lock(&c->control);
+@@ -34,17 +34,13 @@ static int ssc_proximity_open(struct input_dev *input)
+ 	ret = ssc_stream_get(s, SSC_STREAM_INPUT);
+ 	if (ret)
+ 		goto out;
+-	spin_lock_irqsave(&c->state, flags);
+-	cached = ssc_proximity_sample_locked(s);
+-	spin_unlock_irqrestore(&c->state, flags);
+-	/* Initial EVIOCGSW must observe an admitted current sample, not the
+-	 * input core's zero-initialized bitmap. Wait on the existing completion.
+-	 */
+-	if (!cached && !wait_for_completion_timeout(&s->sample_done, SSC_TIMEOUT))
+-		ret = -ETIMEDOUT;
++	/* Publish the initial switch value only after admitting a current sample. */
++	ret = ssc_wait_sample(s, sample, NULL);
+ 	spin_lock_irqsave(&c->state, flags);
+ 	if (!ret) {
+-		if (!ssc_proximity_sample_locked(s))
++		if (s->input != input)
++			ret = -ENODEV;
++		else if (!ssc_proximity_sample_locked(s))
+ 			ret = s->error ? s->error : -ENODATA;
+ 		else {
+ 			s->input_open = true;
