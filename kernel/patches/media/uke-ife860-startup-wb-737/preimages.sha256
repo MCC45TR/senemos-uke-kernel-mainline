@@ -2,3 +2,6 @@
 5ed909982d9c987c1a5a510f3748b12c8940eb3d7b64c8c34194ae36b5a690b9  drivers/media/platform/qcom/camss/camss-vfe-880-pp.c
 bcde03b3c6132319bbca70981c3cae90a9a54485f5a427b8d6ab3cb022127c70  drivers/media/platform/qcom/camss/camss-vfe-880-pp.h
 a4bed68758013889579454283e912a79b69ea05ee55cfb39d0fa2a0ba2480fb7  include/uapi/linux/qcom-camss-config.h
+b6abaa2bdaaa56c033a83f03716452250ecce4d196b008b50415ab3ddb02ac66  drivers/media/i2c/uke-cn3927v.c
+9db1347a912a977c2398266891b94453b65ebf15b9fbf080dec603c34af9881e  drivers/media/v4l2-core/v4l2-ctrls-core.c
+5f3df4f7148cb02436ca99e6089f776c212d5dd418becbfc4e76d40059569725  include/media/v4l2-ctrls.h

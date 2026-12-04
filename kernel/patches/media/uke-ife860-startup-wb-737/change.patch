@@ -449,3 +449,160 @@ index d7edab8de2889c25396f537fea6bc750af8fc234..6d906dd6249010612467358ca4862067
  #define CAMSS_PARAMS_IFE_MAX_PAYLOAD		\
  	(sizeof(struct camss_params_wb_gain) +	\
  	 sizeof(struct camss_params_color_correct) +	\
+--- a/drivers/media/i2c/uke-cn3927v.c
++++ b/drivers/media/i2c/uke-cn3927v.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
++#include <linux/list.h>
+ #include <linux/limits.h>
+ #include <linux/module.h>
+ #include <linux/nvmem-consumer.h>
+@@ -38,9 +39,16 @@
+ 	{ "vio", "vio-supply", "pmxr2230_l20", 1800000, 106000, 2000, 0 },
+ };
+ 
++struct cn3927v_session {
++	struct list_head entry;
++	struct v4l2_fh *fh;
++	bool has_focus_ref;
++};
++
+ struct cn3927v {
+ 	struct v4l2_subdev sd;
+ 	struct v4l2_ctrl_handler ctrls;
++	struct list_head sessions;
+ 	struct v4l2_ctrl *focus[CN3927V_FOCUS_NUM_CONTROLS];
+ 	int near_direction;
+ 	struct regmap *map;
+@@ -195,10 +203,25 @@
+ 	return 0;
+ }
+ 
+-static int cn3927v_set_ctrl(struct v4l2_ctrl *ctrl)
++/* Lens sessions are protected by the existing control handler mutex. */
++static struct cn3927v_session *cn3927v_find_session(struct cn3927v *lens,
++						    struct v4l2_fh *fh)
++{
++	struct cn3927v_session *session;
++
++	lockdep_assert_held(lens->ctrls.lock);
++	list_for_each_entry(session, &lens->sessions, entry)
++		if (session->fh == fh)
++			return session;
++
++	return NULL;
++}
++
++static int cn3927v_set_ctrl_fh(struct v4l2_ctrl *ctrl, struct v4l2_fh *fh)
+ {
+ 	struct cn3927v *lens = container_of(ctrl->handler, struct cn3927v, ctrls);
+ 	struct v4l2_ctrl *relative = lens->focus[CN3927V_FOCUS_RELATIVE];
++	struct cn3927v_session *session = fh ? cn3927v_find_session(lens, fh) : NULL;
+ 	bool stepping = relative->is_new && !ctrl->is_new;
+ 	struct device *dev = lens->sd.dev;
+ 	int ret;
+@@ -232,27 +255,60 @@
+ 		ret = -EIO;
+ 	}
+ 	lens->position_known = !ret;
++	if (!ret && session && !session->has_focus_ref) {
++		/* Transfer this command's reference to the issuing file. */
++		session->has_focus_ref = true;
++		return 0;
++	}
+ put:
+ 	pm_runtime_put(dev);
+ 
+ 	return ret;
+ }
+ 
++static int cn3927v_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	return cn3927v_set_ctrl_fh(ctrl, NULL);
++}
++
+ static const struct v4l2_ctrl_ops cn3927v_ctrl_ops = {
+ 	.try_ctrl = cn3927v_try_ctrl,
+ 	.s_ctrl = cn3927v_set_ctrl,
++	.s_ctrl_fh = cn3927v_set_ctrl_fh,
+ };
+ 
+ static int cn3927v_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+ {
+-	/* Hold the lens through the session once the first focus request wakes it. */
+-	pm_runtime_get_noresume(sd->dev);
++	struct cn3927v *lens = container_of(sd, struct cn3927v, sd);
++	struct cn3927v_session *session;
++
++	session = kzalloc_obj(*session);
++	if (!session)
++		return -ENOMEM;
++	session->fh = &fh->vfh;
++
++	mutex_lock(lens->ctrls.lock);
++	list_add(&session->entry, &lens->sessions);
++	mutex_unlock(lens->ctrls.lock);
+ 	return 0;
+ }
+ 
+ static int cn3927v_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+ {
+-	pm_runtime_put(sd->dev);
++	struct cn3927v *lens = container_of(sd, struct cn3927v, sd);
++	struct cn3927v_session *session;
++
++	mutex_lock(lens->ctrls.lock);
++	session = cn3927v_find_session(lens, &fh->vfh);
++	if (session)
++		list_del(&session->entry);
++	mutex_unlock(lens->ctrls.lock);
++	if (!session)
++		return 0;
++
++	if (session->has_focus_ref)
++		pm_runtime_put(sd->dev);
++	kfree(session);
+ 	return 0;
+ }
+ 
+@@ -326,6 +382,7 @@
+ 
+ 	v4l2_i2c_subdev_init(&lens->sd, client, &cn3927v_subdev_ops);
+ 	lens->sd.internal_ops = &cn3927v_internal_ops;
++	INIT_LIST_HEAD(&lens->sessions);
+ 	lens->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE | V4L2_SUBDEV_FL_ASYNC_DEVNODE |
+ 			  V4L2_SUBDEV_FL_HAS_EVENTS;
+ 	lens->sd.entity.function = MEDIA_ENT_F_LENS;
+--- a/drivers/media/v4l2-core/v4l2-ctrls-core.c
++++ b/drivers/media/v4l2-core/v4l2-ctrls-core.c
+@@ -2729,7 +2729,10 @@
+ 	/* Don't set if there is no change */
+ 	if (ret || !set || !cluster_changed(master))
+ 		return ret;
+-	ret = call_op(master, s_ctrl);
++	if (fh && master->ops && master->ops->s_ctrl_fh)
++		ret = master->ops->s_ctrl_fh(master, fh);
++	else
++		ret = call_op(master, s_ctrl);
+ 	if (ret)
+ 		return ret;
+ 
+--- a/include/media/v4l2-ctrls.h
++++ b/include/media/v4l2-ctrls.h
+@@ -122,11 +122,14 @@
+  * @s_ctrl:	Actually set the new control value. s_ctrl is compulsory. The
+  *		ctrl->handler->lock is held when these ops are called, so no
+  *		one else can access controls owned by that handler.
++ * @s_ctrl_fh:	Optional setter for a direct set by an open file handle.
++ *		s_ctrl remains the setter for request application and kernel calls.
+  */
+ struct v4l2_ctrl_ops {
+ 	int (*g_volatile_ctrl)(struct v4l2_ctrl *ctrl);
+ 	int (*try_ctrl)(struct v4l2_ctrl *ctrl);
+ 	int (*s_ctrl)(struct v4l2_ctrl *ctrl);
++	int (*s_ctrl_fh)(struct v4l2_ctrl *ctrl, struct v4l2_fh *fh);
+ };
+ 
+ /**

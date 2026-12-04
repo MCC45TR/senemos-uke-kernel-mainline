@@ -22,5 +22,6 @@ trap restore EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 sha256sum --check --strict "$assets/postimages.sha256"
+bash "$assets/check-focus-session.sh" "$tree" "$assets"
 "$@"
 sha256sum --check --strict "$assets/postimages.sha256"

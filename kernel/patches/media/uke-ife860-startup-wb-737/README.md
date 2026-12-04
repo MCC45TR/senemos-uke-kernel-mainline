@@ -17,3 +17,11 @@ The source was checked with Fedora Clang 23.1.7 for AArch64 on
 4 December 2026. Signed inclusion and physical capture with the
 new frame parameter are pending. The Fedora Software ISP preview
 uses its own black-level calculation.
+
+The same layer makes rear lens power ownership follow the file
+handle that issues a successful focus command. A passive camera
+discovery or event subscription does not keep the actuator awake
+after the active focus client closes. The lens retains the fitted
+range and returns to its established park path on the final focus
+reference. Use the wrapper's built-in check for passive handles,
+overlapping focus clients and failed commands.
