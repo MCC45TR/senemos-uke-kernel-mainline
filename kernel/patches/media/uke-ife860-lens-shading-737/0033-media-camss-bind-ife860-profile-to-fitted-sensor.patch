@@ -1,0 +1,164 @@
+Subject: [PATCH] media: camss: bind IFE860 lens correction to the fitted sensor
+
+Use the same pinned sensor for the fixed factory profile, the
+read-only EEPROM grid and the active raw geometry. The caller
+supplies the frame triggers and other qualified register fields.
+Leave reflection to the readout projection.
+
+Prepare both outputs in temporary storage. A failed operation
+returns the original outputs and releases the sensor pin. A
+successful operation transfers the pin to the stream owner.
+
+diff --git a/drivers/media/platform/qcom/camss/camss-ife860-lsc-source.c b/drivers/media/platform/qcom/camss/camss-ife860-lsc-source.c
+--- a/drivers/media/platform/qcom/camss/camss-ife860-lsc-source.c
++++ b/drivers/media/platform/qcom/camss/camss-ife860-lsc-source.c
+@@ -1,9 +1,21 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ 
++#include <linux/err.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++
+ #include "camss.h"
++#include "camss-ife860-lsc-profile.h"
+ #include "camss-ife860-lsc-source.h"
+ #include "camss-uke-calibration.h"
+ 
++struct ife860_lsc_inputs {
++	struct ife860_lsc_factory factory;
++	struct uke_lsc_samples response;
++	struct ife860_lsc_tables tables;
++	u32 registers[IFE860_LSC_REG_WORDS];
++};
++
+ int camss_ife860_lsc_acquire_source(struct media_entity *entity,
+ 				    struct ife860_lsc_source *source)
+ {
+@@ -44,6 +56,20 @@
+ 	*source = (struct ife860_lsc_source) {};
+ }
+ 
++static int lsc_project_source(const struct ife860_lsc_source *source,
++			      const struct ife860_lsc_readout *layout,
++			      const struct ife860_lsc_factory *factory,
++			      const struct uke_lsc_samples *response,
++			      const struct ife860_lsc_frame *frame,
++			      struct ife860_lsc_tables *tables, u32 *registers)
++{
++	struct ife860_lsc_readout readout = *layout;
++
++	readout.sensor = &source->readout;
++	return camss_ife860_lsc_project_readout(&readout, factory, response, frame,
++					       tables, registers);
++}
++
+ int camss_ife860_lsc_prepare_source(struct media_entity *entity,
+ 				    struct ife860_lsc_source *source,
+ 				    const struct ife860_lsc_readout *layout,
+@@ -53,16 +79,77 @@
+ 				    struct ife860_lsc_tables *tables,
+ 				    u32 registers[IFE860_LSC_REG_WORDS])
+ {
+-	struct ife860_lsc_readout readout = *layout;
+ 	int ret;
+ 
+ 	ret = camss_ife860_lsc_acquire_source(entity, source);
+ 	if (ret)
+ 		return ret;
+ 
+-	readout.sensor = &source->readout;
+-	ret = camss_ife860_lsc_project_readout(&readout, factory, response, frame,
+-					       tables, registers);
++	ret = lsc_project_source(source, layout, factory, response, frame,
++				 tables, registers);
++	if (ret)
++		camss_ife860_lsc_release_source(source);
++
++	return ret;
++}
++
++int camss_ife860_lsc_prepare_fitted(struct media_entity *entity,
++				    struct ife860_lsc_source *source,
++				    const struct ife860_lsc_readout *layout,
++				    u32 aec_q16, u32 kelvin,
++				    const struct ife860_lsc_frame *frame,
++				    struct ife860_lsc_tables *tables,
++				    u32 registers[IFE860_LSC_REG_WORDS])
++{
++	struct ife860_lsc_profile *profile;
++	struct ife860_lsc_inputs *inputs;
++	struct device *sensor;
++	int ret;
++
++	if (!frame || !kelvin)
++		return -EINVAL;
++
++	ret = camss_ife860_lsc_acquire_source(entity, source);
++	if (ret)
++		return ret;
++
++	sensor = source->sensor->dev;
++	inputs = kvzalloc_obj(*inputs);
++	if (!inputs) {
++		ret = -ENOMEM;
++		goto release_source;
++	}
++
++	profile = camss_ife860_lsc_load_profile(sensor);
++	if (IS_ERR(profile)) {
++		ret = PTR_ERR(profile);
++		goto release_inputs;
++	}
++
++	memcpy(inputs->registers, registers, sizeof(inputs->registers));
++	ret = camss_ife860_lsc_select_profile(profile, aec_q16, kelvin,
++					      &inputs->factory, &inputs->tables,
++					      inputs->registers);
++	camss_ife860_lsc_put_profile(profile);
++	if (ret)
++		goto release_inputs;
++
++	/* The projector applies reflection once, using the pinned readout. */
++	ret = camss_uke_read_lsc(sensor, false, false, &inputs->response);
++	if (ret)
++		goto release_inputs;
++
++	ret = lsc_project_source(source, layout, &inputs->factory, &inputs->response,
++				 frame, &inputs->tables, inputs->registers);
++	if (ret)
++		goto release_inputs;
++
++	*tables = inputs->tables;
++	memcpy(registers, inputs->registers, sizeof(inputs->registers));
++
++release_inputs:
++	kvfree_sensitive(inputs, sizeof(*inputs));
++release_source:
+ 	if (ret)
+ 		camss_ife860_lsc_release_source(source);
+ 
+diff --git a/drivers/media/platform/qcom/camss/camss-ife860-lsc-source.h b/drivers/media/platform/qcom/camss/camss-ife860-lsc-source.h
+--- a/drivers/media/platform/qcom/camss/camss-ife860-lsc-source.h
++++ b/drivers/media/platform/qcom/camss/camss-ife860-lsc-source.h
+@@ -36,4 +36,21 @@
+ 				    struct ife860_lsc_tables *tables,
+ 				    u32 registers[IFE860_LSC_REG_WORDS]);
+ 
++/*
++ * Select the fixed factory profile and read the unit calibration through the
++ * same pinned sensor. The caller supplies the measured frame triggers and
++ * initializes the register words outside the profile and projector.
++ *
++ * Both outputs stay unchanged on error and any newly acquired sensor is
++ * released. Success transfers the layout pin to the caller. This function
++ * may sleep and prepares data for a later bank submission.
++ */
++int camss_ife860_lsc_prepare_fitted(struct media_entity *entity,
++				    struct ife860_lsc_source *source,
++				    const struct ife860_lsc_readout *layout,
++				    u32 aec_q16, u32 kelvin,
++				    const struct ife860_lsc_frame *frame,
++				    struct ife860_lsc_tables *tables,
++				    u32 registers[IFE860_LSC_REG_WORDS]);
++
+ #endif

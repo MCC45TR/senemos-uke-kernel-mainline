@@ -1,0 +1,4 @@
+148012eda17ab410adc3a6c4c75b5ad0f00a3a69161a3f071a6e40152a34cd6a  drivers/media/platform/qcom/camss/camss-vfe-780.c
+cab42b7bbcb136e06e8f6e2db714b0dbe0b68de83b8292fac4bc9343500841cb  drivers/media/platform/qcom/camss/camss-vfe-880-pp.c
+43ff001dd66c56ae92b130e548b4421c9fb44ecfb14a846e398ad6a72df3ee0a  drivers/media/platform/qcom/camss/camss-vfe-880-pp.h
+24586b99d36fd3f6ccf052f82e8e147a96a49ad6ad6bf0b9f91bae9e17e51060  include/uapi/linux/qcom-camss-config.h

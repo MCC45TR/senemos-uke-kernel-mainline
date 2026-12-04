@@ -1,0 +1,451 @@
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe-780.c b/drivers/media/platform/qcom/camss/camss-vfe-780.c
+index b36718732f26d6dda0dbd8baa19f457bfdac28b0..88ea477ac3aba2ebfb1f9be47050410a6a0071d5 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe-780.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe-780.c
+@@ -307,11 +307,7 @@ static inline void vfe_reg_update_clear(struct vfe_device *vfe,
+ 	camss_reg_update(vfe->camss, vfe->id, vfe_reg_update_port(vfe, line_id), true);
+ }
+ 
+-/*
+- * Program the pixel pipe outside output_lock, before the write masters and
+- * the IPP reg update that latches both.
+- */
+-int vfe_780_awb_prepare(struct vfe_line *line, struct vfe_output *awb)
++static int vfe_780_awb_build_grid(struct vfe_line *line, struct vfe_awb_grid *grid)
+ {
+ 	const struct v4l2_pix_format_mplane *pix = &line->output[0].video_out.active_fmt.fmt.pix_mp;
+ 	const struct v4l2_mbus_framefmt *sink = &line->fmt[MSM_VFE_PAD_SINK];
+@@ -319,22 +315,53 @@ int vfe_780_awb_prepare(struct vfe_line *line, struct vfe_output *awb)
+ 	if (pix->pixelformat != V4L2_PIX_FMT_NV12)
+ 		return -EINVAL;
+ 
+-	return vfe_880_awb_prepare(to_vfe(line), &awb->awb_grid, sink->width, sink->height);
++	return vfe_880_awb_build_grid(grid, sink->width, sink->height);
+ }
+ 
++int vfe_780_awb_prepare(struct vfe_line *line, struct vfe_output *awb)
++{
++	int ret;
++
++	ret = vfe_780_awb_build_grid(line, &awb->awb_grid);
++	if (ret)
++		return ret;
++
++	vfe_880_awb_prepare(to_vfe(line), &awb->awb_grid);
++	return 0;
++}
++
++static bool vfe_780_is_fitted_uke(struct device *dev)
++{
++	return of_device_is_compatible(dev->of_node, "qcom,sm7675-camss") &&
++	       of_machine_is_compatible("xiaomi,uke");
++}
++
++/* Set up all pixel input before the write masters and their IPP update. */
+ static int vfe_line_prepare(struct vfe_line *line)
+ {
+ 	struct v4l2_pix_format_mplane *pix = &line->output[0].video_out.active_fmt.fmt.pix_mp;
+ 	struct vfe_device *vfe = to_vfe(line);
+ 	struct vfe_output *awb = &line->output[MSM_VFE_PAD_NUM_PIX - 1];
++	bool awb_streaming = line->num_pads > MSM_VFE_PAD_SRC_AWB &&
++			     READ_ONCE(awb->awb_streaming);
++	int ret;
++
++	if (awb_streaming) {
++		ret = vfe_780_awb_build_grid(line, &awb->awb_grid);
++		if (ret)
++			return ret;
++	} else {
++		awb->awb_grid.tile_width = 0;
++	}
+ 
+-	awb->awb_grid.tile_width = 0;
++	if (line->is_pix && vfe_780_is_fitted_uke(vfe->camss->dev))
++		vfe_880_set_black_level(vfe, NULL);
+ 
+ 	if (line->is_pix && pix->pixelformat == V4L2_PIX_FMT_NV12)
+ 		vfe_880_setup_pixel_pipe(vfe, line, pix->width, pix->height);
+ 
+-	if (line->num_pads > MSM_VFE_PAD_SRC_AWB && READ_ONCE(awb->awb_streaming))
+-		return vfe_780_awb_prepare(line, awb);
++	if (awb_streaming)
++		vfe_880_awb_prepare(vfe, &awb->awb_grid);
+ 
+ 	return 0;
+ }
+@@ -431,8 +458,7 @@ static int vfe_params_ife_demosaic_validate(struct device *dev,
+ {
+ 	const struct camss_params_ife_demosaic *cfg;
+ 
+-	if (!of_device_is_compatible(dev->of_node, "qcom,sm7675-camss") ||
+-	    !of_machine_is_compatible("xiaomi,uke"))
++	if (!vfe_780_is_fitted_uke(dev))
+ 		return -EOPNOTSUPP;
+ 
+ 	if (block->flags & ~(V4L2_ISP_PARAMS_FL_BLOCK_ENABLE |
+@@ -455,6 +481,32 @@ static int vfe_params_ife_demosaic_validate(struct device *dev,
+ 	return 0;
+ }
+ 
++static int vfe_params_ife_black_level_validate(struct device *dev,
++					       const struct v4l2_isp_block_header *block)
++{
++	const struct camss_params_ife_black_level *cfg;
++
++	if (!vfe_780_is_fitted_uke(dev))
++		return -EOPNOTSUPP;
++
++	if (block->flags & ~(V4L2_ISP_PARAMS_FL_BLOCK_ENABLE |
++			     V4L2_ISP_PARAMS_FL_BLOCK_DISABLE))
++		return -EINVAL;
++
++	if (block->flags & V4L2_ISP_PARAMS_FL_BLOCK_DISABLE)
++		return block->flags == V4L2_ISP_PARAMS_FL_BLOCK_DISABLE &&
++		       block->size == sizeof(*block) ? 0 : -EINVAL;
++
++	if (block->size != sizeof(*cfg))
++		return -EINVAL;
++
++	cfg = container_of(block, struct camss_params_ife_black_level, header);
++	if (cfg->black_level > CAMSS_IFE860_BLACK_LEVEL_MAX || cfg->_pad)
++		return -EINVAL;
++
++	return 0;
++}
++
+ /*
+  * Every type up to the last one the IFE accepts has an entry, so that no
+  * block passes validation with a size of zero.
+@@ -488,6 +540,10 @@ static const struct v4l2_isp_params_block_type_info vfe_params_info[] = {
+ 		.size = sizeof(struct camss_params_ife_demosaic),
+ 		.block_validate = vfe_params_ife_demosaic_validate,
+ 	},
++	[CAMSS_PARAMS_IFE_BLACK_LEVEL] = {
++		.size = sizeof(struct camss_params_ife_black_level),
++		.block_validate = vfe_params_ife_black_level_validate,
++	},
+ };
+ 
+ /* Clip the region to the Bayer frame entering the line, then count quads */
+@@ -521,6 +577,7 @@ static void vfe_params_apply(struct vfe_device *vfe, struct vfe_line *line,
+ 			(const struct v4l2_isp_block_header *)&params->data[offset];
+ 		bool disable = block->flags & V4L2_ISP_PARAMS_FL_BLOCK_DISABLE;
+ 		const struct camss_params_aec_bhist *bhist;
++		const struct camss_params_ife_black_level *black_level;
+ 		const struct camss_params_ife_demosaic *demosaic;
+ 		const struct camss_params_color_correct *cc;
+ 		const struct camss_params_wb_gain *wb;
+@@ -551,6 +608,16 @@ static void vfe_params_apply(struct vfe_device *vfe, struct vfe_line *line,
+ 						header);
+ 			vfe_880_set_demosaic_edges(vfe, disable ? NULL : demosaic);
+ 			break;
++		case CAMSS_PARAMS_IFE_BLACK_LEVEL:
++			if (!line->is_pix ||
++			    line->output[0].video_out.active_fmt.fmt.pix_mp.pixelformat !=
++			    V4L2_PIX_FMT_NV12)
++				break;
++
++			black_level = container_of(block, struct camss_params_ife_black_level,
++						   header);
++			vfe_880_set_black_level(vfe, disable ? NULL : black_level);
++			break;
+ 		}
+ 
+ 		offset += block->size;
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe-880-pp.c b/drivers/media/platform/qcom/camss/camss-vfe-880-pp.c
+index 25c86c0375eb9db051d212752ccc4abe364a3e57..58ab627a0a6ad6efc9bb9046a4fd781df19fa594 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe-880-pp.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe-880-pp.c
+@@ -13,7 +13,12 @@
+ #include <linux/io.h>
+ #include <linux/kernel.h>
+ #include <linux/media-bus-format.h>
++#include <linux/minmax.h>
++#include <linux/nvmem-consumer.h>
++#include <linux/of.h>
+ #include <linux/qcom-camss-config.h>
++#include <linux/slab.h>
++#include <linux/unaligned.h>
+ 
+ #include "camss.h"
+ #include "camss-vfe.h"
+@@ -32,6 +37,15 @@
+ #define IFE_WB_GAIN_WB_OFFSET_CFG_3                              0x04580
+ #define IFE_WB_GAIN_WB_OFFSET_CFG_4                              0x04584
+ #define IFE_WB_GAIN_WB_OFFSET_CFG_5                              0x04588
++#define IFE_BLS_MODULE_CFG					0x04b60
++#define IFE_BLS_MODULE_CFG_EN					BIT(0)
++#define IFE_BLS_PEDESTAL_CFG					0x04b68
++#define IFE_BLS_PEDESTAL					GENMASK(31, 14)
++#define IFE_BLS_SCALE_CFG					0x04b6c
++#define IFE_BLS_SCALE						GENMASK(16, 0)
++#define IFE_BLS_CHANNEL_CFG(n)					(0x04b70 + (n) * 4)
++#define IFE_BLS_CHANNELS					4
++#define IFE_BLS_SCALE_FRAC_BITS					11
+ #define IFE_DEMOSAIC_MODULE_CFG                                  0x05660
+ #define IFE_DEMOSAIC_MODULE_CFG_EN                               BIT(0)
+ #define IFE_DEMOSAIC_MODULE_CFG_DYN_G_CLAMP_EN                   BIT(14)
+@@ -339,6 +353,29 @@ void vfe_880_set_wb_gain(struct vfe_device *vfe,
+ 		       vfe->base + IFE_WB_GAIN_MODULE_CFG);
+ }
+ 
++void vfe_880_set_black_level(struct vfe_device *vfe,
++			     const struct camss_params_ife_black_level *cfg)
++{
++	unsigned int i;
++	u32 scale;
++
++	if (!cfg) {
++		writel_relaxed(0, vfe->base + IFE_BLS_MODULE_CFG);
++		return;
++	}
++
++	/* The fitted full IFE uses an 18-bit pedestal and a truncated Q11 scale. */
++	scale = (BIT(IFE_BLS_SCALE_FRAC_BITS) * (CAMSS_IFE860_BLACK_LEVEL_MAX + 1)) /
++		(CAMSS_IFE860_BLACK_LEVEL_MAX + 1 - cfg->black_level);
++	scale = min_t(u32, scale, FIELD_MAX(IFE_BLS_SCALE));
++	writel_relaxed(FIELD_PREP(IFE_BLS_PEDESTAL, cfg->black_level),
++		       vfe->base + IFE_BLS_PEDESTAL_CFG);
++	writel_relaxed(FIELD_PREP(IFE_BLS_SCALE, scale), vfe->base + IFE_BLS_SCALE_CFG);
++	for (i = 0; i < IFE_BLS_CHANNELS; i++)
++		writel_relaxed(0, vfe->base + IFE_BLS_CHANNEL_CFG(i));
++	writel_relaxed(IFE_BLS_MODULE_CFG_EN, vfe->base + IFE_BLS_MODULE_CFG);
++}
++
+ void vfe_880_set_demosaic_edges(struct vfe_device *vfe,
+ 			       const struct camss_params_ife_demosaic *cfg)
+ {
+@@ -373,14 +410,84 @@ static u16 vfe_880_default_wb_gain(const struct vfe_device *vfe, u32 code)
+ 	}
+ }
+ 
++/* The fitted D50 ratios are R/G and B/G in Q10. */
++static bool vfe_880_decode_fitted_wb(const u8 *data, size_t len,
++				     struct camss_params_wb_gain *wb)
++{
++	const unsigned int unity = BIT(10);
++	unsigned int sum = 0, red, blue, base, red_gain, blue_gain;
++	unsigned int i;
++
++	if (len != 11 || data[0] != 1)
++		return false;
++	for (i = 1; i < len - 1; i++)
++		sum += data[i];
++	if (data[i] != sum % 255 + 1)
++		return false;
++
++	red = get_unaligned_be16(data + 4);
++	blue = get_unaligned_be16(data + 6);
++	if (!red || !blue || !get_unaligned_be16(data + 8))
++		return false;
++
++	/* Keep the strongest channel at unity to preserve RAW10 headroom. */
++	base = min3(red, blue, unity);
++	red_gain = DIV_ROUND_CLOSEST(unity * base, red);
++	blue_gain = DIV_ROUND_CLOSEST(unity * base, blue);
++	if (!red_gain || !blue_gain)
++		return false;
++
++	*wb = (struct camss_params_wb_gain) {
++		.r_gain = red_gain,
++		.g_gain = base,
++		.b_gain = blue_gain,
++	};
++	return true;
++}
++
++static void vfe_880_read_fitted_wb(struct vfe_line *line,
++				   struct camss_params_wb_gain *wb)
++{
++	struct media_pad *pad;
++	struct device *sensor;
++	struct nvmem_cell *cell;
++	u8 *data;
++	size_t len;
++
++	if (!of_machine_is_compatible("xiaomi,uke"))
++		return;
++	pad = camss_find_sensor_pad(&line->subdev.entity);
++	if (!pad)
++		return;
++	sensor = media_entity_to_v4l2_subdev(pad->entity)->dev;
++	if (!sensor ||
++	    (!of_device_is_compatible(sensor->of_node, "xiaomi,uke-ov08d10") &&
++	     !of_device_is_compatible(sensor->of_node, "xiaomi,uke-ov13b10")))
++		return;
++
++	cell = nvmem_cell_get(sensor, "white-balance");
++	if (IS_ERR(cell))
++		return;
++	data = nvmem_cell_read(cell, &len);
++	nvmem_cell_put(cell);
++	if (IS_ERR(data))
++		return;
++
++	vfe_880_decode_fitted_wb(data, len, wb);
++	kfree_sensitive(data);
++}
++
+ /* Demosaic and default white balance for an unconfigured stream */
+-static void vfe_setup_demosaic(struct vfe_device *vfe, u32 code)
++static void vfe_setup_demosaic(struct vfe_device *vfe, struct vfe_line *line)
+ {
+-	u16 gain = vfe_880_default_wb_gain(vfe, code);
+-	const struct camss_params_wb_gain wb = {
++	u16 gain = vfe_880_default_wb_gain(vfe, line->fmt[MSM_VFE_PAD_SINK].code);
++	struct camss_params_wb_gain wb = {
+ 		.g_gain = gain, .b_gain = gain, .r_gain = gain,
+ 	};
+ 
++	if (gain == BIT(10))
++		vfe_880_read_fitted_wb(line, &wb);
++
+ 	writel_relaxed(IFE_DEMOSAIC_MODULE_CFG_EN,
+ 		       vfe->base + IFE_DEMOSAIC_MODULE_CFG);
+ 	writel_relaxed(0x00000080, vfe->base + IFE_DEMOSAIC_INTERP_COEFF_CFG_0);
+@@ -514,13 +621,10 @@ static void vfe_setup_color_transform(struct vfe_device *vfe)
+ #define IFE_AWB_BG_TILE_LAST_WIDTH	GENMASK(24, 16)
+ #define IFE_AWB_BG_THRESH_VALUE		GENMASK(31, 14)
+ 
+-int vfe_880_awb_prepare(struct vfe_device *vfe, struct vfe_awb_grid *grid,
+-			 u32 width, u32 height)
++int vfe_880_awb_build_grid(struct vfe_awb_grid *grid, u32 width, u32 height)
+ {
+ 	u32 tile_w = round_down(width / CAMSS_IFE860_AWB_COLS, 4);
+ 	u32 tile_h = round_down(height / CAMSS_IFE860_AWB_ROWS, 4);
+-	u32 max_threshold = FIELD_MAX(IFE_AWB_BG_THRESH_VALUE);
+-	unsigned int i;
+ 
+ 	/* Counts have 16 bits per CFA site, so exclude a 512x512 tile. */
+ 	if (tile_w < 16 || tile_h < 16 || tile_w > 512 || tile_h > 512 ||
+@@ -532,6 +636,16 @@ int vfe_880_awb_prepare(struct vfe_device *vfe, struct vfe_awb_grid *grid,
+ 	grid->tile_width = tile_w;
+ 	grid->tile_height = tile_h;
+ 
++	return 0;
++}
++
++void vfe_880_awb_prepare(struct vfe_device *vfe, const struct vfe_awb_grid *grid)
++{
++	u32 max_threshold = FIELD_MAX(IFE_AWB_BG_THRESH_VALUE);
++	u32 tile_w = grid->tile_width;
++	u32 tile_h = grid->tile_height;
++	unsigned int i;
++
+ 	vfe_880_awb_enable(vfe, false);
+ 	writel_relaxed(FIELD_PREP(IFE_AWB_BG_RGN_COUNT, CAMSS_IFE860_AWB_COLS - 1),
+ 		       vfe->base + IFE_AWB_BG_HORZ_RGN_CFG_0);
+@@ -550,8 +664,6 @@ int vfe_880_awb_prepare(struct vfe_device *vfe, struct vfe_awb_grid *grid,
+ 	}
+ 	writel_relaxed(0, vfe->base + IFE_AWB_BG_Y_THRESH_CFG);
+ 	writel_relaxed(0, vfe->base + IFE_AWB_BG_Y_COEFF_CFG);
+-
+-	return 0;
+ }
+ 
+ void vfe_880_awb_enable(struct vfe_device *vfe, bool enable)
+@@ -814,7 +926,7 @@ static const struct v4l2_rect *vfe_880_main_crop(const struct vfe_device *vfe,
+ }
+ 
+ /* Called from vfe_line_prepare() for NV12, ahead of the write masters and the IPP reg update */
+-void vfe_880_setup_pixel_pipe(struct vfe_device *vfe, const struct vfe_line *line,
++void vfe_880_setup_pixel_pipe(struct vfe_device *vfe, struct vfe_line *line,
+ 			      u32 w, u32 h)
+ {
+ 	const struct v4l2_rect *crop = vfe_880_main_crop(vfe, line, w, h);
+@@ -824,7 +936,7 @@ void vfe_880_setup_pixel_pipe(struct vfe_device *vfe, const struct vfe_line *lin
+ 
+ 	vfe_setup_core_config(vfe);
+ 	vfe_setup_chroma_downscale_nv12(vfe, input_w, input_h);
+-	vfe_setup_demosaic(vfe, sink->code);
++	vfe_setup_demosaic(vfe, line);
+ 	vfe_setup_color_correction(vfe);
+ 	vfe_setup_gamma_luts(vfe);
+ 	vfe_setup_color_transform(vfe);
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe-880-pp.h b/drivers/media/platform/qcom/camss/camss-vfe-880-pp.h
+index d2dbfc5a5163a1d89efdcf3663629c149eacd188..b8f7a656e567676f9b7f4be581f4936ccf7dee83 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe-880-pp.h
++++ b/drivers/media/platform/qcom/camss/camss-vfe-880-pp.h
+@@ -5,6 +5,7 @@
+ #include <linux/types.h>
+ 
+ struct camss_params_color_correct;
++struct camss_params_ife_black_level;
+ struct camss_params_ife_demosaic;
+ struct camss_params_wb_gain;
+ struct vfe_device;
+@@ -12,19 +13,21 @@ struct vfe_awb_grid;
+ 
+ struct vfe_line;
+ 
+-void vfe_880_setup_pixel_pipe(struct vfe_device *vfe, const struct vfe_line *line,
++void vfe_880_setup_pixel_pipe(struct vfe_device *vfe, struct vfe_line *line,
+ 			      u32 width, u32 height);
+ void vfe_880_set_wb_gain(struct vfe_device *vfe,
+ 			 const struct camss_params_wb_gain *wb);
+ void vfe_880_set_color_correction(struct vfe_device *vfe,
+ 				  const struct camss_params_color_correct *cc);
++void vfe_880_set_black_level(struct vfe_device *vfe,
++			     const struct camss_params_ife_black_level *cfg);
+ void vfe_880_set_demosaic_edges(struct vfe_device *vfe,
+ 			       const struct camss_params_ife_demosaic *cfg);
+ void vfe_880_set_aec_bhist_region(struct vfe_device *vfe, u32 h_offset,
+ 				  u32 v_offset, u32 h_num, u32 v_num);
+ 
+-int vfe_880_awb_prepare(struct vfe_device *vfe, struct vfe_awb_grid *grid,
+-			 u32 width, u32 height);
++int vfe_880_awb_build_grid(struct vfe_awb_grid *grid, u32 width, u32 height);
++void vfe_880_awb_prepare(struct vfe_device *vfe, const struct vfe_awb_grid *grid);
+ void vfe_880_awb_enable(struct vfe_device *vfe, bool enable);
+ 
+ #endif
+diff --git a/include/uapi/linux/qcom-camss-config.h b/include/uapi/linux/qcom-camss-config.h
+index d7edab8de2889c25396f537fea6bc750af8fc234..6d906dd6249010612467358ca486206787551a6c 100644
+--- a/include/uapi/linux/qcom-camss-config.h
++++ b/include/uapi/linux/qcom-camss-config.h
+@@ -29,6 +29,8 @@
+  *	&struct camss_params_aec_bhist
+  * @CAMSS_PARAMS_IFE_DEMOSAIC: edge adjustments for fitted IFE860 demosaic,
+  *	&struct camss_params_ife_demosaic
++ * @CAMSS_PARAMS_IFE_BLACK_LEVEL: manual IFE860 black-level subtraction,
++ *	&struct camss_params_ife_black_level
+  */
+ enum camss_params_block_type {
+ 	CAMSS_PARAMS_WB_GAIN = 1,
+@@ -37,6 +39,7 @@ enum camss_params_block_type {
+ 	CAMSS_PARAMS_GAMMA = 4,
+ 	CAMSS_PARAMS_AEC_BHIST = 5,
+ 	CAMSS_PARAMS_IFE_DEMOSAIC = 6,
++	CAMSS_PARAMS_IFE_BLACK_LEVEL = 7,
+ };
+ 
+ /* Number of entries in each gamma channel LUT. */
+@@ -260,6 +263,28 @@ struct camss_params_ife_demosaic {
+ 	__u8 _pad[5];
+ } __attribute__((aligned(8)));
+ 
++#define CAMSS_IFE860_BLACK_LEVEL_MAX	0x3ffffU
++
++/**
++ * struct camss_params_ife_black_level - common Bayer black-level subtraction
++ * @header: block header of type CAMSS_PARAMS_IFE_BLACK_LEVEL
++ * @black_level: pedestal in the IFE's 18-bit input domain, from zero to
++ *	CAMSS_IFE860_BLACK_LEVEL_MAX
++ * @_pad: reserved, must be zero
++ *
++ * On SM7675 Uke, this block controls the pixel pipeline with NV12 output.
++ * Input samples at the specified pedestal map to black. Remaining signal
++ * is expanded with the hardware's bounded Q11 scale to retain headroom.
++ * The input domain belongs to the IFE block and need not match a sensor's
++ * RAW10 codes. The application supplies the calibrated input offset.
++ * A header-only disable bypasses the block until it is explicitly enabled.
++ */
++struct camss_params_ife_black_level {
++	struct v4l2_isp_block_header header;
++	__u32 black_level;
++	__u32 _pad;
++} __attribute__((aligned(8)));
++
+ #define CAMSS_PARAMS_IFE_MAX_PAYLOAD		\
+ 	(sizeof(struct camss_params_wb_gain) +	\
+ 	 sizeof(struct camss_params_color_correct) +	\
