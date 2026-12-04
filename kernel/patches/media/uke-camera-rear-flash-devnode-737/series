@@ -1,0 +1,4 @@
+patches/0001-media-v4l2-publish-the-fitted-uke-flash-devnode.patch
+patches/0002-leds-qcom-admit-physical-torch-minimum.patch
+patches/0003-leds-qcom-unwind-failed-flash-and-torch.patch
+patches/0004-leds-qcom-distinguish-uke-torch-and-flash-status.patch

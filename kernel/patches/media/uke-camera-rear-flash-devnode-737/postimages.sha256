@@ -1,0 +1,5 @@
+18808bd40ad39ff6af16aae36b788235659c0e0def302dccef02814345be3ce2  drivers/leds/flash/leds-qcom-flash.c
+36f0669c01f54923f0f13107c2c68ae6797fb3841ea806b545d9ee5bb2095398  drivers/media/v4l2-core/v4l2-async.c
+db34b4010b5488b721f6b077fef37fbc522f85892de3a6b0b811fe02cf2dd5e4  drivers/media/v4l2-core/v4l2-flash-led-class.c
+59ee56f9f0e23671beaf8e08894975f9eb0cf8163fcffd635d2e347af958a285  include/media/v4l2-flash-led-class.h
+d47efe7e74b04741f1ad8bec1128404b06847ee2b2558377e0b1b5eaf831c5d5  include/media/v4l2-subdev.h

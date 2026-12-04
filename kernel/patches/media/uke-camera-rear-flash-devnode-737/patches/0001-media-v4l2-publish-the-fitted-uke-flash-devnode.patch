@@ -1,0 +1,56 @@
+Subject: [PATCH] media: v4l2: publish the fitted Uke flash subdevice node
+
+The SM7675 CAMSS host registers each sensor node on bind and skips the
+bulk subdevice registration at notifier completion. The rear camera
+flash has an ancillary link but cannot be opened through V4L2.
+
+Let the flash driver opt into the existing ancillary devnode behavior
+before asynchronous registration. Opt in only for the fitted paired
+Uke lamp so the controls and ownership behavior of other LED flash
+providers keep their existing defaults.
+
+diff --git a/drivers/leds/flash/leds-qcom-flash.c b/drivers/leds/flash/leds-qcom-flash.c
+index c076303..a5a93da 100644
+--- a/drivers/leds/flash/leds-qcom-flash.c
++++ b/drivers/leds/flash/leds-qcom-flash.c
+@@ -721,6 +721,7 @@ qcom_flash_v4l2_init(struct device *dev, struct qcom_flash_led *led, struct fwno
+ 
+ 	/* Uke's fitted paired lamp uses the PMIC software trigger. */
+ 	v4l2_cfg.has_external_strobe = !led->uke_paired_torch;
++	v4l2_cfg.register_ancillary_devnode = led->uke_paired_torch;
+ 	v4l2_cfg.flash_faults = LED_FAULT_INPUT_VOLTAGE |
+ 				LED_FAULT_OVER_CURRENT |
+ 				LED_FAULT_SHORT_CIRCUIT |
+diff --git a/drivers/media/v4l2-core/v4l2-flash-led-class.c b/drivers/media/v4l2-core/v4l2-flash-led-class.c
+index 163bade..e35889e 100644
+--- a/drivers/media/v4l2-core/v4l2-flash-led-class.c
++++ b/drivers/media/v4l2-core/v4l2-flash-led-class.c
+@@ -674,6 +674,8 @@ static struct v4l2_flash *__v4l2_flash_init(
+ 	v4l2_subdev_init(sd, &v4l2_flash_subdev_ops);
+ 	sd->internal_ops = &v4l2_flash_subdev_internal_ops;
+ 	sd->flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	if (config->register_ancillary_devnode)
++		sd->flags |= V4L2_SUBDEV_FL_ASYNC_DEVNODE;
+ 	strscpy(sd->name, config->dev_name, sizeof(sd->name));
+ 
+ 	ret = media_entity_pads_init(&sd->entity, 0, NULL);
+diff --git a/include/media/v4l2-flash-led-class.h b/include/media/v4l2-flash-led-class.h
+index b106e7a..8294a1b 100644
+--- a/include/media/v4l2-flash-led-class.h
++++ b/include/media/v4l2-flash-led-class.h
+@@ -59,12 +59,15 @@ struct v4l2_flash_ops {
+  *				definitions are available in the header file
+  *				<linux/led-class-flash.h>
+  * @has_external_strobe:	external strobe capability
++ * @register_ancillary_devnode:	register the device node when the sensor notifier
++ *				binds the flash subdevice
+  */
+ struct v4l2_flash_config {
+ 	char dev_name[32];
+ 	struct led_flash_setting intensity;
+ 	u32 flash_faults;
+ 	unsigned int has_external_strobe:1;
++	unsigned int register_ancillary_devnode:1;
+ };
+ 
+ /**

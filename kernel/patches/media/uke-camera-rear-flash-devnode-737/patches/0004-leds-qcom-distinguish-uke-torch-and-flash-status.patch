@@ -1,0 +1,92 @@
+From: Uke Linux maintainers <75160848+MCC45TR@users.noreply.github.com>
+Subject: [PATCH] leds: qcom: distinguish Uke torch and flash status
+
+The paired Uke camera lamp reuses the PMIC channel gate in both torch
+and flash mode. Its flash getter currently reports the gate, so a
+low-current continuous torch is reported as a flash strobe.
+
+Record the requested flash state after programming the shared gate
+successfully. Preserve the register sequence, current budget, failure
+recovery and existing status behavior of other platforms.
+
+Signed-off-by: Uke Linux maintainers <75160848+MCC45TR@users.noreply.github.com>
+---
+--- a/drivers/leds/flash/leds-qcom-flash.c
++++ b/drivers/leds/flash/leds-qcom-flash.c
+@@ -190,7 +190,7 @@
+ 	u32				current_in_use_ma;
+ 	u8				*chan_id;
+ 	u8				chan_count;
+-	bool				enabled;
++	bool				strobe_active;
+ 	bool				uke_paired_torch;
+ };
+ 
+@@ -425,7 +425,8 @@
+ 	return 0;
+ }
+ 
+-static int set_flash_strobe(struct qcom_flash_led *led, enum led_strobe strobe, bool state)
++static int set_flash_strobe(struct qcom_flash_led *led, enum led_strobe strobe,
++			    enum led_mode mode, bool state)
+ {
+ 	struct qcom_flash_data *flash_data = led->flash_data;
+ 	u8 strobe_sel, chan_en, chan_id, chan_mask = 0;
+@@ -458,7 +459,8 @@
+ 	if (rc)
+ 		return rc;
+ 
+-	led->enabled = state;
++	WRITE_ONCE(led->strobe_active, state &&
++		   (!led->uke_paired_torch || mode == FLASH_MODE));
+ 	return 0;
+ }
+ 
+@@ -487,7 +489,7 @@
+ {
+ 	int rc;
+ 
+-	rc = set_flash_strobe(led, SW_STROBE, false);
++	rc = set_flash_strobe(led, SW_STROBE, FLASH_MODE, false);
+ 	if (rc)
+ 		return rc;
+ 
+@@ -529,7 +531,7 @@
+ 	if (rc)
+ 		goto disable;
+ 
+-	rc = set_flash_strobe(led, SW_STROBE, true);
++	rc = set_flash_strobe(led, SW_STROBE, FLASH_MODE, true);
+ 	if (!rc)
+ 		return 0;
+ disable:
+@@ -545,7 +547,7 @@
+ {
+ 	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
+ 
+-	*state = led->enabled;
++	*state = READ_ONCE(led->strobe_active);
+ 	return 0;
+ }
+ 
+@@ -662,7 +664,7 @@
+ 	if (rc)
+ 		goto disable;
+ 
+-	rc = set_flash_strobe(led, SW_STROBE, enable);
++	rc = set_flash_strobe(led, SW_STROBE, TORCH_MODE, enable);
+ 	if (!rc)
+ 		return 0;
+ disable:
+@@ -693,9 +695,9 @@
+ 		return rc;
+ 
+ 	if (enable)
+-		return set_flash_strobe(led, HW_STROBE, true);
++		return set_flash_strobe(led, HW_STROBE, FLASH_MODE, true);
+ 	else
+-		return set_flash_strobe(led, SW_STROBE, false);
++		return set_flash_strobe(led, SW_STROBE, FLASH_MODE, false);
+ }
+ 
+ static enum led_brightness

@@ -1,0 +1,71 @@
+diff --git a/drivers/leds/flash/leds-qcom-flash.c b/drivers/leds/flash/leds-qcom-flash.c
+index a5a93da..5c1d967 100644
+--- a/drivers/leds/flash/leds-qcom-flash.c
++++ b/drivers/leds/flash/leds-qcom-flash.c
+@@ -220,7 +220,8 @@ static int set_flash_module_en(struct qcom_flash_led *led, bool en)
+ 	return rc;
+ }
+ 
+-static int update_allowed_flash_current(struct qcom_flash_led *led, u32 *current_ma, bool strobe)
++static int update_allowed_flash_current(struct qcom_flash_led *led, u32 *current_ma,
++					u32 min_current_ma, bool strobe)
+ {
+ 	struct qcom_flash_data *flash_data = led->flash_data;
+ 	u32 therm_ma, avail_ma = 0, thrsh[3], min_thrsh, sts;
+@@ -332,6 +333,12 @@ restore:
+ 	if (rc)
+ 		goto unlock;
+ 
++	/* Refuse before reserving a budget the hardware cannot honor. */
++	if (avail_ma < min_current_ma) {
++		rc = -EAGAIN;
++		goto unlock;
++	}
++
+ 	*current_ma = min_t(u32, *current_ma, avail_ma);
+ 	led->current_in_use_ma = *current_ma;
+ 	flash_data->total_ma += led->current_in_use_ma;
+@@ -490,7 +497,7 @@ static int qcom_flash_strobe_set(struct led_classdev_flash *fled_cdev, bool stat
+ 	if (rc)
+ 		return rc;
+ 
+-	rc = update_allowed_flash_current(led, &current_ma, state);
++	rc = update_allowed_flash_current(led, &current_ma, 0, state);
+ 	if (rc < 0)
+ 		return rc;
+ 
+@@ -520,7 +527,7 @@ static int qcom_flash_strobe_set(struct led_classdev_flash *fled_cdev, bool stat
+ 		return 0;
+ 	set_flash_module_en(led, false);
+ release:
+-	update_allowed_flash_current(led, &current_ma, false);
++	update_allowed_flash_current(led, &current_ma, 0, false);
+ 	return rc;
+ }
+ 
+@@ -614,9 +621,13 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
+ 	struct led_classdev_flash *fled_cdev = lcdev_to_flcdev(led_cdev);
+ 	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
+ 	u32 current_ma = brightness * led->max_torch_current_ma / led_cdev->max_brightness;
++	u32 min_current_ma = TORCH_IRES_UA * led->chan_count / UA_PER_MA;
+ 	bool enable = !!brightness;
+ 	int rc;
+ 
++	if (enable && led->max_torch_current_ma < min_current_ma)
++		return -ERANGE;
++
+ 	rc = set_flash_strobe(led, SW_STROBE, false);
+ 	if (rc)
+ 		return rc;
+@@ -625,7 +636,10 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
+ 	if (rc)
+ 		return rc;
+ 
+-	rc = update_allowed_flash_current(led, &current_ma, enable);
++	if (enable)
++		current_ma = max(current_ma, min_current_ma);
++
++	rc = update_allowed_flash_current(led, &current_ma, min_current_ma, enable);
+ 	if (rc < 0)
+ 		return rc;
+ 

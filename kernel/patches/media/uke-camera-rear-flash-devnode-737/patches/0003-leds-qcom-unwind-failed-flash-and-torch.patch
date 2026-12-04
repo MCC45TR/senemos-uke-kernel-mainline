@@ -1,0 +1,95 @@
+diff --git a/drivers/leds/flash/leds-qcom-flash.c b/drivers/leds/flash/leds-qcom-flash.c
+index 5c1d967..3efe015 100644
+--- a/drivers/leds/flash/leds-qcom-flash.c
++++ b/drivers/leds/flash/leds-qcom-flash.c
+@@ -483,17 +483,24 @@ static int qcom_flash_timeout_set(struct led_classdev_flash *fled_cdev, u32 time
+ 	return 0;
+ }
+ 
+-static int qcom_flash_strobe_set(struct led_classdev_flash *fled_cdev, bool state)
++static int qcom_flash_disable_output(struct qcom_flash_led *led)
+ {
+-	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
+-	u32 current_ma = led->flash_current_ma;
+ 	int rc;
+ 
+ 	rc = set_flash_strobe(led, SW_STROBE, false);
+ 	if (rc)
+ 		return rc;
+ 
+-	rc = set_flash_module_en(led, false);
++	return set_flash_module_en(led, false);
++}
++
++static int qcom_flash_strobe_set(struct led_classdev_flash *fled_cdev, bool state)
++{
++	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
++	u32 current_ma = led->flash_current_ma;
++	int rc;
++
++	rc = qcom_flash_disable_output(led);
+ 	if (rc)
+ 		return rc;
+ 
+@@ -520,12 +527,15 @@ static int qcom_flash_strobe_set(struct led_classdev_flash *fled_cdev, bool stat
+ 
+ 	rc = set_flash_module_en(led, true);
+ 	if (rc)
+-		goto release;
++		goto disable;
+ 
+ 	rc = set_flash_strobe(led, SW_STROBE, true);
+ 	if (!rc)
+ 		return 0;
+-	set_flash_module_en(led, false);
++disable:
++	/* Keep the reservation until the output is confirmed off. */
++	if (qcom_flash_disable_output(led))
++		return rc;
+ release:
+ 	update_allowed_flash_current(led, &current_ma, 0, false);
+ 	return rc;
+@@ -628,11 +638,7 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
+ 	if (enable && led->max_torch_current_ma < min_current_ma)
+ 		return -ERANGE;
+ 
+-	rc = set_flash_strobe(led, SW_STROBE, false);
+-	if (rc)
+-		return rc;
+-
+-	rc = set_flash_module_en(led, false);
++	rc = qcom_flash_disable_output(led);
+ 	if (rc)
+ 		return rc;
+ 
+@@ -645,18 +651,26 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
+ 
+ 	rc = set_flash_current(led, current_ma, TORCH_MODE);
+ 	if (rc)
+-		return rc;
++		goto release;
+ 
+ 	/* Disable flash timeout for torch LED */
+ 	rc = set_flash_timeout(led, 0);
+ 	if (rc)
+-		return rc;
++		goto release;
+ 
+ 	rc = set_flash_module_en(led, enable);
+ 	if (rc)
+-		return rc;
++		goto disable;
+ 
+-	return set_flash_strobe(led, SW_STROBE, enable);
++	rc = set_flash_strobe(led, SW_STROBE, enable);
++	if (!rc)
++		return 0;
++disable:
++	if (enable && qcom_flash_disable_output(led))
++		return rc;
++release:
++	update_allowed_flash_current(led, &current_ma, 0, false);
++	return rc;
+ }
+ 
+ static const struct led_flash_ops qcom_flash_ops = {
