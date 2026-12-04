@@ -25,3 +25,8 @@ after the active focus client closes. The lens retains the fitted
 range and returns to its established park path on the final focus
 reference. Use the wrapper's built-in check for passive handles,
 overlapping focus clients and failed commands.
+
+The OV13B10 2104 × 1184 mode also keeps the fitted mode's horizontal
+window offset when enabling the mirrored readout. The change is scoped
+to that mode. The AArch64 build and register transaction checks passed.
+Optical phase with the proposed offset still needs tablet verification.

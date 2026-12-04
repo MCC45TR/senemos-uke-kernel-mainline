@@ -606,3 +606,36 @@ index d7edab8de2889c25396f537fea6bc750af8fc234..6d906dd6249010612467358ca4862067
  };
  
  /**
+diff --git a/drivers/media/i2c/ov13b10.c b/drivers/media/i2c/ov13b10.c
+--- a/drivers/media/i2c/ov13b10.c
++++ b/drivers/media/i2c/ov13b10.c
+@@ -132,6 +132,7 @@
+ 
+ 	/* Optional geometry overrides to apply after the default list */
+ 	struct ov13b10_reg_list crop_regs;
++	bool hflip_keep_window_offset;
+ };
+ 
+ /* 4208x3120 needs 1120Mbps/lane, 4 lanes */
+@@ -804,6 +805,7 @@
+ 		.vts_min = OV13B10_VTS_60FPS,
+ 		.link_freq_index = OV13B10_LINK_FREQ_INDEX_1,
+ 		.ppl = 2352,
++		.hflip_keep_window_offset = true,
+ 		.reg_list = {
+ 			.num_of_regs = ARRAY_SIZE(uke_mode_2104x1184_regs),
+ 			.regs = uke_mode_2104x1184_regs,
+@@ -1071,11 +1073,11 @@
+ 	if (mode_format < 0)
+ 		return mode_format;
+ 
+-	/* Derive the Bayer-preserving shift from the mode, even on repeat calls. */
++	/* Always start from the active mode's programmed window offset. */
+ 	offset = ov13b10_mode_reg(ov13b->cur_mode, offset_reg);
+ 	if (offset < 0)
+ 		return offset;
+-	if (enabled)
++	if (enabled && (!horizontal || !ov13b->cur_mode->hflip_keep_window_offset))
+ 		offset += horizontal ? 1 : -1;
+ 	if (offset < 0 || offset > U8_MAX)
+ 		return -ERANGE;
