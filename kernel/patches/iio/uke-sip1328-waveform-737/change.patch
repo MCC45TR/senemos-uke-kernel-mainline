@@ -1,0 +1,440 @@
+diff --git a/drivers/iio/common/uke-ssc/uke-ssc-iio.c b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
+index 4095bcc..7b0f39e 100644
+--- a/drivers/iio/common/uke-ssc/uke-ssc-iio.c
++++ b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
+@@ -44,6 +44,11 @@
+ 
+ #define SSC_SENSOR_COUNT 14
+ #define SSC_FLICKER_CHANNELS 7
++#define SSC_FLICKER_WAVE_EVENT 769
++#define SSC_FLICKER_WAVE_SCAN_INDEX 8
++#define SSC_FLICKER_WAVE_SCAN_CHANNELS 6
++#define SSC_FLICKER_WAVE_SCAN_VALUES 128
++#define SSC_FLICKER_WAVE_SCALE 1000
+ #define SSC_SAMPLE_MAX SSC_FLICKER_CHANNELS
+ #define SSC_ACCEL_BATCH_NS (2 * NSEC_PER_MSEC)
+ 
+@@ -111,6 +116,22 @@ static unsigned int ssc_sample_channels(const struct ssc_description *d)
+ 	       d->kind == SSC_GRAVITY ? 6 : d->dimensions == 3 ? 3 : 1;
+ }
+ 
++/*
++ * The largest IIO element is 128 samples of 32 bits. The IIO core
++ * aligns the record up to its 512-byte width and inserts its timestamp
++ * after the SSC ticks.
++ */
++union ssc_flicker_wave_scan {
++	struct {
++		s32 values[SSC_FLICKER_WAVE_SCAN_VALUES];
++		u32 count;
++		s32 hardware, clear_buffer;
++		u32 status;
++		u64 ticks;
++	} fields;
++	u8 storage[1024];
++};
++
+ struct ssc_controller;
+ struct ssc_sensor {
+ 	struct ssc_controller *controller;
+@@ -124,6 +145,9 @@ struct ssc_sensor {
+ 	bool heading_registered, heading_buffered;
+ 	bool input_registered, input_open;
+ 	struct iio_chan_spec channel[SSC_SAMPLE_MAX + 1];
++	union ssc_flicker_wave_scan *wave_scan;
++	u64 wave_ticks;
++	bool waveform_buffer;
+ 	struct uke_ssc_suid suid;
+ 	struct uke_ssc_attributes attributes;
+ 	struct iio_mount_matrix mount_matrix;
+@@ -481,7 +505,7 @@ static void ssc_invalidate_locked(struct ssc_controller *c)
+ 		s->ready = false;
+ 		s->stream_active = false;
+ 		s->error = -ENOTCONN;
+-		s->ticks = 0;
++		s->ticks = s->wave_ticks = 0;
+ 		s->last_color_tick = 0;
+ 		memset(s->sample, 0, sizeof(s->sample));
+ 		complete_all(&s->metadata_done);
+@@ -604,7 +628,7 @@ static void ssc_publish_locked(struct ssc_sensor *s, const s64 value[SSC_SAMPLE_
+ 	memcpy(s->sample, value, ssc_sample_channels(s->description) * sizeof(*value));
+ 	s->sample_sequence++;
+ 	s->error = 0;
+-	if (s->buffered && s->registered) {
++	if (s->buffered && s->registered && !s->waveform_buffer) {
+ 		s64 scan[SSC_SCAN_MAX] = {};
+ 
+ 		memcpy(scan, s->sample, sizeof(s->sample));
+@@ -824,6 +848,37 @@ static int ssc_read_scale(const struct ssc_description *description, int *val, i
+ 	return IIO_VAL_INT_PLUS_MICRO;
+ }
+ 
++/* The caller holds c->state, including the waveform scan buffer. */
++static void ssc_publish_flicker_wave(struct ssc_sensor *s,
++				     const struct uke_ssc_event *event)
++{
++	union ssc_flicker_wave_scan *scan = s->wave_scan;
++	struct uke_ssc_flicker_wave wave;
++	unsigned int i;
++	s64 sample;
++
++	if (!s->waveform_buffer || !s->registered || !s->ready ||
++	    !s->stream_active || s->buffer_fault || event->ticks <= s->wave_ticks ||
++	    uke_ssc_decode_flicker_wave(event->payload, &wave))
++		return;
++
++	memset(scan, 0, sizeof(*scan));
++	for (i = 0; i < wave.count; i++) {
++		if (uke_ssc_fixed(wave.sample[i], SSC_FLICKER_WAVE_SCALE, &sample) ||
++		    sample < S32_MIN || sample > S32_MAX)
++			return;
++		scan->fields.values[i] = sample;
++	}
++	scan->fields.count = wave.count;
++	scan->fields.hardware = wave.flicker_hw;
++	scan->fields.clear_buffer = wave.clear_buffer;
++	scan->fields.status = wave.status;
++	scan->fields.ticks = event->ticks;
++	s->wave_ticks = event->ticks;
++	iio_push_to_buffers_with_ts(s->iio, scan->storage, sizeof(scan->storage),
++				    iio_get_time_ns(s->iio));
++}
++
+ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+ 		       struct qmi_txn *txn, const void *decoded)
+ {
+@@ -936,6 +991,11 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+ 				ssc_schedule_locked(c);
+ 				continue;
+ 			}
++			if (s->description->kind == SSC_FLICKER &&
++			    event->message == SSC_FLICKER_WAVE_EVENT) {
++				ssc_publish_flicker_wave(s, event);
++				continue;
++			}
+ 			if (!s->ready || !event->ticks ||
+ 			    (s->ticks && event->ticks <= s->ticks) || ssc_sample_values(s, event, scan))
+ 				continue;
+@@ -1023,7 +1083,7 @@ static int ssc_start(struct ssc_sensor *s)
+ 	uid = s->suid;
+ 	on_change = s->attributes.stream_type == 1;
+ 	rate = on_change ? 0 : s->rate;
+-	s->ticks = 0;
++	s->ticks = s->wave_ticks = 0;
+ 	s->stream_active = false;
+ 	if (s == &c->sensor[SSC_FRONT_LIGHT] || s == &c->sensor[SSC_REAR_LIGHT]) {
+ 		ssc_dual_reset_locked(c, -EAGAIN);
+@@ -1059,7 +1119,7 @@ static int ssc_stop(struct ssc_sensor *s)
+ 	uid = s->suid;
+ 	s->stream_active = false;
+ 	s->need_stop = false;
+-	s->ticks = 0;
++	s->ticks = s->wave_ticks = 0;
+ 	ssc_sample_invalidate_locked(s);
+ 	if (s == &c->sensor[SSC_FRONT_LIGHT] || s == &c->sensor[SSC_REAR_LIGHT]) {
+ 		ssc_dual_reset_locked(c, -EAGAIN);
+@@ -1305,6 +1365,12 @@ static int ssc_read_raw(struct iio_dev *iio, const struct iio_chan_spec *channel
+ 	s64 sample[SSC_SAMPLE_MAX];
+ 	int ret;
+ 
++	if (mask == IIO_CHAN_INFO_SCALE && s->description->kind == SSC_FLICKER &&
++	    channel->scan_index == SSC_FLICKER_WAVE_SCAN_INDEX) {
++		*val = 0;
++		*val2 = 1000000 / SSC_FLICKER_WAVE_SCALE;
++		return IIO_VAL_INT_PLUS_MICRO;
++	}
+ 	if (mask == IIO_CHAN_INFO_SCALE)
+ 		return ssc_read_scale(s->description, val, val2);
+ 	if (mask != IIO_CHAN_INFO_RAW || s->description->kind == SSC_QUATERNION ||
+@@ -1358,8 +1424,13 @@ static int ssc_buffer_enable(struct iio_dev *iio)
+ 	struct ssc_controller *c = s->controller;
+ 	unsigned long flags;
+ 	u64 sequence;
++	bool waveform = s->description->kind == SSC_FLICKER &&
++			test_bit(SSC_FLICKER_WAVE_SCAN_INDEX, iio->active_scan_mask);
+ 	int ret;
+ 
++	if (waveform && iio->scan_bytes != sizeof(*s->wave_scan))
++		return -EINVAL;
++
+ 	mutex_lock(&c->control);
+ 	spin_lock_irqsave(&c->state, flags);
+ 	if (s->buffered) {
+@@ -1369,6 +1440,8 @@ static int ssc_buffer_enable(struct iio_dev *iio)
+ 	}
+ 	sequence = s->sample_sequence;
+ 	s->buffered = true;
++	s->waveform_buffer = waveform;
++	s->wave_ticks = 0;
+ 	s->buffer_fault = false;
+ 	s->last_acquisition_ns = 0;
+ 	s->use_arrival_time = false;
+@@ -1377,6 +1450,7 @@ static int ssc_buffer_enable(struct iio_dev *iio)
+ 	if (ret) {
+ 		spin_lock_irqsave(&c->state, flags);
+ 		s->buffered = false;
++		s->waveform_buffer = false;
+ 		spin_unlock_irqrestore(&c->state, flags);
+ 	} else {
+ 		spin_lock_irqsave(&c->state, flags);
+@@ -1385,8 +1459,8 @@ static int ssc_buffer_enable(struct iio_dev *iio)
+ 		 * old cached value stamped with the new subscription time. An enable
+ 		 * ACK that already published must not duplicate its first report.
+ 		 */
+-		if (s->attributes.stream_type == 1 && ssc_current(c) &&
+-		    s->ready && s->stream_active && !s->error &&
++		if (!s->waveform_buffer && s->attributes.stream_type == 1 &&
++		    ssc_current(c) && s->ready && s->stream_active && !s->error &&
+ 		    s->ticks && s->registered && s->sample_sequence == sequence) {
+ 			s64 scan[SSC_SCAN_MAX] = {};
+ 
+@@ -1408,6 +1482,7 @@ static int ssc_buffer_disable(struct iio_dev *iio)
+ 	mutex_lock(&c->control);
+ 	spin_lock_irqsave(&c->state, flags);
+ 	s->buffered = false;
++	s->waveform_buffer = false;
+ 	spin_unlock_irqrestore(&c->state, flags);
+ 	ssc_stream_put(s, SSC_STREAM_BUFFER);
+ 	mutex_unlock(&c->control);
+@@ -1440,7 +1515,12 @@ static const struct iio_buffer_setup_ops ssc_buffer_ops = {
+ };
+ static const unsigned long ssc_xyz_masks[] = { 7, 0 };
+ static const unsigned long ssc_gravity_masks[] = { 63, 0 };
+-static const unsigned long ssc_flicker_masks[] = { GENMASK(SSC_FLICKER_CHANNELS - 1, 0), 0 };
++static const unsigned long ssc_flicker_masks[] = {
++	GENMASK(SSC_FLICKER_CHANNELS - 1, 0),
++	GENMASK(SSC_FLICKER_WAVE_SCAN_INDEX + SSC_FLICKER_WAVE_SCAN_CHANNELS - 1,
++		SSC_FLICKER_WAVE_SCAN_INDEX),
++	0,
++};
+ static const unsigned long ssc_scalar_masks[] = { 1, 0 };
+ 
+ static void ssc_close_client(struct ssc_controller *c)
+@@ -1462,7 +1542,7 @@ static void ssc_close_client(struct ssc_controller *c)
+ 
+ 		s->ready = s->stream_active = false;
+ 		s->error = -ENOTCONN;
+-		s->ticks = 0;
++		s->ticks = s->wave_ticks = 0;
+ 		memset(s->sample, 0, sizeof(s->sample));
+ 		complete_all(&s->metadata_done);
+ 		ssc_sample_invalidate_locked(s);
+@@ -1638,11 +1718,65 @@ static int ssc_read_mount_matrix(struct ssc_controller *c, struct ssc_sensor *s,
+ 	return 0;
+ }
+ 
++static int ssc_allocate_flicker_channels(struct ssc_controller *c,
++					 struct ssc_sensor *s)
++{
++	static const struct iio_chan_spec waveform[] = {
++		{
++			.type = IIO_INTENSITY,
++			.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE),
++			.scan_type = { .sign = 's', .realbits = 32, .storagebits = 32,
++				       .repeat = SSC_FLICKER_WAVE_SCAN_VALUES,
++				       .endianness = IIO_CPU },
++		},
++		{ .type = IIO_COUNT, .indexed = 1, .channel = 7,
++		  .scan_type = { .sign = 'u', .realbits = 32, .storagebits = 32,
++				 .endianness = IIO_CPU } },
++		{ .type = IIO_COUNT, .indexed = 1, .channel = 8,
++		  .scan_type = { .sign = 's', .realbits = 32, .storagebits = 32,
++				 .endianness = IIO_CPU } },
++		{ .type = IIO_COUNT, .indexed = 1, .channel = 9,
++		  .scan_type = { .sign = 's', .realbits = 32, .storagebits = 32,
++				 .endianness = IIO_CPU } },
++		{ .type = IIO_COUNT, .indexed = 1, .channel = 10,
++		  .scan_type = { .sign = 'u', .realbits = 32, .storagebits = 32,
++				 .endianness = IIO_CPU } },
++		{ .type = IIO_COUNT, .indexed = 1, .channel = 11,
++		  .scan_type = { .sign = 'u', .realbits = 64, .storagebits = 64,
++				 .endianness = IIO_CPU } },
++	};
++	const unsigned int count = ARRAY_SIZE(s->channel) + ARRAY_SIZE(waveform);
++	struct iio_chan_spec *channels;
++	unsigned int i;
++
++	BUILD_BUG_ON(ARRAY_SIZE(s->channel) != SSC_FLICKER_WAVE_SCAN_INDEX);
++	BUILD_BUG_ON(ARRAY_SIZE(waveform) != SSC_FLICKER_WAVE_SCAN_CHANNELS);
++	BUILD_BUG_ON(UKE_SSC_FLICKER_WAVE_MAX > SSC_FLICKER_WAVE_SCAN_VALUES);
++
++	channels = devm_kcalloc(c->dev, count, sizeof(*channels), GFP_KERNEL);
++	if (!channels)
++		return -ENOMEM;
++	s->wave_scan = devm_kzalloc(c->dev, sizeof(*s->wave_scan), GFP_KERNEL);
++	if (!s->wave_scan)
++		return -ENOMEM;
++	memcpy(channels, s->channel, sizeof(s->channel));
++	for (i = 0; i < ARRAY_SIZE(waveform); i++) {
++		unsigned int index = SSC_FLICKER_WAVE_SCAN_INDEX + i;
++
++		channels[index] = waveform[i];
++		channels[index].scan_index = index;
++	}
++	s->iio->num_channels = count;
++	s->iio->channels = channels;
++	return 0;
++}
++
+ static int ssc_allocate_iio(struct ssc_controller *c, struct ssc_sensor *s)
+ {
+ 	struct iio_dev *iio;
+ 	unsigned int count = s->description->kind == SSC_QUATERNION ? 1 :
+ 		ssc_sample_channels(s->description), i;
++	int ret;
+ 	const enum iio_modifier axis[] = { IIO_MOD_X, IIO_MOD_Y, IIO_MOD_Z };
+ 	const enum iio_modifier linear_axis[] = {
+ 		IIO_MOD_LINEAR_X, IIO_MOD_LINEAR_Y, IIO_MOD_LINEAR_Z,
+@@ -1692,11 +1826,15 @@ static int ssc_allocate_iio(struct ssc_controller *c, struct ssc_sensor *s)
+ 		return 0;
+ 	}
+ 	iio->num_channels = count + 1;
+-	if (s->description->kind == SSC_FLICKER)
++	if (s->description->kind == SSC_FLICKER) {
++		ret = ssc_allocate_flicker_channels(c, s);
++		if (ret)
++			return ret;
+ 		iio->available_scan_masks = ssc_flicker_masks;
+-	else
++	} else {
+ 		iio->available_scan_masks = count == 6 ? ssc_gravity_masks :
+ 			count == 3 ? ssc_xyz_masks : ssc_scalar_masks;
++	}
+ 	return devm_iio_kfifo_buffer_setup(c->dev, iio, &ssc_buffer_ops);
+ }
+ 
+diff --git a/drivers/iio/common/uke-ssc/uke-ssc-protocol.c b/drivers/iio/common/uke-ssc/uke-ssc-protocol.c
+index 9201f48..caf1301 100644
+--- a/drivers/iio/common/uke-ssc/uke-ssc-protocol.c
++++ b/drivers/iio/common/uke-ssc/uke-ssc-protocol.c
+@@ -482,6 +482,64 @@ int uke_ssc_qmi_validate(struct uke_ssc_view wire, bool response, u16 *transacti
+ 	return 0;
+ }
+ 
++/*
++ * Fitted Uke Global 3.0.304 sns_flicker_event (message 769).
++ * Preserve the two metadata fields, status and IEEE754 wire bits.
++ * Frequency and sample validity belong to the consumer.
++ */
++int uke_ssc_decode_flicker_wave(struct uke_ssc_view wire,
++				struct uke_ssc_flicker_wave *out)
++{
++	struct uke_ssc_flicker_wave wave = {};
++	struct ssc_field field;
++	unsigned int seen = 0;
++	int ret;
++
++	if (!ssc_output(wire, out, sizeof(*out)))
++		return -EINVAL;
++
++	while ((ret = ssc_next(&wire, &field)) > 0) {
++		if (field.number == 4) {
++			unsigned int count, i;
++
++			if (field.type != 2 && field.type != 5)
++				return -EBADMSG;
++			if (field.bytes.size % sizeof(u32))
++				return -EBADMSG;
++			count = field.bytes.size / sizeof(u32);
++			if (count > UKE_SSC_FLICKER_WAVE_MAX - wave.count)
++				return -EBADMSG;
++			for (i = 0; i < count; i++) {
++				u32 sample = ssc_le(field.bytes.data + i * sizeof(u32),
++						    sizeof(u32));
++
++				if ((sample & 0x7f800000U) == 0x7f800000U)
++					return -EBADMSG;
++				wave.sample[wave.count++] = sample;
++			}
++		} else if (field.number <= 3) {
++			unsigned int bit = 1U << (field.number - 1);
++			s32 value = (s32)(u32)field.integer;
++
++			if (field.type || (seen & bit) || field.integer != (u64)(s64)value)
++				return -EBADMSG;
++			seen |= bit;
++			if (field.number == 1)
++				wave.flicker_hw = value;
++			else if (field.number == 2)
++				wave.clear_buffer = value;
++			else if (value >= 0 && value <= 3)
++				wave.status = value;
++			else
++				return -EBADMSG;
++		}
++	}
++	if (ret < 0 || seen != 7 || !wave.count)
++		return -EBADMSG;
++	*out = wave;
++	return 0;
++}
++
+ int uke_ssc_decode_proximity(struct uke_ssc_view wire, bool sar,
+ 			     struct uke_ssc_proximity *out)
+ {
+diff --git a/drivers/iio/common/uke-ssc/uke-ssc-protocol.h b/drivers/iio/common/uke-ssc/uke-ssc-protocol.h
+index 1b9a7f9..c77dcf6 100644
+--- a/drivers/iio/common/uke-ssc/uke-ssc-protocol.h
++++ b/drivers/iio/common/uke-ssc/uke-ssc-protocol.h
+@@ -27,6 +27,14 @@ struct uke_ssc_sample {
+ 	/* IEEE754 wire bits, never kernel floating-point values or inferred units. */
+ 	u32 value[UKE_SSC_VALUES_MAX];
+ };
++#define UKE_SSC_FLICKER_WAVE_MAX 120
++
++struct uke_ssc_flicker_wave {
++	s32 flicker_hw, clear_buffer;
++	unsigned int count, status;
++	u32 sample[UKE_SSC_FLICKER_WAVE_MAX];
++};
++
+ struct uke_ssc_suids {
+ 	unsigned int count;
+ 	struct uke_ssc_suid suid[UKE_SSC_SUIDS_MAX];
+@@ -60,6 +68,8 @@ int uke_ssc_decode_events(struct uke_ssc_view wire, struct uke_ssc_suid expected
+ 			 struct uke_ssc_events *out);
+ int uke_ssc_decode_sample(struct uke_ssc_view wire, unsigned int dimensions,
+ 			 struct uke_ssc_sample *out);
++int uke_ssc_decode_flicker_wave(struct uke_ssc_view wire,
++				struct uke_ssc_flicker_wave *out);
+ int uke_ssc_decode_suids(struct uke_ssc_view wire, const char *datatype,
+ 			struct uke_ssc_suids *out);
+ int uke_ssc_decode_attributes(struct uke_ssc_view wire, const char *datatype,
+diff --git a/Documentation/ABI/testing/sysfs-bus-iio-uke-ssc-flicker b/Documentation/ABI/testing/sysfs-bus-iio-uke-ssc-flicker
+index 28f828d..843cf08 100644
+--- a/Documentation/ABI/testing/sysfs-bus-iio-uke-ssc-flicker
++++ b/Documentation/ABI/testing/sysfs-bus-iio-uke-ssc-flicker
+@@ -10,3 +10,33 @@ Description:
+ 		are unspecified. For coherent fields from one event, use the
+ 		IIO buffer. A direct read or an enabled buffer starts the
+ 		firmware subscription on demand.
++
++What:		/sys/bus/iio/devices/iio:deviceX/scan_elements/in_intensity_en
++Date:		December 2026
++Description:
++		The uke-ssc-flicker IIO device also accepts an alternate scan
++		mask for the fitted SIP1328 optical waveform. This mask uses
++		scan indices 8 through 13. Disable indices 0 through 6 before
++		selecting it. Scan index 7 remains the optional timestamp for
++		both masks. The legacy seven-channel reads and scan are
++		unchanged.
++
++		Scan index 8 is an intensity vector with 128 signed 32-bit
++		entries in CPU byte order. The first N entries contain
++		firmware intensity values scaled by 1000. The remaining
++		entries contain zero. The shared intensity scale restores
++		the firmware's units. The values have no assigned lux scale.
++
++		Scan indices 9, 10, 11 and 12 contain, respectively, the
++		number of valid samples (unsigned, at most 120), flicker_hw
++		(signed), clear_buffer (signed) and sample status (unsigned).
++		All four fields use 32 bits. Scan index 13 contains the
++		original unsigned 64-bit SSC tick of the message. The optional
++		IIO timestamp uses the selected IIO clock and records arrival
++		at the driver. The IIO layout pads scans to 1024 bytes.
++
++		The kernel reports all defined status values, including
++		firmware status zero. Clients establish sample cadence and
++		optical validity before using waveform data to control
++		exposure. The driver consumes these packets only when the
++		alternate buffer is enabled.

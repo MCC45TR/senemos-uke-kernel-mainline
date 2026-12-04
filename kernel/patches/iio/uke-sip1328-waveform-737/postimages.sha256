@@ -1,0 +1,4 @@
+5bc862a17a8f81d6b7c2ff2d03e46b75f04564ab370a21e62c241c161aa043c7  drivers/iio/common/uke-ssc/uke-ssc-iio.c
+3f0cc18351990b565f0000f4003babbfd77cc636d1735dea6fca7e225458aacf  drivers/iio/common/uke-ssc/uke-ssc-protocol.c
+de65c619337a68bb89b1df76f43d16be4c6792d6d3ec862e7cd0f3f1df5ee598  drivers/iio/common/uke-ssc/uke-ssc-protocol.h
+99364a418bb7dfbe902bd20ea9eb57101845d9dcc239b5c41b87cfe286a549cb  Documentation/ABI/testing/sysfs-bus-iio-uke-ssc-flicker
