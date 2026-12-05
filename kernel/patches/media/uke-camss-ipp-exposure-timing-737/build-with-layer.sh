@@ -1,7 +1,6 @@
 #!/usr/bin/bash
 set -Eeuo pipefail
 export LC_ALL=C
-umask 077
 [[ $# -ge 3 && -d $1 && -d $2 ]]
 tree=$(realpath -- "$1")
 assets=$(realpath -- "$2")
