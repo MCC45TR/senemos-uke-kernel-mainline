@@ -4,6 +4,9 @@
 # Also capture buffer_readable_in (buffer), buffer_readable_out (ready),
 # sync_poll (ctx and seqno), and dma_fence_signaled. The first three probes
 # are scoped to KWIN_COMMIT_PID. Output one row per missed delivery interval.
+# Use -v explain_unmatched=1 to add the observed readiness pattern when no
+# before/after pair identifies the same fence. Buffer addresses alone do not
+# identify a fence or establish which buffer eventually reached scanout.
 
 function refuse(message) {
     print "DRM fence readiness: " message > "/dev/stderr"
@@ -34,9 +37,29 @@ function fence_key(context, seqno) {
     return context SUBSEP seqno
 }
 
+function explain(seq,    i, seen_before, seen_positive_after, shared_buffer, negative_buffers) {
+    for (; observation_cursor <= observations && observation_at[observation_cursor] <= prior[seq]; observation_cursor++) {}
+    for (i = observation_cursor; i <= observations && observation_at[i] <= entry[seq]; i++) {
+        if (observation_at[i] <= dpu[seq]) {
+            seen_before = 1
+            if (!observation_ready[i]) negative_buffers[observation_buffer[i]] = 1
+        } else if (observation_ready[i]) {
+            seen_positive_after = 1
+            if (observation_buffer[i] in negative_buffers) shared_buffer = 1
+        }
+    }
+    if (!seen_before) return "no-return-before-dpu"
+    if (!length(negative_buffers)) return "only-ready-returns-before-dpu"
+    if (!seen_positive_after) return "no-ready-return-after-dpu"
+    if (!shared_buffer) return "different-buffer-addresses"
+    return "same-address-no-fence-pair"
+}
+
 BEGIN {
     if (ARGC != 3 || crtc !~ /^[0-9]+$/)
         refuse("supply a page-flip table, its trace and the CRTC index")
+    if (explain_unmatched != "" && explain_unmatched !~ /^[01]$/)
+        refuse("explain_unmatched must be 0 or 1")
 }
 
 ARGIND == 1 {
@@ -177,6 +200,14 @@ match($0, / dma_fence_signaled: driver=([^ ]+) timeline=([^ ]+) context=([0-9]+)
         if (opened && !closed) refuse("unpaired framebuffer readiness return")
         next
     }
+    if (explain_unmatched) {
+        returned_at = stamp()
+        if (observations && returned_at < observation_at[observations])
+            refuse("out-of-order readiness return")
+        observation_at[++observations] = returned_at
+        observation_buffer[observations] = object
+        observation_ready[observations] = event[1] + 0
+    }
     if (polled && !ambiguous_poll) {
         read_at[++reads] = stamp()
         read_poll_at[reads] = polled_at
@@ -210,8 +241,8 @@ END {
         if (callbacks[callback_cursor] != dpu[seq] || !(entry[seq] in ioctl_at))
             refuse("page-flip interval disagrees with its ioctl or DPU trace event")
     }
-    print "sequence\tstatus\tfence_source\tsignal_after_first_dpu_us\tnegative_poll_before_signal_us\tpositive_poll_after_signal_us"
-    cursor = 1
+    print "sequence\tstatus\tfence_source\tsignal_after_first_dpu_us\tnegative_poll_before_signal_us\tpositive_poll_after_signal_us" (explain_unmatched ? "\tunmatched_observation" : "")
+    cursor = observation_cursor = 1
     for (i = 2; i <= table_count; i++) {
         if (!(i in missed)) continue
         seq = missed[i]
@@ -248,12 +279,16 @@ END {
                 } else {
                     delta = signal_at[fence] - dpu[seq]
                     status = delta == 0 ? "at-dpu" : (delta < 0 ? "before-dpu" : "after-dpu")
-                    printf "%u\t%s\t%s\t%.0f\t%.0f\t%.0f\n", seq, status, signal_source[fence], delta,
-                        signal_at[fence] - read_poll_at[last_false], read_at[first_true] - signal_at[fence]
+                    printf "%u\t%s\t%s\t%.0f\t%.0f\t%.0f%s\n", seq, status, signal_source[fence], delta,
+                        signal_at[fence] - read_poll_at[last_false], read_at[first_true] - signal_at[fence],
+                        (explain_unmatched ? "\t-" : "")
                     continue
                 }
             }
         }
-        printf "%u\t%s\t-\t-\t-\t-\n", seq, status
+        detail = ""
+        if (explain_unmatched)
+            detail = "\t" (status == "no-matched-transition" ? explain(seq) : "-")
+        printf "%u\t%s\t-\t-\t-\t-%s\n", seq, status, detail
     }
 }
