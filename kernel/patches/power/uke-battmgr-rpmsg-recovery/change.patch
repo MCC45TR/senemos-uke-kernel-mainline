@@ -99,7 +99,7 @@
  static void qcom_battmgr_enable_worker(struct work_struct *work)
  {
  	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, enable_work);
-@@ -3480,9 +3528,13 @@
+@@ -3480,19 +3528,29 @@
  		.hdr.type = cpu_to_le32(PMIC_GLINK_NOTIFY),
  		.hdr.opcode = cpu_to_le32(BATTMGR_REQUEST_NOTIFICATION),
  	};
@@ -113,16 +113,21 @@
  	ret = qcom_battmgr_request(battmgr, &req, sizeof(req));
  	mutex_unlock(&battmgr->lock);
  	if (ret)
-@@ -3493,6 +3545,12 @@
+ 		dev_err(battmgr->dev, "failed to request power notifications\n");
+ 	else {
+ 		qcom_battmgr_uke_queue_battery(battmgr);
+-		/* The USB registration uevent may predate GLINK readiness. */
++		/* Published supplies can outlive GLINK teardown and resume. */
  		if (battmgr->variant == QCOM_BATTMGR_UKE &&
- 		    READ_ONCE(battmgr->service_up))
+-		    READ_ONCE(battmgr->service_up))
++		    READ_ONCE(battmgr->service_up)) {
  			power_supply_changed(battmgr->usb_psy);
-+		if (recovered) {
 +			battery = READ_ONCE(battmgr->bat_psy);
 +			if (battery)
 +				power_supply_changed(battery);
-+			dev_info(battmgr->dev, "restored charger RPC after PMIC transport replacement\n");
 +		}
++		if (recovered)
++			dev_info(battmgr->dev, "restored charger RPC after PMIC transport replacement\n");
  		qcom_battmgr_uke_queue_protection_event(battmgr);
  	}
  }

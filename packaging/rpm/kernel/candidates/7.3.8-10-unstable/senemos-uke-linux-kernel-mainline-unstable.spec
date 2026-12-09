@@ -2241,7 +2241,7 @@ echo "df97c9e52df038152c369865eeffc2d1923d3392d2fa111e19532f94061b983c %{SOURCE5
 mkdir "$charge_glink_enqueue_assets"
 tar -xJf "%{SOURCE572}" -C "$charge_glink_enqueue_assets"
 battmgr_recovery_assets=$PWD/native-generated/uke-battmgr-rpmsg-recovery
-echo "87e0f01458498f3a02b800e7cad1b70ce9c7aa92f1ad991df5cbafdcaa479072 %{SOURCE616}" | sha256sum --check --strict
+echo "491d5b09563b8675e349b77a67de7232e574f0bab067284f729631c523dda5e0 %{SOURCE616}" | sha256sum --check --strict
 mkdir "$battmgr_recovery_assets"
 tar -xJf "%{SOURCE616}" -C "$battmgr_recovery_assets"
 mifc_authenticator_assets=$PWD/native-generated/uke-mi-fc2-authenticator-737
