@@ -1,0 +1,56 @@
+name: Kernel development package
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: Main COPR build ID
+        required: true
+        type: string
+      release:
+        description: Uke unstable kernel release
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  x86_64:
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:rawhide
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: dnf -y --setopt=install_weak_deps=False install /usr/bin/curl git-core gnupg2 jq kmod
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build an ARM64 module against the signed development RPM
+        env:
+          COPR_BUILD_ID: ${{ inputs.build_id }}
+          KERNEL_RELEASE: ${{ inputs.release }}
+        run: |
+          set -Eeuo pipefail
+          [[ $(uname -m) == x86_64 && $COPR_BUILD_ID =~ ^[0-9]+$ ]]
+          [[ $KERNEL_RELEASE =~ ^([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)-unstable$ ]]
+          version=${BASH_REMATCH[1]}
+          revision=${BASH_REMATCH[2]}
+          family=senemos-uke-linux-kernel-mainline-unstable
+          project=https://download.copr.fedorainfracloud.org/results/mcc45tr/uke-linux-unstable
+          api=https://copr.fedorainfracloud.org/api_3
+          package=$(curl -qfsSL --proto '=https' --max-time 20 \
+            "$api/build-chroot/built-packages?build_id=$COPR_BUILD_ID&chrootname=fedora-rawhide-aarch64" |
+            jq -er --arg name "$family-devel" --arg version "$version" --arg revision "$revision" '
+              .packages[] | select(.name == $name and .version == $version and .arch == "noarch") |
+              select(.release | test("^" + $revision + "[.]fc[0-9]+$")) |
+              "\(.name)-\(.version)-\(.release).\(.arch).rpm"
+            ')
+          work=$(mktemp -d)
+          curl -qfsSL --proto '=https' --max-time 30 "$project/pubkey.gpg" -o "$work/key.gpg"
+          fingerprint=$(gpg --batch --show-keys --with-colons "$work/key.gpg" |
+            awk -F: '$1 == "fpr" && !found++ {print tolower($10)}')
+          [[ $fingerprint == 2204a661ea630a5303500085538797e72a3e4eca ]]
+          rpmkeys --import "$work/key.gpg"
+          curl -qfsSL --proto '=https' --max-time 100 --max-filesize 100000000 \
+            "$project/fedora-rawhide-aarch64/$COPR_BUILD_ID-$family/$package" -o "$work/$package"
+          rpmkeys -Kv "$work/$package" | tee "$work/signature"
+          grep -E 'Header OpenPGP .*key fingerprint: 2204a661ea630a5303500085538797e72a3e4eca: OK$' "$work/signature"
+          dnf -y --setopt=localpkg_gpgcheck=1 --setopt=install_weak_deps=False install "$work/$package"
+          bash packaging/rpm/kernel/devel/check.sh "/usr/src/kernels/$KERNEL_RELEASE" "$KERNEL_RELEASE"
