@@ -1,0 +1,250 @@
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -412,6 +412,8 @@
+ 	u32 opcode;
+ 	u32 property;
+ 	u32 raw_result;
++	struct pmic_glink_session ready_session;
++	struct pmic_glink_session request_session;
+ 	unsigned long deadline;
+ 	u64 receipt_ns;
+ 	u64 instance_ns;
+@@ -1035,6 +1037,7 @@
+ 	tx->property = shutdown || opcode == BATTMGR_REQUEST_NOTIFICATION ||
+ 		       opcode == BATTMGR_CHG_CTRL_LIMIT_EN ? 0 :
+ 		       le32_to_cpu(request->property);
++	tx->request_session = tx->ready_session;
+ 	generation = tx->generation;
+ 	tx->deadline = jiffies + HZ;
+ 	if (opcode == BATTMGR_CHG_CTRL_LIMIT_EN ||
+@@ -3253,6 +3256,41 @@
+ 		power_supply_unregister(battery);
+ }
+ 
++static bool qcom_battmgr_uke_replacement_session(struct qcom_battmgr *battmgr)
++{
++	struct qcom_battmgr_uke_transaction *tx = &battmgr->transaction;
++
++	lockdep_assert_held(&tx->lock);
++	/* Service-up or a Linux driver rebind alone cannot drain untagged replies. */
++	return tx->request_session.endpoint && tx->request_session.charger &&
++	       tx->ready_session.endpoint && tx->ready_session.charger &&
++	       tx->ready_session.endpoint != tx->request_session.endpoint &&
++	       tx->ready_session.charger != tx->request_session.charger;
++}
++
++static bool qcom_battmgr_uke_recover_session(struct qcom_battmgr *battmgr)
++{
++	struct qcom_battmgr_uke_transaction *tx = &battmgr->transaction;
++	unsigned long flags;
++	bool recovered = false;
++
++	lockdep_assert_held(&battmgr->lock);
++	spin_lock_irqsave(&tx->lock, flags);
++	/* The old waiter has released the request lock before its slot can reopen. */
++	if (tx->desynced && !tx->pending && battmgr->service_up &&
++	    !tx->suspended && !tx->removing &&
++	    qcom_battmgr_uke_replacement_session(battmgr)) {
++		tx->desynced = false;
++		tx->response_len = 0;
++		tx->raw_result = 0;
++		battmgr->error = 0;
++		battmgr->control.invalidation_ns = ktime_get_boottime_ns();
++		recovered = true;
++	}
++	spin_unlock_irqrestore(&tx->lock, flags);
++	return recovered;
++}
++
+ static void qcom_battmgr_enable_worker(struct work_struct *work)
+ {
+ 	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, enable_work);
+@@ -3261,9 +3299,13 @@
+ 		.hdr.type = cpu_to_le32(PMIC_GLINK_NOTIFY),
+ 		.hdr.opcode = cpu_to_le32(BATTMGR_REQUEST_NOTIFICATION),
+ 	};
++	struct power_supply *battery;
++	bool recovered = false;
+ 	int ret;
+ 
+ 	mutex_lock(&battmgr->lock);
++	if (battmgr->variant == QCOM_BATTMGR_UKE)
++		recovered = qcom_battmgr_uke_recover_session(battmgr);
+ 	ret = qcom_battmgr_request(battmgr, &req, sizeof(req));
+ 	mutex_unlock(&battmgr->lock);
+ 	if (ret)
+@@ -3274,6 +3316,9 @@
+ 		if (battmgr->variant == QCOM_BATTMGR_UKE &&
+ 		    READ_ONCE(battmgr->service_up))
+ 			power_supply_changed(battmgr->usb_psy);
++		battery = READ_ONCE(battmgr->bat_psy);
++		if (recovered && battery)
++			power_supply_changed(battery);
+ 		qcom_battmgr_uke_queue_protection_event(battmgr);
+ 	}
+ }
+@@ -3297,6 +3342,8 @@
+ 			battmgr->battery_status_deadline = 0;
+ 		}
+ 		WRITE_ONCE(battmgr->service_up, up);
++		if (up)
++			tx->ready_session = pmic_glink_client_session(battmgr->client);
+ 		wake_initial = up && !battmgr->initial_service_done;
+ 		if (wake_initial)
+ 			smp_store_release(&battmgr->initial_service_done, true);
+@@ -3305,7 +3352,8 @@
+ 			tx->desynced = true;
+ 			complete(&battmgr->ack);
+ 		}
+-		if (up && !tx->desynced && !tx->suspended && !tx->removing) {
++		if (up && !tx->suspended && !tx->removing &&
++		    (!tx->desynced || qcom_battmgr_uke_replacement_session(battmgr))) {
+ 			schedule_work(&battmgr->enable_work);
+ 			if (battmgr->battery_status_pending)
+ 				mod_delayed_work(system_wq, &battmgr->battery_status_work, 0);
+@@ -4256,7 +4304,8 @@
+ 	tx->suspended = false;
+ 	tx->generation++;
+ 	battmgr->battery_status_deadline = 0;
+-	if (battmgr->service_up && !tx->desynced && !tx->removing) {
++	if (battmgr->service_up && !tx->removing &&
++	    (!tx->desynced || qcom_battmgr_uke_replacement_session(battmgr))) {
+ 		schedule_work(&battmgr->enable_work);
+ 		if (battmgr->battery_status_pending)
+ 			mod_delayed_work(system_wq, &battmgr->battery_status_work, 0);
+--- a/drivers/soc/qcom/pmic_glink.c
++++ b/drivers/soc/qcom/pmic_glink.c
+@@ -51,6 +51,8 @@
+ 	/* serializing clients list updates */
+ 	spinlock_t client_lock;
+ 	struct list_head clients;
++	struct rpmsg_device *active_rpdev;
++	struct pmic_glink_session session;
+ };
+ 
+ static struct pmic_glink *__pmic_glink;
+@@ -104,6 +106,13 @@
+ }
+ EXPORT_SYMBOL_GPL(devm_pmic_glink_client_alloc);
+ 
++struct pmic_glink_session pmic_glink_client_session(const struct pmic_glink_client *client)
++{
++	lockdep_assert_held(&client->pg->client_lock);
++	return client->pg->session;
++}
++EXPORT_SYMBOL_GPL(pmic_glink_client_session);
++
+ void pmic_glink_client_register(struct pmic_glink_client *client)
+ {
+ 	struct pmic_glink *pg = client->pg;
+@@ -212,6 +221,8 @@
+ 	struct pmic_glink *pg = dev_get_drvdata(&rpdev->dev);
+ 	unsigned long flags;
+ 
++	if (!pg)
++		return 0;
+ 	if (len < sizeof(*hdr)) {
+ 		dev_warn(pg->dev, "ignoring truncated message\n");
+ 		return 0;
+@@ -220,9 +231,11 @@
+ 	hdr = data;
+ 
+ 	spin_lock_irqsave(&pg->client_lock, flags);
+-	list_for_each_entry(client, &pg->clients, node) {
+-		if (client->id == le32_to_cpu(hdr->owner))
+-			client->cb(data, len, client->priv);
++	if (pg->active_rpdev == rpdev) {
++		list_for_each_entry(client, &pg->clients, node) {
++			if (client->id == le32_to_cpu(hdr->owner))
++				client->cb(data, len, client->priv);
++		}
+ 	}
+ 	spin_unlock_irqrestore(&pg->client_lock, flags);
+ 
+@@ -281,18 +294,24 @@
+ 
+ 	if (new_state != pg->client_state) {
+ 		spin_lock_irqsave(&pg->client_lock, flags);
++		pg->client_state = new_state;
+ 		list_for_each_entry(client, &pg->clients, node)
+ 			client->pdr_notify(client->priv, new_state);
+ 		spin_unlock_irqrestore(&pg->client_lock, flags);
+-		pg->client_state = new_state;
+ 	}
+ }
+ 
+ static void pmic_glink_pdr_callback(int state, char *svc_path, void *priv)
+ {
+ 	struct pmic_glink *pg = priv;
++	unsigned long flags;
+ 
+ 	guard(mutex)(&pg->state_lock);
++	if (state == SERVREG_SERVICE_STATE_UP && pg->pdr_state != state) {
++		spin_lock_irqsave(&pg->client_lock, flags);
++		pg->session.charger++;
++		spin_unlock_irqrestore(&pg->client_lock, flags);
++	}
+ 	pg->pdr_state = state;
+ 
+ 	pmic_glink_state_notify_clients(pg);
+@@ -301,6 +320,7 @@
+ static int pmic_glink_rpmsg_probe(struct rpmsg_device *rpdev)
+ {
+ 	struct pmic_glink *pg;
++	unsigned long flags;
+ 
+ 	guard(mutex)(&__pmic_glink_lock);
+ 	pg = __pmic_glink;
+@@ -313,6 +333,10 @@
+ 
+ 	guard(mutex)(&pg->state_lock);
+ 	pg->ept = rpdev->ept;
++	spin_lock_irqsave(&pg->client_lock, flags);
++	pg->active_rpdev = rpdev;
++	pg->session.endpoint++;
++	spin_unlock_irqrestore(&pg->client_lock, flags);
+ 	if (!pg->pdr_available)
+ 		pg->pdr_state = SERVREG_SERVICE_STATE_UP;
+ 	pmic_glink_state_notify_clients(pg);
+@@ -323,6 +347,7 @@
+ static void pmic_glink_rpmsg_remove(struct rpmsg_device *rpdev)
+ {
+ 	struct pmic_glink *pg;
++	unsigned long flags;
+ 
+ 	guard(mutex)(&__pmic_glink_lock);
+ 	pg = __pmic_glink;
+@@ -330,6 +355,11 @@
+ 		return;
+ 
+ 	guard(mutex)(&pg->state_lock);
++	if (pg->active_rpdev != rpdev)
++		return;
++	spin_lock_irqsave(&pg->client_lock, flags);
++	pg->active_rpdev = NULL;
++	spin_unlock_irqrestore(&pg->client_lock, flags);
+ 	pg->ept = NULL;
+ 	if (!pg->pdr_available)
+ 		pg->pdr_state = SERVREG_SERVICE_STATE_DOWN;
+--- a/include/linux/soc/qcom/pmic_glink.h
++++ b/include/linux/soc/qcom/pmic_glink.h
+@@ -10,6 +10,11 @@
+ struct pmic_glink;
+ struct pmic_glink_client;
+ 
++struct pmic_glink_session {
++	u32 endpoint;
++	u32 charger;
++};
++
+ #define PMIC_GLINK_OWNER_BATTMGR	32778
+ #define PMIC_GLINK_OWNER_USBC		32779
+ #define PMIC_GLINK_OWNER_USBC_PAN	32780
+@@ -42,5 +47,7 @@
+ 						       void (*pdr)(void *, int),
+ 						       void *priv);
+ void pmic_glink_client_register(struct pmic_glink_client *client);
++/* Call only from the client's transport-state notification callback. */
++struct pmic_glink_session pmic_glink_client_session(const struct pmic_glink_client *client);
+ 
+ #endif
