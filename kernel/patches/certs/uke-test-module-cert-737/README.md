@@ -1,4 +1,4 @@
-# Opt-in Uke test module certificate (Linux 7.3.7)
+# Uke test module certificate
 
 Date: 8 December 2026.
 
@@ -19,12 +19,12 @@ Only the public certificate is included.
 | Valid until | 29 November 2029 |
 | SHA-256 fingerprint (DER) | `62:99:27:C1:56:5A:2B:C2:71:85:CF:DD:2A:A2:F5:A3:14:95:2A:1D:1B:2B:A1:28:7F:FD:3F:10:DF:F6:DD:52` |
 
-## Not for default builds
+## Kernel variants
 
-Trusting this certificate lets the key holder sign modules that the kernel
-loads. Enable it only in test builds whose users accept that, never in the
-published default kernel. Use a dedicated test source tree and build directory.
-Keep the resulting kernel and its build artifacts out of release workflows.
+The Uke RPM recipe enables this certificate for kernel releases with the
+`-unstable` suffix. Normal RPM builds omit it. The holder of the matching
+private key can sign modules that those unstable kernels accept. Module signature
+enforcement remains enabled.
 
 ## Change
 
@@ -37,7 +37,8 @@ signing key are unchanged. The wrapper restores the original source bytes with
 a fresh timestamp so an incremental build recompiles the certificate list.
 If forced termination prevents cleanup, discard the test source and outputs.
 
-Invoke `build-with-layer.sh KERNEL_TREE LAYER_DIRECTORY COMMAND [ARG...]`.
+For a manual test build, use a dedicated source tree and build directory, and
+invoke `build-with-layer.sh KERNEL_TREE LAYER_DIRECTORY COMMAND [ARG...]`.
 
 ## Results
 
