@@ -23,7 +23,8 @@ Only the public certificate is included.
 
 Trusting this certificate lets the key holder sign modules that the kernel
 loads. Enable it only in test builds whose users accept that, never in the
-published default kernel.
+published default kernel. Use a dedicated test source tree and build directory.
+Keep the resulting kernel and its build artifacts out of release workflows.
 
 ## Change
 
@@ -32,8 +33,9 @@ and requires exactly one `.incbin "certs/x509_certificate_list"` line in
 `certs/system_certificates.S`. For the wrapped command it adds one
 `.incbin` of `uke-test-cert.der` after that line, so the certificate joins the
 built-in trusted keys. `certs/x509_certificate_list` and the build's own
-signing key are unchanged. The original source file is restored when the
-command exits.
+signing key are unchanged. The wrapper restores the original source bytes with
+a fresh timestamp so an incremental build recompiles the certificate list.
+If forced termination prevents cleanup, discard the test source and outputs.
 
 Invoke `build-with-layer.sh KERNEL_TREE LAYER_DIRECTORY COMMAND [ARG...]`.
 
