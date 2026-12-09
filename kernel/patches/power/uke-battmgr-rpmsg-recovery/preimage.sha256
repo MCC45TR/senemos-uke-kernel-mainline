@@ -1,3 +1,3 @@
-b655c3014f2691a3001e08db75a23ea753af05dcee62fe4dbbd5c2394edd3fae  drivers/power/supply/qcom_battmgr.c
+d895179ab06d841dd86dd4eea9ee168b47a452d5d727662bcf0ec17815fd74c6  drivers/power/supply/qcom_battmgr.c
 28604ce94d6d6c149293eca43a036a42fcf82b43f0db8108b694b46abc28d855  drivers/soc/qcom/pmic_glink.c
 a75c2e5d7635f646856568877af6e780e05e5dce0ee06a46ab14b2c2f3f5f7e7  include/linux/soc/qcom/pmic_glink.h

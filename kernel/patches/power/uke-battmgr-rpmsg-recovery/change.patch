@@ -1,6 +1,6 @@
 --- a/drivers/power/supply/qcom_battmgr.c
 +++ b/drivers/power/supply/qcom_battmgr.c
-@@ -412,6 +412,8 @@
+@@ -466,6 +466,8 @@
  	u32 opcode;
  	u32 property;
  	u32 raw_result;
@@ -9,8 +9,8 @@
  	unsigned long deadline;
  	u64 receipt_ns;
  	u64 instance_ns;
-@@ -807,7 +809,8 @@
- 	bool guarded = obs && obs->kind == UKE_OBSERVE_MIFC;
+@@ -972,7 +974,8 @@
+ 	bool guarded = authentication || (obs && obs->kind == UKE_OBSERVE_MIFC);
  	bool unsent = false;
  	bool admitted_one_shot, oem_status = false, timed_out = false, night_set = false;
 -	int ret;
@@ -18,16 +18,16 @@
 +	int ret, send_ret;
  
  	lockdep_assert_held(&battmgr->lock);
- 	spin_lock_irqsave(&tx->lock, flags);
-@@ -1035,6 +1038,7 @@
- 	tx->property = shutdown || opcode == BATTMGR_REQUEST_NOTIFICATION ||
- 		       opcode == BATTMGR_CHG_CTRL_LIMIT_EN ? 0 :
- 		       le32_to_cpu(request->property);
+ 	if (wide && obs->mifc_reply)
+@@ -1220,6 +1223,7 @@
+ 		tx->property = shutdown || opcode == BATTMGR_REQUEST_NOTIFICATION ||
+ 			       opcode == BATTMGR_CHG_CTRL_LIMIT_EN ? 0 :
+ 			       le32_to_cpu(request->property);
 +	tx->request_session = tx->ready_session;
  	generation = tx->generation;
  	tx->deadline = jiffies + HZ;
  	if (opcode == BATTMGR_CHG_CTRL_LIMIT_EN ||
-@@ -1062,6 +1066,7 @@
+@@ -1247,6 +1251,7 @@
  	} else {
  		ret = pmic_glink_send(battmgr->client, data, len);
  	}
@@ -35,7 +35,7 @@
  	if (ret < 0)
  		goto out_finish;
  	now = jiffies;
-@@ -1069,6 +1074,7 @@
+@@ -1254,6 +1259,7 @@
  	timed_out = !left || !wait_for_completion_timeout(&battmgr->ack, left);
  out_finish:
  	spin_lock_irqsave(&tx->lock, flags);
@@ -43,8 +43,8 @@
  	/* A matching reply may already have been stored before the deadline. */
  	if (timed_out && !tx->response_len)
  		ret = -ETIMEDOUT;
-@@ -1113,6 +1119,13 @@
- 	}
+@@ -1308,6 +1314,13 @@
+ 	tx->mifc_scalar = false;
  	tx->pending = false;
  	battmgr->error = ret;
 +	quarantined = !quarantined && tx->desynced;
@@ -57,7 +57,7 @@
  out_unlock:
  	spin_unlock_irqrestore(&tx->lock, flags);
  	return ret;
-@@ -3253,6 +3266,41 @@
+@@ -3472,6 +3485,41 @@
  		power_supply_unregister(battery);
  }
  
@@ -99,7 +99,7 @@
  static void qcom_battmgr_enable_worker(struct work_struct *work)
  {
  	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr, enable_work);
-@@ -3261,9 +3309,13 @@
+@@ -3480,9 +3528,13 @@
  		.hdr.type = cpu_to_le32(PMIC_GLINK_NOTIFY),
  		.hdr.opcode = cpu_to_le32(BATTMGR_REQUEST_NOTIFICATION),
  	};
@@ -113,7 +113,7 @@
  	ret = qcom_battmgr_request(battmgr, &req, sizeof(req));
  	mutex_unlock(&battmgr->lock);
  	if (ret)
-@@ -3274,6 +3326,12 @@
+@@ -3493,6 +3545,12 @@
  		if (battmgr->variant == QCOM_BATTMGR_UKE &&
  		    READ_ONCE(battmgr->service_up))
  			power_supply_changed(battmgr->usb_psy);
@@ -126,7 +126,7 @@
  		qcom_battmgr_uke_queue_protection_event(battmgr);
  	}
  }
-@@ -3297,6 +3355,8 @@
+@@ -3516,6 +3574,8 @@
  			battmgr->battery_status_deadline = 0;
  		}
  		WRITE_ONCE(battmgr->service_up, up);
@@ -135,7 +135,7 @@
  		wake_initial = up && !battmgr->initial_service_done;
  		if (wake_initial)
  			smp_store_release(&battmgr->initial_service_done, true);
-@@ -3305,7 +3365,8 @@
+@@ -3524,7 +3584,8 @@
  			tx->desynced = true;
  			complete(&battmgr->ack);
  		}
@@ -145,7 +145,7 @@
  			schedule_work(&battmgr->enable_work);
  			if (battmgr->battery_status_pending)
  				mod_delayed_work(system_wq, &battmgr->battery_status_work, 0);
-@@ -4256,7 +4317,8 @@
+@@ -5135,7 +5196,8 @@
  	tx->suspended = false;
  	tx->generation++;
  	battmgr->battery_status_deadline = 0;

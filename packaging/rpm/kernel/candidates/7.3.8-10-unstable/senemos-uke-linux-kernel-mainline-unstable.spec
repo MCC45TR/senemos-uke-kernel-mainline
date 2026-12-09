@@ -2241,7 +2241,7 @@ echo "df97c9e52df038152c369865eeffc2d1923d3392d2fa111e19532f94061b983c %{SOURCE5
 mkdir "$charge_glink_enqueue_assets"
 tar -xJf "%{SOURCE572}" -C "$charge_glink_enqueue_assets"
 battmgr_recovery_assets=$PWD/native-generated/uke-battmgr-rpmsg-recovery
-echo "50defcfd99a7ade4c39d027d43b6af824af6e0c32df45169ce1dd1bf3095aeaa %{SOURCE616}" | sha256sum --check --strict
+echo "87e0f01458498f3a02b800e7cad1b70ce9c7aa92f1ad991df5cbafdcaa479072 %{SOURCE616}" | sha256sum --check --strict
 mkdir "$battmgr_recovery_assets"
 tar -xJf "%{SOURCE616}" -C "$battmgr_recovery_assets"
 mifc_authenticator_assets=$PWD/native-generated/uke-mi-fc2-authenticator-737
@@ -2580,7 +2580,6 @@ bash "$runtime_736_assets/build-with-runtime-layer.sh" "$PWD" %{_uke_out} "$runt
         bash "$manual_pair_temperature_assets/with-manual-pair-temperature.sh" "$PWD" "$manual_pair_temperature_assets" "$manual_pair_assets" \
         bash "$charge_settings_cadence_assets/with-settings-control-cadence.sh" "$PWD" \
         bash "$charge_glink_enqueue_assets/with-charge-glink-enqueue-and-usb-ready.sh" "$PWD" \
-        bash "$battmgr_recovery_assets/build-with-layer.sh" "$PWD" "$battmgr_recovery_assets" \
         bash "$mifc_authenticator_assets/with-uke-mifc-authenticator.sh" "$PWD" -- \
         bash "$mifc_peer_assets/build-with-peer-log.sh" "$PWD" -- \
         bash "$iris_au_slice_assets/with-iris-au-slices.sh" "$PWD" \
@@ -2649,6 +2648,7 @@ bash "$runtime_736_assets/build-with-runtime-layer.sh" "$PWD" %{_uke_out} "$runt
         bash "$display_commit_assets/build-with-display-workqueue.sh" "$PWD" "$display_commit_assets" \
         bash "$camera_led_assets/build-with-camera-led.sh" "$PWD" "$camera_led_assets" \
         "${uke_test_module_cert_build[@]}" \
+        bash "$battmgr_recovery_assets/build-with-layer.sh" "$PWD" "$battmgr_recovery_assets" \
         bash "$uke_pogo_hid_assets/build-with-layer.sh" "$PWD" "$uke_pogo_hid_assets" \
         bash "$uke_devel_assets/build-with-devel.sh" "$PWD" %{_uke_out} '%{krel}' %{_uke_devel} \
         env UKE_CAMSS_MANAGER_REFERENCE=1 bash "$unified_proof_assets/packaging/rpm/kernel/with-unified-boot-proof.sh" boot-recipe/src/boot/build-payload.sh "$PWD" %{_uke_out} %{uke_boot_userspace}/base '%{krel}' "$jobs" fs19xx-vi-diagnostic
