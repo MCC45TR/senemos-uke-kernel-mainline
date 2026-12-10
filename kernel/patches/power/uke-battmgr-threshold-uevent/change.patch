@@ -1,0 +1,12 @@
+--- a/drivers/power/supply/qcom_battmgr_uke_control.h
++++ b/drivers/power/supply/qcom_battmgr_uke_control.h
+@@ -1058,6 +1058,9 @@
+ 	int ret;
+ 
+ 	ret = qcom_battmgr_uke_settings_read_mode(battmgr, &result, NULL, true);
++	/* A changed settings epoch leaves this optional property without a value. */
++	if (ret == -ESTALE)
++		return -ENODATA;
+ 	if (!ret)
+ 		value->intval = prop == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ?
+ 			(result.enabled ? result.start : 0) : (result.enabled ? result.end : 100);
