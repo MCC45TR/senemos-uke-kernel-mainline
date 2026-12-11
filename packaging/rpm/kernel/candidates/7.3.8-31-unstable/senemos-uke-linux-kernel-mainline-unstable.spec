@@ -2485,7 +2485,7 @@ printf '%%s  %%s\n' '2720e561d27b23980c6f2fa3e71d3e1b5c77028d29bdd335bdf8b7694a4
 tar -xJf "%{SOURCE637}" -C "$PWD/native-generated"
 (cd "$video_scanout_pins_assets"; sha256sum -c --strict SHA256SUMS)
 dp_hpd_stability_assets=$PWD/native-generated/uke-dp-hpd-stability-738
-printf '%%s  %%s\n' ffe882957fd5aa94be6624d5d1fd041fa1e05030b2fc48a8a1d26547ba1e8c8b "%{SOURCE639}" | sha256sum -c --strict
+printf '%%s  %%s\n' 69f47f629c31245e2723a2e83dfc6a38d577fbfd0850bf8f28e87b5bd2057e68 "%{SOURCE639}" | sha256sum -c --strict
 tar -xJf "%{SOURCE639}" -C "$PWD/native-generated"
 (cd "$dp_hpd_stability_assets"; sha256sum -c --strict SHA256SUMS)
 nt36532_retry_watchdog_assets=$PWD/native-generated/uke-nt36532-retry-watchdog-738
@@ -4166,7 +4166,7 @@ jq -e --argjson normal_parent '%{normal_parent_copr}' --arg abi '%{krel}' --arg 
     | .publication += {o82_private_balance_archive_sha256:"4737b120c68bc38eb7aae7c90043ccfa43b437368bca87c6c8b9bc0de1482ba6",o82_private_balance_parent_copr:11474945}
     | .publication += {video_scanout_pins_archive_sha256:"2720e561d27b23980c6f2fa3e71d3e1b5c77028d29bdd335bdf8b7694a4a8473",video_scanout_pins_parent_copr:11475491}
     | .publication += {iris_ddr_continuity_archive_sha256:"ba4ce469963520f0d731e3a5b2164fe01b494d0df2cfde496155256700adddd5",iris_ddr_continuity_parent_copr:11475933}
-    | .publication += {dp_hpd_stability_archive_sha256:"ffe882957fd5aa94be6624d5d1fd041fa1e05030b2fc48a8a1d26547ba1e8c8b",dp_hpd_stability_parent_copr:11476311}
+    | .publication += {dp_hpd_stability_archive_sha256:"69f47f629c31245e2723a2e83dfc6a38d577fbfd0850bf8f28e87b5bd2057e68",dp_hpd_stability_parent_copr:11476311}
     | .publication += {nt36532_retry_watchdog_archive_sha256:"c74ac0b00c3aae798c648990a2f886107d41542377db730e0b496c63be37adb6"}
     | .publication += {o82_ambient_sdr_resume_ms:30000,o82_ambient_sdr_resume_archive_sha256:"d130016f423d0b5917d67aa0458f42f974272d0d39173a1c3292c5d55767c5de"}
     | .publication += {o82_fitted_modes:["2000x1335","2400x1602"],o82_fitted_aspect_ratio:"400:267",o82_fitted_aspect_archive_sha256:"c56b6b73978052cfe26be1b76d0d92fe1663ec0b893b4838b7c3dadd67b0011c"}
