@@ -27,11 +27,14 @@ ld.lld -r -o "$tmp/q6apm.o" "${members[@]}"
 llvm-nm "$tmp/q6apm.o" > "$tmp/check.nm"
 grep -E ' T uke_fs19xx_pal_encode$' "$tmp/check.nm"
 grep -E ' U uke_fs19xx_pal_check_send$' "$tmp/check.nm"
-llvm-nm -u "$p/uke_fs19xx_pal.o" > "$tmp/extern.nm"
+llvm-nm -u "$p/uke_fs19xx_pal.o" "$p/uke_fs19xx_pal_input.o" > "$tmp/extern.nm"
 if grep -E '(memcpy|memmove|alloc|panic|printk|schedule|mutex|sleep)' "$tmp/extern.nm"; then
     exit 1
 fi
 llvm-nm "$p/snd-q6apm.ko" > "$tmp/module.nm"
+grep -E ' [tT] uke_fs19xx_pal_input$' "$tmp/module.nm"
+grep -E ' [tT] fs19xx_pal_get$' "$tmp/module.nm"
+grep -aqF 'FS19xx PAL Input Format' "$p/snd-q6apm.ko"
 grep -Eq ' [tT] q6apm_fs19xx_prepare$' "$tmp/module.nm"
 if grep -E 'uke_fs19xx_pal_(check_send|encode)' "$tmp/module.nm"; then
     exit 1

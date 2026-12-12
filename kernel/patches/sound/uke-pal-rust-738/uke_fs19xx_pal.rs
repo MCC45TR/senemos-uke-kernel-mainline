@@ -3,22 +3,8 @@
 //! FourSemi playback calibration for the Uke Q6APM in-band SET_CFG buffer.
 //! No PCM access, retained state, or transport. The caller owns DSP admission.
 
-#[repr(C)]
-struct Record {
-    q12: [u8; 4],
-    reserved: [u8; 20],
-}
-
-const _: () = assert!(core::mem::size_of::<Record>() == 24);
-const _: () = assert!(core::mem::align_of::<Record>() == 1);
-
-impl Record {
-    #[inline(always)]
-    fn valid(&self) -> bool {
-        let r = u32::from_le_bytes(self.q12);
-        (0x2000..=0x32000).contains(&r) && self.reserved == [0; 20]
-    }
-}
+#[path = "uke_fs19xx_pal_fields.rs"]
+mod fields;
 
 /// Fill the final 36-byte body and its four alignment bytes in place.
 ///
@@ -42,14 +28,10 @@ pub unsafe extern "C" fn uke_fs19xx_pal_encode(
         return false;
     }
 
-    // SAFETY: The caller establishes the array lengths and lifetime above.
-    // Record and the packet words have byte alignment and no invalid bit patterns.
-    let [a, b, c, d] = unsafe { &*records.cast::<[Record; 4]>() };
-    // SAFETY: The four masks are aligned u32 fields in the locked state.
-    let masks = unsafe { &*positions.cast::<[u32; 4]>() };
-    if *masks != [2, 1, 8, 4] || !a.valid() || !b.valid() || !c.valid() || !d.valid() {
+    // SAFETY: The locked, immutable input arrays satisfy the contract above.
+    let Some([a, b, c, d]) = (unsafe { fields::checked(positions, records) }) else {
         return false;
-    }
+    };
 
     // Reserve before publication. A timeout cannot establish non-delivery.
     // Graph close or reprovisioning must never clear this byte.

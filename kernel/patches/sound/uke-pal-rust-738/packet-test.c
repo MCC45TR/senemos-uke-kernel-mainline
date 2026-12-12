@@ -10,7 +10,7 @@ typedef uint8_t u8;
 struct q6apm_fs19xx {
 	struct uke_fs19xx_state data;
 	void *owner;
-	bool removing, lock;
+	bool removing, lock, admitted;
 	u8 pal_attempted;
 };
 struct q6apm { struct q6apm_fs19xx *fs19xx; };
@@ -135,6 +135,66 @@ static void reset_fixture(void)
 	reusable = true;
 }
 
+/* Model just the control's lock and visibility boundary. */
+struct snd_soc_component { struct q6apm *dev; };
+struct snd_kcontrol { struct snd_soc_component *chip; };
+struct snd_ctl_elem_value {
+	struct { struct { unsigned int item[1]; } enumerated; } value;
+};
+static bool rawio;
+static struct { bool faulted; } fs19xx_guard;
+#define snd_kcontrol_chip(k) ((k)->chip)
+#define dev_get_drvdata(d) (d)
+#define capable(cap) rawio
+#define spin_lock_irqsave(lock, flags) ((flags) = 1)
+#define spin_unlock_irqrestore(lock, flags) assert((flags) == 1)
+#include "input.inc"
+
+static void expect_format(unsigned int expected)
+{
+	struct snd_soc_component component = { &apm };
+	struct snd_kcontrol ctl = { &component };
+	struct snd_ctl_elem_value value;
+
+	memset(&value, 0xa5, sizeof(value));
+	assert(!fs19xx_pal_get(&ctl, &value));
+	assert(value.value.enumerated.item[0] == expected);
+	assert(!allocated && !sent && !oob && !fs.pal_attempted);
+}
+
+static void exercise_input(void)
+{
+	reset_fixture();
+	fs.admitted = true;
+	rawio = false;
+	expect_format(0);
+	rawio = true;
+	expect_format(2);
+	fs.data.status = UKE_FS_PREPARED;
+	expect_format(2);
+	fs.data.status = UKE_FS_RUNNING;
+	expect_format(2);
+	fs19xx_guard.faulted = true;
+	expect_format(0);
+	fs19xx_guard.faulted = false;
+	fs.removing = true;
+	expect_format(0);
+	fs.removing = false;
+	fs.admitted = false;
+	expect_format(0);
+	fs.admitted = true;
+	fs.data.status = UKE_FS_STAGING;
+	expect_format(0);
+	fs.data.status = UKE_FS_FAULT;
+	expect_format(0);
+	fs.data.status = UKE_FS_READY;
+	fs.data.calibrated = false;
+	expect_format(0);
+	fs.data.calibrated = true;
+	fs.data.positions[3] = 1;
+	expect_format(1);
+}
+
 static int submit(void)
 {
 	return q6apm_fs19xx_prepare(&graph);
@@ -145,6 +205,7 @@ void exercise_prepare(void)
 	const u32 rx = UKE_FS19XX_RX_IID, id = UKE_FS19XX_RE25_PARAM;
 	const u8 *data = fs.data.re25;
 	const size_t len = sizeof(fs.data.re25);
+	exercise_input();
 
 	reset_fixture();
 	reusable = false;

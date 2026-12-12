@@ -1,23 +1,22 @@
-# Uke FS19xx playback calibration encoder
+# Uke FS19xx playback calibration
 
-This kernel source layer provides a build-only Q6APM integration check.
-It adds no device interface or userspace component. The shipped Q6APM
-object list and speaker gain policy stay unchanged.
-
-The Rust entry point borrows four host positions and four 24-byte records
-while the existing provisioning mutex is held. It writes directly into
-the in-band parameter body, with 36 payload bytes and four alignment bytes.
-The caller owns the packet allocation, synchronous submission and erasure.
-The encoder reserves one attempt per APM object before publication.
-A new graph, a new host transaction or a timeout cannot renew that attempt.
+The read-only ALSA control `FS19xx PAL Input Format` checks four staged
+position masks and four 24-byte host records. A privileged read returns
+`Compatible` or `Incompatible` for valid runtime states. The control returns
+`Unavailable` without CAP_SYS_RAWIO, during staging, on removal or after a
+fault. The Rust check borrows the records under the provisioning mutex and
+returns a boolean. It has no PCM callback, DSP transport or userspace service.
+The result cannot qualify speaker gain or confirm DSP calibration.
 
 Use `packaging/rpm/kernel/include-pal-rust.sh PARENT_SPEC SOURCES NEW_SPEC`
-to add the source to a cumulative 7.3.8 recipe. The build runs the synthetic
-packet tests and compiles two isolated Kbuild objects. A relocatable link
-uses the Q6APM member list and an unresolved test transport. The package
-check rejects either candidate symbol in the production module.
+to add the source to a cumulative 7.3.8 recipe. The build tests the control
+and a separate 36-byte encoder using synthetic records. The encoder writes
+the parameter and its four alignment bytes directly into the test packet.
+The candidate caller owns allocation, synchronous submission and erasure.
+It reserves one attempt per APM object before publication.
 
-Live integration requires an authenticated DSP lifetime, prior trim,
-physical channel binding and independent verification of the applied
-references and protection behavior. An APM object alone establishes none
-of these properties. The layer exposes no runtime switch.
+A relocatable link checks the candidate against the Q6APM member list with
+an unresolved test transport. The module checks require the reader and
+reject the encoder and test transport. Live submission requires an
+authenticated DSP lifetime, prior trim, physical channel binding and
+independent verification of the applied references and protection behavior.

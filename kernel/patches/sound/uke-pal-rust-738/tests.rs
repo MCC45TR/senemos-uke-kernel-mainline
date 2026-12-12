@@ -2,6 +2,8 @@
 
 #[path = "uke_fs19xx_pal.rs"]
 mod pal;
+#[path = "uke_fs19xx_pal_input.rs"]
+mod input;
 
 extern "C" {
     fn exercise_prepare();
@@ -23,6 +25,10 @@ fn check(masks: [u32; 4], input: [u8; 96], expected: Option<[u32; 4]>) {
     let mut dst = [0xa5; 42];
     src[1..97].copy_from_slice(&input);
     let before = src;
+    // SAFETY: The live reader sees the same fixed-size, valid inputs.
+    let matches = unsafe { input::uke_fs19xx_pal_input(masks.as_ptr(), src[1..].as_ptr()) };
+    assert_eq!(matches, expected.is_some());
+    assert_eq!(src, before);
     let mut attempted = 0;
     // SAFETY: Inputs are valid, destinations are disjoint and both byte
     // buffers have one extra byte at each end to check for overruns.

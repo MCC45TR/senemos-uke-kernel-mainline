@@ -1,2 +1,5 @@
 9fb47ba3402b0b9cb7cbf4708317cf708673c7f7c822083c15692a5d3d733c15  sound/soc/qcom/qdsp6/uke-fs19xx-pal-runtime.c
-6cc74aae3441e340305c0ae091617a9e3a4f7251876b8d4f98d40151bd1712f6  sound/soc/qcom/qdsp6/uke_fs19xx_pal.rs
+27ddb1e1bc9e89f37928b45ff40da209797040ac1fecde12a989c8d4cd6a4eae  sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+7dabe643e8efb511bdba8e67d34f3b6f50a1120664e37638e328575e19f402bb  sound/soc/qcom/qdsp6/uke_fs19xx_pal.rs
+df5b1487a67511e58c892cd16ff8074f1de98d94c688070e8434ec4d9d4707cf  sound/soc/qcom/qdsp6/uke_fs19xx_pal_fields.rs
+ad21dd2d8f265a7cd8f497b614831fbf2bb73acd98690543f5e21c5ef9be240b  sound/soc/qcom/qdsp6/uke_fs19xx_pal_input.rs

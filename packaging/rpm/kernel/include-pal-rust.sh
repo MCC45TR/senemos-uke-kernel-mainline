@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Add the isolated FS19xx check to the cumulative kernel build.
+# Add the FS19xx reader and isolated packet check to the cumulative kernel build.
 set -Eeuo pipefail
 export LC_ALL=C
 [[ $# == 3 ]] || { echo "Usage: $0 PARENT_SPEC SOURCES NEW_SPEC" >&2; exit 2; }
