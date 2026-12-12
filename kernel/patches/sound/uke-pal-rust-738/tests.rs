@@ -164,3 +164,44 @@ fn compare_whole_model_tuples_in_place() {
         }
     }
 }
+
+#[test]
+fn distinguish_temperature_consistency_from_equality() {
+    let check = |host: u32, reference: u32, estimate: u32, temp: i32, coeff: u32| {
+        let staged = records([host; 4]);
+        let mut preset = [0u8; 5360];
+        let mut reply = records([estimate; 4]);
+        for i in 0..4 {
+            let at = 2988 + 588 * i;
+            preset[at..at + 4].copy_from_slice(&reference.to_le_bytes());
+            preset[at - 12..at - 8].copy_from_slice(&coeff.to_le_bytes());
+            reply[24 * i + 4..24 * i + 8].copy_from_slice(&temp.to_le_bytes());
+        }
+        // SAFETY: All inputs have the fixed lengths and live through the comparison.
+        unsafe {
+            input::uke_fs19xx_pal_model(
+                MASKS.as_ptr(),
+                staged.as_ptr(),
+                preset.as_ptr(),
+                reply.as_ptr(),
+            )
+        }
+    };
+    const T: i32 = 102400;
+    assert_eq!(check(31000, 30000, 31000, T, 257), 0x202);
+    assert_eq!(check(31000, 30000, 30000, T, 257), 0x303);
+    assert_eq!(check(31000, 30000, 30001, T, 257), 0x301);
+    assert_eq!(check(31000, 30000, 30999, T - 255, 257), 0x201);
+    assert_eq!(check(31000, 30000, 29999, T - 255, 257), 0x301);
+    assert_eq!(check(29999, 30000, 30000, T, 257), 0x403);
+    assert_eq!(check(29999, 30000, 30000, T - 1, 257), 0x103);
+    assert_eq!(check(30000, 30000, 30000, T, 257), 0x404);
+    assert_eq!(check(31000, 30000, 30000, i32::MAX, 257), 0x103);
+    assert_eq!(check(31000, 30000, 30000, i32::MIN, 257), 0x103);
+    assert_eq!(check(31000, 30000, 30000, T, 0), 3);
+    assert_eq!(check(31000, 30000, 30000, T, 256), 3);
+    assert_eq!(check(31000, 0, 31000, T, 257), 2);
+    assert_eq!(check(31000, 30000, 0x80000, T, 257), 1);
+    assert_eq!(check(8192, 30000, 65536, T, 257), 1);
+    assert_eq!(check(8192, 30000, 65535, T, 257), 0x101);
+}

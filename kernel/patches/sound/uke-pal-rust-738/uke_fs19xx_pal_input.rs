@@ -19,7 +19,7 @@ pub unsafe extern "C" fn uke_fs19xx_pal_input(positions: *const u32, records: *c
 }
 
 /// Compare the four current coil estimates with two independent tuples.
-/// Return only an aggregate category. A match cannot attest an earlier SET.
+/// Return two aggregate categories. A match cannot attest an earlier SET.
 ///
 /// # Safety
 ///
@@ -52,18 +52,43 @@ pub unsafe extern "C" fn uke_fs19xx_pal_model(
     // pinned tuning block. Each reference is the word at lane offset 244.
     const BASE: usize = 2744 + 244;
     const STRIDE: usize = 588;
-    let r0 = word(sample, 0);
-    let r1 = word(sample, 24);
-    let r2 = word(sample, 48);
-    let r3 = word(sample, 72);
-    let staged = (r0 == u32::from_le_bytes(a.q12))
-        & (r1 == u32::from_le_bytes(b.q12))
-        & (r2 == u32::from_le_bytes(c.q12))
-        & (r3 == u32::from_le_bytes(d.q12));
-    let generic = (r0 == word(preset, BASE))
-        & (r1 == word(preset, BASE + STRIDE))
-        & (r2 == word(preset, BASE + 2 * STRIDE))
-        & (r3 == word(preset, BASE + 3 * STRIDE));
+    // The low byte reports equality. The high byte compares temperatures
+    // computed with the two possible reference sets. Each byte carries
+    // one valid bit and two agreement bits until all lanes are checked.
+    #[inline(always)]
+    fn lane(sample: &[u8], preset: &[u8], i: usize, host: u32) -> u32 {
+        let r = word(sample, i * 24);
+        let measured = word(sample, i * 24 + 4) as i32;
+        let reference = word(preset, BASE + i * STRIDE);
+        let coefficient = word(preset, BASE + i * STRIDE - 12);
+        let direct = 1 | (u32::from(r == host) << 1) | (u32::from(r == reference) << 2);
+
+        // The fitted signed calculation shifts R by 12. Stay within its
+        // positive input and non-wrapping product domain for both ratios.
+        // Only the authenticated profile with coefficient 257 is supported.
+        if coefficient != 257
+            || !(1..=0x7ffff).contains(&r)
+            || !(0x2000..=0x32000).contains(&reference)
+        {
+            return direct;
+        }
+        let Some(x) = (r << 12).checked_div(host) else {
+            return direct;
+        };
+        let y = (r << 12) / reference;
+        if x >= 32768 || y >= 32768 {
+            return direct;
+        }
+        // 65535 = 257 * 255. Evaluate the integer quotient before
+        // subtracting the unity ratio, including below the baseline.
+        let fits = |q: u32| measured == 102400 + 255 * (q as i32 - 4096);
+        direct | (1 << 8) | (u32::from(fits(x)) << 9) | (u32::from(fits(y)) << 10)
+    }
+
+    let flags = lane(sample, preset, 0, u32::from_le_bytes(a.q12))
+        & lane(sample, preset, 1, u32::from_le_bytes(b.q12))
+        & lane(sample, preset, 2, u32::from_le_bytes(c.q12))
+        & lane(sample, preset, 3, u32::from_le_bytes(d.q12));
     // ALSA order is unavailable, neither, staged only, preset only, both.
-    1 + u32::from(staged) + 2 * u32::from(generic)
+    (flags & 0x101) + ((flags & 0x606) >> 1)
 }

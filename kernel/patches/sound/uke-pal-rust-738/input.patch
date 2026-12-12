@@ -17,7 +17,7 @@
  	fs->bsg_demand = false;
  	fs->bsg_voltage_uv = 0;
  	cancel_delayed_work(&fs->bsg_work);
-@@ -506,6 +509,98 @@
+@@ -506,6 +509,103 @@
  	return 0;
  }
  #include "uke-fs19xx-enable-control.h"
@@ -80,7 +80,7 @@
 +
 +static int fs19xx_model_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *info)
 +{
-+	return snd_ctl_enum_info(info, 1, ARRAY_SIZE(fs19xx_model_names), fs19xx_model_names);
++	return snd_ctl_enum_info(info, 2, ARRAY_SIZE(fs19xx_model_names), fs19xx_model_names);
 +}
 +
 +static int fs19xx_model_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
@@ -91,16 +91,21 @@
 +	unsigned long flags;
 +
 +	value->value.enumerated.item[0] = 0;
++	value->value.enumerated.item[1] = 0;
 +	if (!fs || !capable(CAP_SYS_RAWIO))
 +		return 0;
 +	guard(mutex)(&fs->lock);
 +	if (fs->removing || !fs->owner || !fs->admitted || !fs->data.calibrated ||
-+	    fs->data.status != UKE_FS_RUNNING || fs->model_match >= ARRAY_SIZE(fs19xx_model_names))
++	    fs->data.status != UKE_FS_RUNNING ||
++	    (fs->model_match & 0xff) >= ARRAY_SIZE(fs19xx_model_names) ||
++	    (fs->model_match >> 8) >= ARRAY_SIZE(fs19xx_model_names))
 +		return 0;
 +	spin_lock_irqsave(&fs19xx_guard_lock, flags);
 +	if (uke_fs_guard_running(&fs19xx_guard) &&
-+	    fs->model_generation == fs19xx_guard.generation)
-+		value->value.enumerated.item[0] = fs->model_match;
++	    fs->model_generation == fs19xx_guard.generation) {
++		value->value.enumerated.item[0] = fs->model_match & 0xff;
++		value->value.enumerated.item[1] = fs->model_match >> 8;
++	}
 +	spin_unlock_irqrestore(&fs19xx_guard_lock, flags);
 +	return 0;
 +}
@@ -116,7 +121,7 @@
  static const struct snd_kcontrol_new fs19xx_controls[] = {
  	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = UKE_FS19XX_CONTROL,
  	  /* alsactl must not serialize a zero readback and replay it over READY. */
-@@ -528,6 +623,10 @@
+@@ -528,6 +628,10 @@
  	/* Preserve the card probe outcome if the additional diagnostic is unavailable. */
  	if (!ret && apm->fs19xx->admitted)
  		snd_soc_add_component_controls(component, &fs19xx_bsg_control, 1);

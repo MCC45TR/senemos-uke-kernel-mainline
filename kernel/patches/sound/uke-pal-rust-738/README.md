@@ -24,13 +24,20 @@ independent verification of the applied references and protection behavior.
 ## Comparing the last coil estimates
 
 During protected playback, a privileged read of the existing
-`FS19xx DSP Coil Temperature Q12` control compares its four resistance
-estimates with the staged references and the authenticated preset in the
-same order. `FS19xx Last Coil Match` returns only `Staged only`,
-`Preset only`, `Both` or `Neither`. Reading the comparison sends no
-DSP request. `Unavailable` covers the absence of a valid sample, insufficient
-privileges, an inactive graph, a failed read or a protection fault.
+`FS19xx DSP Coil Temperature Q12` control updates two aggregate results
+in `FS19xx Last Coil Match` in this order.
 
-A coil estimate can change with model history. An exact match is a
-point-in-time comparison. It cannot identify the first calibration
-command, establish trim or authorize a volume increase.
+1. The first compares all four resistance estimates with the staged
+   references and with the authenticated preset in the same order.
+2. The second compares all four temperatures with the stock integer
+   equation evaluated on each estimate for each set of references.
+   An unsupported coefficient or arithmetic range disables this result.
+
+Each result is `Staged only`, `Preset only`, `Both` or `Neither`.
+Reading the comparison sends no DSP request. Both items report
+`Unavailable` without a valid sample, sufficient privileges and a live
+protected graph. Failed reads and protection faults invalidate the result.
+
+Estimates can change with model history and different references can
+produce identical temperatures. The results cannot identify the first
+calibration command, establish trim or authorize a volume increase.

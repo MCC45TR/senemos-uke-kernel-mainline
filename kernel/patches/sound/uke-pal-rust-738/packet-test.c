@@ -145,7 +145,7 @@ static void reset_fixture(void)
 struct snd_soc_component { struct q6apm *dev; };
 struct snd_kcontrol { struct snd_soc_component *chip; unsigned long private_value; };
 struct snd_ctl_elem_value {
-	struct { struct { unsigned int item[1]; } enumerated; struct { long value[9]; } integer; } value;
+	struct { struct { unsigned int item[2]; } enumerated; struct { long value[9]; } integer; } value;
 };
 static bool rawio;
 static struct { bool faulted; int mode; uke_fs_generation generation; } fs19xx_guard;
@@ -198,7 +198,7 @@ static int q6apm_fs19xx_read_coil(struct q6apm *a, struct uke_rb_coil *out,
 }
 
 #include "model.inc"
-static void expect_match(unsigned int expected)
+static void expect_match(unsigned int expected, unsigned int thermal)
 {
 	struct snd_soc_component component = { &apm };
 	struct snd_kcontrol ctl = { .chip = &component };
@@ -207,6 +207,7 @@ static void expect_match(unsigned int expected)
 
 	assert(!fs19xx_model_get(&ctl, &value));
 	assert(value.value.enumerated.item[0] == expected);
+	assert(value.value.enumerated.item[1] == thermal);
 	assert(reads == before && !allocated && !sent && !oob && !fs.pal_attempted);
 }
 
@@ -225,12 +226,13 @@ static void exercise_model(void)
 	uke_rb_put(wire + 4, UKE_FS19XX_RX_IID);
 	uke_rb_put(wire + 8, UKE_RB_COIL_PARAMETER);
 	uke_rb_put(wire + 12, 96);
-	expect_match(0);
+	expect_match(0, 0);
 	for (unsigned int mask = 0; mask < 16; mask++) {
 		for (int lane = 0; lane < 4; lane++) {
 			u32 staged = uke_rb_word(fs.data.re25 + 24 * lane);
 			u32 preset = 0x5000U + lane;
 			uke_rb_put(fs.data.tuning + 2988 + 588 * lane, preset);
+			uke_rb_put(fs.data.tuning + 2976 + 588 * lane, 257);
 			uke_rb_put(wire + 20 + 24 * lane, mask & (1U << lane) ? staged : preset);
 			uke_rb_put(wire + 24 + 24 * lane, 102400U + lane);
 		}
@@ -238,32 +240,34 @@ static void exercise_model(void)
 		assert(value.value.integer.value[0] == 1);
 		for (int lane = 0; lane < 4; lane++)
 			assert(value.value.integer.value[lane + 1] == 102400 + lane);
-		expect_match(mask == 0 ? 3 : mask == 15 ? 2 : 1);
+		expect_match(mask == 0 ? 3 : mask == 15 ? 2 : 1, 1);
 	}
 	assert(reads == 16);
 	for (int i = 0; i < 4; i++)
 		uke_rb_put(fs.data.tuning + 2988 + 588 * i, uke_rb_word(fs.data.re25 + 24 * i));
+	for (int i = 0; i < 4; i++)
+		uke_rb_put(wire + 24 + 24 * i, 102400);
 	assert(!fs19xx_temperature_get(&ctl, &value));
-	expect_match(4);
+	expect_match(4, 4);
 	rawio = false;
-	expect_match(0);
+	expect_match(0, 0);
 	rawio = true;
 	fs19xx_guard.faulted = true;
-	expect_match(0);
+	expect_match(0, 0);
 	fs19xx_guard.faulted = false;
 	fs19xx_guard.generation++;
-	expect_match(0);
+	expect_match(0, 0);
 	change_generation = true;
 	assert(!fs19xx_temperature_get(&ctl, &value));
 	assert(!value.value.integer.value[0]);
-	expect_match(0);
+	expect_match(0, 0);
 	change_generation = false;
 	assert(!fs19xx_temperature_get(&ctl, &value));
-	expect_match(4);
+	expect_match(4, 4);
 	uke_rb_put(wire + 16, 1);
 	assert(!fs19xx_temperature_get(&ctl, &value));
 	assert(!value.value.integer.value[0]);
-	expect_match(0);
+	expect_match(0, 0);
 	uke_rb_put(wire + 16, 0);
 
 	h = begin_coil(&q);
@@ -273,7 +277,7 @@ static void exercise_model(void)
 	h.token--;
 	h.packet_bytes += 4;
 	assert(uke_rb_observe(&q, &h, wire, 120, &fs.data) && !q.error);
-	assert(q.temperature.coil.model_match == 4);
+	assert(q.temperature.coil.model_match == 0x404);
 	for (int n = 0; n < 116; n++) {
 		h = begin_coil(&q);
 		h.packet_bytes = 24 + n;
@@ -283,18 +287,18 @@ static void exercise_model(void)
 	fs.data.re25[95] = 1;
 	assert(!fs19xx_temperature_get(&ctl, &value));
 	assert(value.value.integer.value[0] == 1);
-	expect_match(0);
+	expect_match(0, 0);
 	fs.data.re25[95] = 0;
 	assert(!fs19xx_temperature_get(&ctl, &value));
-	expect_match(4);
+	expect_match(4, 4);
 	fs.data.status = UKE_FS_READY;
-	expect_match(0);
+	expect_match(0, 0);
 	fs.data.status = UKE_FS_RUNNING;
 	fs.removing = true;
-	expect_match(0);
+	expect_match(0, 0);
 	fs.removing = false;
 	fs.owner = NULL;
-	expect_match(0);
+	expect_match(0, 0);
 }
 
 static void expect_format(unsigned int expected)
