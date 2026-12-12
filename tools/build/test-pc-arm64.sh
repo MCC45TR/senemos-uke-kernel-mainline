@@ -3,6 +3,10 @@
 # Exercise ownership, interruption recovery and replacement using a tiny fixture.
 set -Eeuo pipefail
 here=$(dirname "$(realpath -e "$0")")
+if [[ $# == 2 ]]; then
+    fixture=$(realpath -e "$2")
+    (cd "$fixture"; sha256sum --strict --quiet -c SHA256SUMS)
+fi
 scratch=$(mktemp -d "${1:-$PWD}/pc-arm64-test.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 cd "$scratch"
@@ -25,12 +29,23 @@ for arg; do
             mkdir -p "$out"/{arch/arm64/boot/dts/qcom,certs}
             touch "$out"/{vmlinux,System.map,Module.symvers,certs/signing_key.x509}
             touch "$out/arch/arm64/boot/dts/qcom/sm7675-xiaomi-uke.dtb"
+            if [[ -n ${RPM_FIXTURE:-} ]]; then
+                cp "$RPM_FIXTURE"/{Image,sm7675-xiaomi-uke.dtb} "$out/arch/arm64/boot/"
+                mv "$out/arch/arm64/boot/sm7675-xiaomi-uke.dtb" "$out/arch/arm64/boot/dts/qcom/"
+                cp "$RPM_FIXTURE"/{System.map,Module.symvers} "$out/"
+                cp "$RPM_FIXTURE/signing_key.x509" "$out/certs/"
+                exit
+            fi
             echo "$BUILD" >"$out/arch/arm64/boot/Image" ;;
     esac
 done
 if [[ -n ${dest:-} ]]; then
     dir=$dest/lib/modules/7.3.8-uke-local/kernel
     mkdir -p "$dir"
+    if [[ -n ${RPM_FIXTURE:-} ]]; then
+        tar --zstd -xf "$RPM_FIXTURE/modules.tar.zst" -C "$dest"
+        exit
+    fi
     touch "$dir/test.ko"
 fi
 MAKE
@@ -38,7 +53,7 @@ printf '%s\n' '#!/usr/bin/bash' 'echo "Machine: AArch64"' >bin/llvm-readelf
 chmod +x bin/*
 export PATH="$PWD/bin:$PATH" BUILD=first JOBS=1
 state=$PWD/.senemos-arm64
-run() { "$here/pc-arm64.sh" linux seed "$PWD"; }
+run() { "$here/pc-arm64.sh" linux seed "$PWD" --image-only; }
 reject() {
     if run >refusal 2>&1; then echo 'Unexpected success' >&2; exit 1; fi
     grep -Fq "$1" refusal
@@ -74,3 +89,23 @@ grep -Fxq second "$state/latest/Image"
 grep -Fxq preserve outside/sentinel
 (cd "$state/latest"; sha256sum --strict --quiet -c SHA256SUMS)
 echo 'Local build storage tests passed'
+if [[ -n ${fixture:-} ]]; then
+    # Run the default publication flow using the previous real Kbuild outputs.
+    cp "$fixture/config" seed
+    RPM_FIXTURE=$fixture "$here/pc-arm64.sh" linux seed "$PWD"
+    rpms=$state/latest/rpms
+    (cd "$rpms"; sha256sum --strict --quiet -c SHA256SUMS)
+    cp "$rpms/local-rpm-key.asc" original.asc
+    cp "$rpms/SHA256SUMS" first
+    echo corrupt >>"$state/latest/Image"
+    if "$here/pc-arm64.sh" - - "$PWD" --rpm-only >refusal 2>&1; then exit 1; fi
+    cmp first "$rpms/SHA256SUMS"
+    [[ ! -e $state/work ]]
+    cp "$fixture/Image" "$state/latest/Image"
+    "$here/pc-arm64.sh" - - "$PWD" --rpm-only
+    cmp original.asc "$rpms/local-rpm-key.asc"
+    [[ $(find "$rpms" -name '*.rpm' | wc -l) == 2 && ! -e $state/work ]]
+    (cd "$rpms"; sha256sum --strict --quiet -c SHA256SUMS)
+    GNUPGHOME=$state/rpm-keys gpgconf --kill gpg-agent
+    echo 'Local RPM publication and replacement tests passed'
+fi

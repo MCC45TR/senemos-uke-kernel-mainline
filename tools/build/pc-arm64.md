@@ -18,6 +18,27 @@ capped at 32. The helper uses out-of-tree Kbuild with a separate
 configuration. It does not assemble boot images, submit RPMs or access
 the tablet.
 
+The default command also creates two signed AArch64 RPMs in
+`latest/rpms/`, alongside a local public key and a separate SHA256SUMS.
+The core package requires the matching modules release. Both install under
+`/usr/lib/senemos/development/7.3.8-uke-local/`. They contain development
+artifacts only. They cannot stage a bootable tablet update. Keep the
+signed release packages and A/B workflow for device delivery.
+
+Append `--rpm-only` to package the last successful build without invoking
+Kbuild. This mode checks the original manifest and replaces only the RPM
+directory. Append `--image-only` to skip RPM production on a new build.
+Use Fedora RPM tools including rpmbuild, rpmsign, GnuPG, cpio, zstd and
+GNU coreutils with atomic directory exchange support. Packaging requires
+1 GiB of free space beyond the 24 GiB reserve.
+
+The first packaging run creates a dedicated unattended development key
+under the private `.senemos-arm64/rpm-keys/` directory. Keep this directory
+private and outside backups shared with others. Only the public key
+appears in the result. Verification uses a temporary RPM database and
+leaves system trust unchanged. Local package revisions use a UTC timestamp
+and are independent of COPR releases.
+
 Each parent has a single locked `.senemos-arm64` directory. Reserve
 32 GiB free before starting. The main compile stops if free space
 drops to 24 GiB. Interrupted scratch is discarded on the next run.
@@ -25,7 +46,10 @@ Keep edits and other data outside this directory. A successful build
 replaces `latest` with the Image, Uke DTB, stripped modules archive,
 configuration, symbol maps, public signing certificate and SHA256SUMS.
 A compile failure leaves the previous result available. The generated
-private module key is discarded with the scratch files.
+private module key is discarded with the scratch files. The local RPM
+signing key persists across builds.
 
 Run `tools/build/test-pc-arm64.sh /path/to/state` to exercise locking,
-failed builds and replacement with a small synthetic tree.
+failed builds and replacement with a small synthetic tree. Pass a second
+argument pointing to a real `latest` directory to test the default packaging
+path, rejection of corrupted inputs and reuse of the signing key.
