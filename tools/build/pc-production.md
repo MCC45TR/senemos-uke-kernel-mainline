@@ -36,6 +36,9 @@ Set SRPM and SRPM_SHA256. Export the following absolute paths and digests.
   SENEMOS_ARM64_ROOT names the prepared worker root. The prepare command
   installs packages inside an unprivileged namespace when the root is
   absent. With an existing root it checks the manifest and database receipt.
+  Preparation also builds a small, separate Linux 7.3.8 guest from the
+  prepared development source under the private workspace. It is cached in
+  test-guest beside the host SDK. No guest kernel enters a target RPM.
 * SENEMOS_QEMU and SENEMOS_QEMU_SHA256 identify qemu-aarch64-static.
   Enable subordinate UIDs and GIDs, unprivileged user namespaces and
   per-user-namespace binfmt_misc. The worker uses its own mount, network
@@ -56,7 +59,11 @@ The full run requires 50 GiB free including a 24 GiB reserve, 500000 free
 inodes and 8 GiB of available memory. JOBS accepts 1 through 32. The worker
 runs the full rpmbuild recipe including dependency and package tests. Native
 LLVM targets AArch64. Standalone GCC test fixtures and host sanitizer tests run on x86-64
-to support LeakSanitizer's thread inspection. A separate Rust check rejects
+to support LeakSanitizer's thread inspection. The QTEE information test
+requires ARM64 even when sanitized. Both C++ compilers build ARM64 binaries
+for this test. Each sanitized binary runs in a diskless system guest with
+leak detection enabled, no network and no physical firmware access.
+A separate Rust check rejects
 foreign ELF files and Python in the shipping tree and boot archives.
 
 The unprivileged dracut test uses `--no-kernel`. Fedora may report the

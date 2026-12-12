@@ -64,6 +64,38 @@ for cc in g++ clang++; do
     ASAN_OPTIONS=detect_leaks=1 ./probe-cpp
 done
 if [[ -f probe-only ]]; then
+    # A successful sanitized program alone cannot prove leak inspection ran.
+    cat >probe-leak.cpp <<'CPP'
+#include <cstdlib>
+#ifndef __aarch64__
+#error ARM64 guest required
+#endif
+__attribute__((noinline)) static void allocate() {
+    auto ptr = static_cast<volatile char *>(std::malloc(257));
+    ptr[0] = 11;
+}
+int main() { allocate(); return 0; }
+CPP
+    /opt/pc/tools/clang --driver-mode=g++ --target=aarch64-redhat-linux-gnu --sysroot=/ \
+        --gcc-install-dir=/usr/lib/gcc/aarch64-redhat-linux/16 -resource-dir=/usr/lib/clang/23 \
+        -O0 -fsanitize=address,undefined probe-leak.cpp -o bad-test
+    if pc-sanitizer-guest "$PWD/bad-test" >bad-out 2>bad-err;then exit 1;fi
+    grep -Fq 'LeakSanitizer: detected memory leaks' bad-err
+    grep -Fq '257 byte(s) leaked' bad-err
+    echo 'ARM64 guest rejected the deliberate 257-byte leak'
+    if [[ -f build/SOURCES/uke-qtee-information.tar.xz ]];then
+        tar -xJf build/SOURCES/uke-qtee-information.tar.xz
+        for compiler in g++ clang++;do
+            "$compiler" -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+                -fno-sanitize-recover=all -fno-omit-frame-pointer -Iqtee-information/src/security \
+                "$PWD/qtee-information/tests/qtee-tpm-info-core.cpp" -o "$testdir/fixture"
+            "$testdir/fixture" |jq -e '.same_production_core and .transport_doubled and
+                .positive_types==3 and .refused_cases==23 and .all_owned_references_released and
+                .no_automatic_retry and .previous_reply_cleared and (.firmware_called|not) and
+                (.physical_tpm_qualified|not)' >/dev/null
+            echo "ARM64 $compiler QTEE sanitizer guest passed without any firmware call"
+        done
+    fi
     # Exercise the same PATH resolution that dracut-install uses for
     # unqualified commands, without building a kernel or touching host /boot.
     mkdir empty
