@@ -5,29 +5,44 @@ set -Eeuo pipefail
 export LC_ALL=C
 umask 077
 die() { printf '%s\n' "$*" >&2; exit 1; }
-[[ $# == 3 && $(uname -m) == x86_64 && $EUID != 0 ]] ||
-    die "Usage: $0 PREPARED_LINUX_TREE CONFIG STATE_PARENT"
-src=$(realpath -e -- "$1")
-config=$(realpath -e -- "$2")
+[[ ($# == 3 || $# == 4) && $(uname -m) == x86_64 && $EUID != 0 ]] ||
+    die "Usage: $0 PREPARED_LINUX_TREE CONFIG STATE_PARENT [--rpm-only | --image-only]"
+mode=${4:-build}
+case "$mode" in
+    build|--rpm-only|--image-only) ;;
+    *) die "Expected --rpm-only, --image-only or no option" ;;
+esac
+here=$(dirname "$(realpath -e "$0")")
 parent=$(realpath -e -- "$3")
-[[ -d $parent && -O $parent && $parent != / && -s $config && -f $config ]] || die 'Invalid input'
+[[ -d $parent && -O $parent && $parent != / ]] || die 'Invalid state parent'
 state=$parent/.senemos-arm64
-[[ $src != "$state" && $src != "$state/"* && $config != "$state/"* ]] || die 'Input inside output'
-[[ -s $src/scripts/Makefile.build && -s $src/arch/arm64/boot/dts/qcom/sm7675-xiaomi-uke.dts &&
-   ! -e $src/.config && ! -e $src/include/config ]] || die 'An out-of-tree ready Uke Linux source is required'
-available=$(nproc)
-jobs=${JOBS:-$((available < 32 ? available : 32))}
-[[ $jobs =~ ^[1-9][0-9]?$ && $jobs -le 32 ]] || die 'JOBS must be 1 to 32'
-for tool in make clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-strip llvm-readelf \
-    rustc bindgen gcc bc flex bison openssl perl zstd tar flock setsid findmnt; do
-    command -v "$tool" >/dev/null || die "Missing $tool"
-done
-unset KBUILD_OUTPUT KBUILD_EXTMOD KBUILD_EXTMOD_OUTPUT KCONFIG_CONFIG MAKEFLAGS MFLAGS KERNELRELEASE \
-    INSTALL_MOD_PATH INSTALL_PATH CROSS_COMPILE CC CXX CFLAGS LDFLAGS KCFLAGS KCPPFLAGS
-export ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION=-uke-local
-export KBUILD_BUILD_USER=senemos KBUILD_BUILD_HOST=pc KBUILD_BUILD_VERSION=1
-export CCACHE_DISABLE=1
-[[ $(make -s --no-print-directory -C "$src" kernelversion) == 7.3.8 ]] || die 'Expected Linux 7.3.8'
+if [[ $mode != --image-only ]]; then
+    for tool in rpmbuild rpm rpmsign rpmkeys rpm2cpio cpio gpg gpgconf zstd tar; do
+        command -v "$tool" >/dev/null || die "Missing $tool"
+    done
+fi
+prepare_kernel() {
+    src=$(realpath -e -- "$1")
+    config=$(realpath -e -- "$2")
+    [[ -s $config && -f $config ]] || die 'Invalid configuration'
+    [[ $src != "$state" && $src != "$state/"* && $config != "$state/"* ]] || die 'Input inside output'
+    [[ -s $src/scripts/Makefile.build && -s $src/arch/arm64/boot/dts/qcom/sm7675-xiaomi-uke.dts &&
+       ! -e $src/.config && ! -e $src/include/config ]] || die 'An out-of-tree ready Uke Linux source is required'
+    available=$(nproc)
+    jobs=${JOBS:-$((available < 32 ? available : 32))}
+    [[ $jobs =~ ^[1-9][0-9]?$ && $jobs -le 32 ]] || die 'JOBS must be 1 to 32'
+    for tool in make clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-strip llvm-readelf \
+        rustc bindgen gcc bc flex bison openssl perl zstd tar flock setsid findmnt; do
+        command -v "$tool" >/dev/null || die "Missing $tool"
+    done
+    unset KBUILD_OUTPUT KBUILD_EXTMOD KBUILD_EXTMOD_OUTPUT KCONFIG_CONFIG MAKEFLAGS MFLAGS KERNELRELEASE \
+        INSTALL_MOD_PATH INSTALL_PATH CROSS_COMPILE CC CXX CFLAGS LDFLAGS KCFLAGS KCPPFLAGS
+    export ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION=-uke-local
+    export KBUILD_BUILD_USER=senemos KBUILD_BUILD_HOST=pc KBUILD_BUILD_VERSION=1
+    export CCACHE_DISABLE=1
+    [[ $(make -s --no-print-directory -C "$src" kernelversion) == 7.3.8 ]] || die 'Expected Linux 7.3.8'
+}
+if [[ $mode != --rpm-only ]]; then prepare_kernel "$1" "$2"; fi
 tag=senemos-private-arm64-v1
 if mkdir -m700 -- "$state" 2>/dev/null; then
     printf '%s\n' "$tag" >"$state/.owner"
@@ -40,8 +55,8 @@ owned "$state" || die 'Refusing unowned build directory'
 exec 9<"$state"
 flock -n 9 || die 'A build is active'
 cd "$state"
-remove_owned() {
-    [[ $1 == work || $1 == latest ]] || exit 2
+check_owned() {
+    [[ $1 == work || $1 == latest || $1 == latest/rpms ]] || exit 2
     if [[ -e $1 || -L $1 ]]; then
         owned "$1" || die "Refusing unexpected $1 directory"
         local target mounts
@@ -50,15 +65,25 @@ remove_owned() {
             printf -v target '%b' "$target"
             [[ $target != "$PWD/$1" && $target != "$PWD/$1/"* ]] || die "Mount below $1"
         done <<<"$mounts"
-        rm -rf --one-file-system -- "$1"
     fi
+}
+remove_owned() {
+    check_owned "$1"
+    if [[ -d $1 ]]; then rm -rf --one-file-system -- "$1"; fi
 }
 free_kib() { df -Pk . | awk 'NR==2 {print $4}'; }
 remove_owned work
-if [[ -e latest || -L latest ]]; then owned latest || die 'Refusing unexpected latest directory'; fi
-(( $(free_kib) >= 32*1024*1024 )) || die 'Need 8 GiB build space and a 24 GiB reserve'
-df -Pi . | awk 'NR==2 && $2>0 && $4<150000 {exit 1}' || die 'Insufficient inodes'
-awk '/^MemAvailable:/ {ok=$2>8388608} END{exit !ok}' /proc/meminfo || die 'Need 8 GiB available memory'
+check_owned latest
+if [[ -d latest ]]; then check_owned latest/rpms; fi
+if [[ $mode == --rpm-only ]]; then
+    owned latest || die 'No completed local build'
+    (( $(free_kib) >= 25*1024*1024 )) || die 'Need 1 GiB for packaging and a 24 GiB reserve'
+    df -Pi . | awk 'NR==2 && $2>0 && $4<10000 {exit 1}' || die 'Insufficient inodes'
+else
+    (( $(free_kib) >= 32*1024*1024 )) || die 'Need 8 GiB build space and a 24 GiB reserve'
+    df -Pi . | awk 'NR==2 && $2>0 && $4<150000 {exit 1}' || die 'Insufficient inodes'
+    awk '/^MemAvailable:/ {ok=$2>8388608} END{exit !ok}' /proc/meminfo || die 'Need 8 GiB available memory'
+fi
 mkdir -m700 work
 printf '%s\n' "$tag" >work/.owner
 child=
@@ -75,6 +100,24 @@ trap 'exit 143' TERM HUP
 mkdir -m700 work/{obj,tmp,result}
 cp work/.owner work/result/
 export TMPDIR=$state/work/tmp
+package_kernel() {
+    env -u LD_LIBRARY_PATH bash "$here/pc-arm64-rpm.sh" "$state" "$1"
+    (( $(free_kib) > 24*1024*1024 )) || die 'Disk reserve reached'
+}
+publish() {
+    check_owned "$2"
+    if [[ -d $2 ]]; then
+        mv --exchange --no-copy -T "$1" "$2"
+    else
+        mv -T "$1" "$2"
+    fi
+}
+if [[ $mode == --rpm-only ]]; then
+    package_kernel "$state/latest"
+    publish work/rpms latest/rpms
+    printf '%s\n' "$state"/latest/rpms/*.rpm
+    exit 0
+fi
 out=$state/work/obj
 result=$state/work/result
 cp -- "$config" "$out/.config"
@@ -108,6 +151,10 @@ cp "$out/arch/arm64/boot/Image" "$out/arch/arm64/boot/dts/qcom/sm7675-xiaomi-uke
 cp "$out/.config" "$result/config"
 printf '%s\n' "$release" >"$result/kernel.release"
 (cd "$result"; sha256sum Image *.dtb System.map Module.symvers config kernel.release modules.tar.zst signing_key.x509 >SHA256SUMS)
-remove_owned latest
-mv -T work/result latest
+if [[ $mode != --image-only ]]; then
+    package_kernel "$result"
+    mv -T work/rpms work/result/rpms
+fi
+publish work/result latest
+if [[ $mode != --image-only ]]; then printf '%s\n' "$state"/latest/rpms/*.rpm; fi
 printf 'Development output only. %s/latest (%s, %ss)\n' "$state" "$(du -sh latest | cut -f1)" "$SECONDS"
