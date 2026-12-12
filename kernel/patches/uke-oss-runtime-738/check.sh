@@ -26,3 +26,23 @@ check_source dp
     cat gem.inc
 } > "$tmp/gem.c"
 check_source gem
+# Extend the pinned provider fixture in a temporary tree. The original
+# exercises the parent implementation during native-profile preparation.
+fixture=native-profile/tests/memlat-lifecycle-contract.sh
+(cd "$root"; sha256sum --quiet --strict -c "$OLDPWD/fixture.sha256")
+mkdir -p "$tmp"/{tests,src/power}
+cp -- "$root"/drivers/soc/qcom/uke-memlat-policy.h "$tmp/src/power/"
+awk '
+    /^static bool cancel_delayed_work_sync\(/ {
+        while ((getline s < "hotplug.inc") > 0) print s
+        hotplug++; next
+    }
+    /puts\("Actual Uke MEMLAT:/ {
+        while ((getline s < "interleave.inc") > 0) print s
+        cases++
+    }
+    {print}
+    END {if(hotplug!=1 || cases!=1)exit 1}
+' "$root/$fixture" > "$tmp/tests/lifecycle.sh"
+UKE_MEMLAT_SOURCE="$root/drivers/soc/qcom/uke-memlat.c" SANITIZE="${MEMLAT_SANITIZE:-1}" \
+    CC="${CC:-gcc}" bash "$tmp/tests/lifecycle.sh"

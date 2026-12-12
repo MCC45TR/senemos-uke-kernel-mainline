@@ -1,2 +1,3 @@
 ee08ea0d4f6888c9740f742052ca6f4c0777203e92e109d27ee186a812fc4b74  drivers/gpu/drm/msm/dp/dp_display.c
 e9a2b5cb200f20b3ac9e8b8842ec0341342f54185fbea5aec7c5a99f104bf7d2  drivers/gpu/drm/msm/msm_gem.c
+68471af91801521114fd5cc219cb3a10b283fb379faa472b3a4de8d4daf07df8  drivers/soc/qcom/uke-memlat.c
