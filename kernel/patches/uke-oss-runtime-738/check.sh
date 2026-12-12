@@ -18,6 +18,14 @@ function check_source() {
 } > "$tmp/dp.c"
 check_source dp
 {
+    sed -n -e '/^static void msm_dp_display_handle_plugged_change(/,/^}/p' \
+        -e '/^bool msm_dp_display_is_plugged(/,/^}/p' \
+        -e '/^static void msm_dp_display_audio_notify_disable(/,/^}/p' \
+        "$root/drivers/gpu/drm/msm/dp/dp_display.c"
+} > "$tmp/dp-jack-under-test.h"
+cp -- dp-jack.c "$tmp/"
+check_source dp-jack
+{
     cat gem.h
     awk '/^static (void|int|struct page \*\*) ?(sync_for_device|sync_for_cpu|get_pages|put_pages)\(/ {keep=1}
         keep {print}
