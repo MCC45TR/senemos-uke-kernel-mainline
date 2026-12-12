@@ -97,3 +97,13 @@ check_source charge
     cat pen.inc
 } > "$tmp/pen.c"
 check_source pen
+{
+    cat game.h
+    sed -n '/^struct nvt_uke_io {/,/^};/p' "$touch/nt36532-uke-protocol.h"
+    awk '/^(static )?int nvt_uke_(guard|read|write|wait|custom|boolean|charger|game_mode)\(/ {keep=1}
+        keep {print}
+        keep && /^}/ {keep=0; n++}
+        END {if(n!=8) exit 1}' "$touch/nt36532-uke-protocol.c"
+    cat game.inc
+} > "$tmp/game.c"
+check_source game

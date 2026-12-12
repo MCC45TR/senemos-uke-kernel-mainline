@@ -1,7 +1,27 @@
 diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
 --- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
 +++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
-@@ -582,6 +582,15 @@
+@@ -33,6 +33,10 @@
+ #define NVT_UKE_STALE_INPUT_MS 100
+ #define NVT_UKE_POLL_PERIOD_MS 20
+ 
++static bool game_mode;
++module_param(game_mode, bool, 0400);
++MODULE_PARM_DESC(game_mode, "Request and verify OEM game mode after THP firmware initialization");
++
+ static bool responsive_motion;
+ module_param(responsive_motion, bool, 0644);
+ MODULE_PARM_DESC(responsive_motion, "Reduce position lag during an established single-finger drag");
+@@ -513,6 +517,8 @@
+ 				   t->idle_reset);
+ 	if (!ret)
+ 		ret = nvt_uke_coordinate_mode(&t->io, false);
++	if (!ret && game_mode)
++		ret = nvt_uke_game_mode(&t->io, true);
+ 	t->idle_reset = false;
+ 	t->watchdog = 0;
+ 	if (!ret) {
+@@ -582,6 +588,15 @@
  		queue_work(system_long_wq, &t->boot_work);
  		return;
  	}
@@ -17,3 +37,52 @@ diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c b/drivers/i
  	/* Advance the contact state and matrix calibration once per scan. */
  	if (!duplicate)
  		nvt_publish_contacts(t, &frame, ret);
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c
+@@ -372,9 +372,9 @@
+ 	return ret ? ret : nvt_uke_guard(io);
+ }
+ 
+-int nvt_uke_charger(const struct nvt_uke_io *io, bool connected)
++static int nvt_uke_boolean(const struct nvt_uke_io *io, u8 command, bool enabled)
+ {
+-	u8 request[] = { 0xbf, 0x10, 0, connected, 0 };
++	u8 request[] = { 0xbf, command, 0, enabled, 0 };
+ 	u16 value;
+ 	int ret = nvt_uke_guard(io);
+ 
+@@ -387,10 +387,20 @@
+ 		ret = nvt_uke_wait(io, 0x11c450, 25, 20, 0, 0);
+ 	}
+ 	if (!ret)
+-		ret = nvt_uke_custom(io, 0x10, &value);
++		ret = nvt_uke_custom(io, command, &value);
+ 	if (ret)
+ 		return ret;
+-	return value == connected ? nvt_uke_guard(io) : -EPROTO;
++	return value == enabled ? nvt_uke_guard(io) : -EPROTO;
++}
++
++int nvt_uke_charger(const struct nvt_uke_io *io, bool connected)
++{
++	return nvt_uke_boolean(io, 0x10, connected);
++}
++
++int nvt_uke_game_mode(const struct nvt_uke_io *io, bool enabled)
++{
++	return nvt_uke_boolean(io, 0x0f, enabled);
+ }
+ 
+ /* Direct Uke GPL module 9bb7c433: bounded extended-command ACK. */
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.h b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.h
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.h
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.h
+@@ -49,6 +49,7 @@
+ int nvt_uke_boot(const struct nvt_uke_io *io, const u8 *data, size_t size, bool idle_reset);
+ int nvt_uke_read_frame(const struct nvt_uke_io *io, u8 data[NVT_UKE_FRAME_SIZE]);
+ int nvt_uke_charger(const struct nvt_uke_io *io, bool connected);
++int nvt_uke_game_mode(const struct nvt_uke_io *io, bool enabled);
+ int nvt_uke_coordinate_mode(const struct nvt_uke_io *io, bool enabled);
+ int nvt_uke_gesture_enter(const struct nvt_uke_io *io);
+ int nvt_uke_double_tap(const u8 *data, size_t size);
