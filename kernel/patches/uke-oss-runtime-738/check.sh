@@ -46,3 +46,12 @@ awk '
 ' "$root/$fixture" > "$tmp/tests/lifecycle.sh"
 UKE_MEMLAT_SOURCE="$root/drivers/soc/qcom/uke-memlat.c" SANITIZE="${MEMLAT_SANITIZE:-1}" \
     CC="${CC:-gcc}" bash "$tmp/tests/lifecycle.sh"
+{
+    cat adc.h
+    awk '/^static int adc5_gen3_(read_voltage_data|do_conversion)\(/ {keep=1}
+        keep {print}
+        keep && /^}/ {keep=0; n++}
+        END {if(n!=2) exit 1}' "$root/drivers/iio/adc/qcom-spmi-adc5-gen3.c"
+    cat adc.inc
+} > "$tmp/adc.c"
+check_source adc

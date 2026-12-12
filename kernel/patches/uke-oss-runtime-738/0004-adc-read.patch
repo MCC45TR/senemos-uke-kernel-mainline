@@ -1,0 +1,53 @@
+diff --git a/drivers/iio/adc/qcom-spmi-adc5-gen3.c b/drivers/iio/adc/qcom-spmi-adc5-gen3.c
+--- a/drivers/iio/adc/qcom-spmi-adc5-gen3.c
++++ b/drivers/iio/adc/qcom-spmi-adc5-gen3.c
+@@ -98,13 +98,6 @@
+ 
+ 	*data = get_unaligned_le16(rslt);
+ 
+-	if (*data == ADC5_USR_DATA_CHECK) {
+-		dev_err(adc->dev, "Invalid data:%#x\n", *data);
+-		return -EINVAL;
+-	}
+-
+-	dev_dbg(adc->dev, "voltage raw code:%#x\n", *data);
+-
+ 	return 0;
+ }
+ 
+@@ -245,6 +238,7 @@
+ 				   u16 *data_volt)
+ {
+ 	unsigned long rc;
++	u16 sample;
+ 	int ret;
+ 	u8 val;
+ 
+@@ -268,13 +262,24 @@
+ 		return -ETIMEDOUT;
+ 	}
+ 
+-	ret = adc5_gen3_read_voltage_data(adc, data_volt);
++	ret = adc5_gen3_read_voltage_data(adc, &sample);
+ 	if (ret)
+ 		return ret;
+ 
++	/* Retire even an invalid result before the next thermistor read. */
+ 	val = BIT(0);
+-	return adc5_gen3_status_clear(&adc->dev_data, ADC5_GEN3_VADC_SDAM,
+-				      ADC5_GEN3_EOC_CLR, &val, 1);
++	ret = adc5_gen3_status_clear(&adc->dev_data, ADC5_GEN3_VADC_SDAM,
++				     ADC5_GEN3_EOC_CLR, &val, 1);
++	if (ret)
++		return ret;
++	if (sample == ADC5_USR_DATA_CHECK) {
++		dev_err_ratelimited(adc->dev, "Invalid data:%#x\n", sample);
++		return -EINVAL;
++	}
++
++	dev_dbg(adc->dev, "voltage raw code:%#x\n", sample);
++	*data_volt = sample;
++	return 0;
+ }
+ 
+ static irqreturn_t adc5_gen3_isr(int irq, void *dev_id)

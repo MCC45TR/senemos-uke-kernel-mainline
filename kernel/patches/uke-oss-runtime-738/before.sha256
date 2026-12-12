@@ -1,3 +1,4 @@
 36be5e6488422b28f7d5134ff389e5bb68f5888d8c17269094c7a8b1b23a66e7  drivers/gpu/drm/msm/dp/dp_display.c
 11a364baae3912c052e61fe746d37a66fecd7fb2b2c125ca581a52b06e272be1  drivers/gpu/drm/msm/msm_gem.c
+c5e0e725b7c1c37199ec271ed16eb4932efa7eb4d6a00d121a8ffce423cbe3af  drivers/iio/adc/qcom-spmi-adc5-gen3.c
 3ba3a29d8bc510602e6b804ce5b8930732690c0e8b164601352eb352ee53a8f8  drivers/soc/qcom/uke-memlat.c
