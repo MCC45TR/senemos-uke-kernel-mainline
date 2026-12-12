@@ -1,0 +1,55 @@
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+index 3222027..b21dfd7 100644
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+@@ -62,7 +62,7 @@ struct nvt_uke_touch {
+ 	unsigned int watchdog;
+ 	u64 input_packets, input_errors;
+ 	u64 io_errors, recovery_attempts;
+-	u64 checksum_retries, checksum_recovered;
++	u64 checksum_retries, checksum_recovered, checksum_second_reads;
+ 	unsigned int recovery_budget;
+ 	unsigned long last_irq, last_valid, last_progress;
+ 	u16 frame_counter;
+@@ -535,6 +535,7 @@ static void nvt_read_contacts(struct nvt_uke_touch *t)
+ {
+ 	struct nvt_uke_frame frame;
+ 	int ret, watchdog;
++	unsigned int retry;
+ 	unsigned long flags;
+ 	bool duplicate, recovery = false;
+ 
+@@ -547,9 +548,14 @@ static void nvt_read_contacts(struct nvt_uke_touch *t)
+ 	if (nvt_ready(t))
+ 		return;
+ 	ret = nvt_uke_decode(t->frame, NVT_UKE_FRAME_SIZE, &frame);
+-	/* A valid THP header can accompany a corrupted matrix. Read it once more. */
+-	if (ret == -EILSEQ && watchdog <= 0) {
+-		t->checksum_retries++;
++	/* Retry only integrity failures. Never publish a damaged matrix. */
++	for (retry = 0; retry < 2 && ret == -EILSEQ && watchdog <= 0; retry++) {
++		if (nvt_ready(t))
++			return;
++		if (!retry)
++			t->checksum_retries++;
++		else
++			t->checksum_second_reads++;
+ 		ret = nvt_uke_read_frame(&t->io, t->frame);
+ 		if (ret)
+ 			goto io_error;
+@@ -736,13 +742,13 @@ static ssize_t input_stats_show(struct device *dev,
+ 	mutex_lock(&t->io_lock);
+ 	ret = sysfs_emit(buf, "packets=%llu errors=%llu active=0x%x calibrated=%u ready=%u "
+ 		"io_errors=%llu recoveries=%llu fault=%u panel_ready=%u suspended=%u irq_enabled=%u "
+-		"checksum_retries=%llu checksum_recovered=%llu\n",
++		"checksum_retries=%llu checksum_recovered=%llu checksum_second_reads=%llu\n",
+ 			t->input_packets, t->input_errors, t->contacts_active,
+ 			t->matrix.samples == NVT_UKE_CALIBRATION_FRAMES,
+ 		t->booted && t->matrix.samples == NVT_UKE_CALIBRATION_FRAMES,
+ 		t->io_errors, t->recovery_attempts, READ_ONCE(t->fault),
+ 		READ_ONCE(t->panel_ready), READ_ONCE(t->suspended), READ_ONCE(t->irq_enabled),
+-		t->checksum_retries, t->checksum_recovered);
++		t->checksum_retries, t->checksum_recovered, t->checksum_second_reads);
+ 	mutex_unlock(&t->io_lock);
+ 	return ret;
+ }

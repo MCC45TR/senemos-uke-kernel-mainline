@@ -1,0 +1,3 @@
+8bb5c229621e30f1e2f860fd12c23c4a5fd474e57061ddcb54df12e929d0f2d6  drivers/gpu/drm/msm/dp/dp_display.c
+e7767f7f1d799f3efdcdc5ba6694caa9e7e4e23d8a8f42ea9d3795ff152c4ef3  drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+f9c94d5dc0a56f17fa4ea891c89f3c3a4b0fe77f219e039868108c8daecbee9e  sound/soc/qcom/uke-audio-card.c
