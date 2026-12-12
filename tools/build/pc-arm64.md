@@ -1,5 +1,7 @@
 # ARM64 development builds on an x86-64 PC
 
+For a complete source RPM and its boot payloads use the [offline full build](pc-production.md). The workspace launcher selects the development flow below with `--development`.
+
 Run the helper as a regular user on Linux with a prepared Uke Linux
 7.3.8 source tree. Edit the prepared tree directly or pass the path to an
 updated tree. Supply a matching ARM64 configuration and an existing

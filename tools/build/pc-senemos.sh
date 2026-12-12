@@ -1,0 +1,74 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Workspace entry point. Explicit source-tree/config overrides are development
+# inputs. Only a complete source RPM can supply production boot dependencies.
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+parent=$(realpath -e -- "$1")
+shift
+here=$(dirname "$(realpath -e "$0")")
+usage() {
+    cat <<'HELP'
+Usage: ./senemos-derle.sh [MODE]
+  --production [SRPM SHA256]   full offline build, signed RPMs and two boot tests
+  --check-production [SRPM SHA256]   verify source and build environment only
+  --verify-production [SRPM SHA256]  verify the last full output and boot tests
+  --prepare-production        restore the worker from the verified local RPM cache
+  --development               quick prepared-tree build plus development RPMs
+  --rpm-only | --image-only   development targets only
+  --status                    show full build and development revision separately
+No arguments selects production. SENEMOS_SOURCE or SENEMOS_CONFIG selects
+development unless a mode is explicit. No upload, host trust change or staging.
+HELP
+}
+mode=${1:-}
+if (( $# ));then shift;fi
+if [[ -z $mode ]]; then
+    mode=--production
+    if [[ -n ${SENEMOS_SOURCE:-}${SENEMOS_CONFIG:-} ]];then mode=--development;fi
+fi
+case $mode in
+    --help|-h) usage;exit 0 ;;
+    --development|--image-only|--rpm-only)
+        (( $# == 0 )) || { usage >&2; exit 2; }
+        args=()
+        if [[ $mode != --development ]];then args+=("$mode");fi
+        exec "$here/pc-arm64.sh" "${SENEMOS_SOURCE:-$parent/linux-7.3.8-uke}" \
+            "${SENEMOS_CONFIG:-$parent/local-seed.config}" "$parent" "${args[@]}" ;;
+    --production|--prepare-production|--check-production|--verify-production|--status) ;;
+    *) usage >&2;exit 2 ;;
+esac
+settings=$parent/pc-production.env
+[[ -O $settings && -f $settings && ! -L $settings && $(stat -c %a "$settings") == 600 ]]
+# shellcheck disable=SC1090
+source "$settings"
+state=$parent/.senemos-arm64
+if mkdir -m700 -- "$state" 2>/dev/null; then printf "%s\n" senemos-private-arm64-v1 >"$state/.owner"; fi
+[[ -O $state && ! -L $state && -d $state && $(stat -c %a "$state") == 700 && -O $state/.owner && ! -L $state/.owner && $(<"$state/.owner") == senemos-private-arm64-v1 ]]
+if [[ $mode == --status ]]; then
+    (( $# == 0 )) || exit 2
+    printf 'Production input: %s\n' "${SRPM##*/}"
+    printf "Full output directory: %s\n" "$state/production"
+    if [[ -s $state/production/kernel.release ]];then
+        printf 'Last full output: %s\n' "$(<"$state/production/kernel.release")"
+    else echo 'Last full output: none';fi
+    exec 8<"$state"
+    if ! flock -sn 8;then echo 'Build or verification active';exit 0;fi
+    exec 8<&-
+    echo 'Development RPMs'
+    exec "$here/pc-arm64.sh" - - "$parent" --status
+fi
+if [[ $mode == --prepare-production ]];then
+    (( $# == 0 )) || exit 2
+    exec 9<"$state";flock -n 9 || exit 1
+    exec env -u LD_LIBRARY_PATH bash "$here/pc-root.sh" "$SENEMOS_ROOT_INPUTS"
+fi
+if [[ -n ${SENEMOS_SOURCE:-}${SENEMOS_CONFIG:-} ]];then
+    echo 'Use a cumulative SRPM for production. Unset prepared-tree overrides.' >&2
+    exit 2
+fi
+if (( $# == 0 ));then set -- "$SRPM" "$SRPM_SHA256";fi
+(( $# == 2 )) || { usage >&2; exit 2; }
+[[ $2 =~ ^[a-f0-9]{64}$ ]] || { echo 'Supply the independent SHA-256 digest.' >&2;exit 2; }
+exec "$here/pc-production.sh" "$parent" "$1" "$2" "$mode"

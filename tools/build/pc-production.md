@@ -1,0 +1,78 @@
+# Local Uke kernel and boot packages
+
+Use the workspace launcher as a regular user on a Fedora x86-64 PC.
+It sources the host environment and calls `tools/build/pc-senemos.sh`
+with the private workspace directory as its first argument.
+
+```sh
+./senemos-derle.sh --status
+./senemos-derle.sh --prepare-production
+./senemos-derle.sh --check-production
+JOBS=20 ./senemos-derle.sh
+./senemos-derle.sh --verify-production
+```
+
+The default uses the cumulative Fedora 46 ARM64 source RPM and independent
+SHA-256 in the private settings. Use `--production /path/to/file.src.rpm SHA256`
+for a different reviewed Linux 7.3.8 input. The check and verify modes take
+the same optional pair. Use trusted sources only. The builder runs the
+packaging scripts and the recipe's host tests. It requires a compatible
+native profile, module contract, boot recipe and deploy-control dependency.
+
+For a [prepared tree](pc-arm64.md) use `--development`, `--image-only` or
+`--rpm-only`. With no arguments, either SENEMOS_SOURCE or SENEMOS_CONFIG
+selects that development flow. Explicit full builds reject those overrides.
+The full build uses the release in the SRPM. It never advances the local
+development counter or a distribution release counter.
+
+## Private build inputs
+
+Use an owner-only `pc-production.env` (mode 0600) in the private workspace.
+Set SRPM and SRPM_SHA256. Export the following absolute paths and digests.
+
+* SENEMOS_ROOT_INPUTS points to the offline Fedora and project RPMs, their
+  public keys and inputs.sha256. SENEMOS_ROOT_DIGEST pins that manifest.
+  SENEMOS_ARM64_ROOT names the prepared worker root. The prepare command
+  installs packages inside an unprivileged namespace when the root is
+  absent. With an existing root it checks the manifest and database receipt.
+* SENEMOS_QEMU and SENEMOS_QEMU_SHA256 identify qemu-aarch64-static.
+  Enable subordinate UIDs and GIDs, unprivileged user namespaces and
+  per-user-namespace binfmt_misc. The worker uses its own mount, network
+  and process namespaces. No host binfmt registration is needed.
+* Set up the host LLVM 23.1.7, Rust with rustfmt, GCC 16, patchelf, headers and libraries
+  before launching. SENEMOS_HOST_SDK supplies the extra development files,
+  SENEMOS_COMPILER_RT the matching x86-64 compiler runtime. Use GNU coreutils
+  with directory exchange, RPM signing tools, GnuPG, cpio, jq and util-linux.
+* SENEMOS_VM_ROOT contains the ARM64 system emulator. SENEMOS_VM_DISK is
+  the read-only Fedora test disk. Set SENEMOS_VM_FEDORA_DTB,
+  SENEMOS_VM_FEDORA_INITRD, SENEMOS_VM_CHARGE_DTB and SENEMOS_VM_CHARGE_INITRD
+  to the matching test fixtures. Pin SENEMOS_VM_DIGEST to the SHA-256 of the
+  five lowercase digest lines in order (emulator, Fedora DTB and initrd,
+  charge DTB and initrd), one newline after each. Both guests run without
+  networking using snapshots.
+
+The full run requires 50 GiB free including a 24 GiB reserve, 500000 free
+inodes and 8 GiB of available memory. JOBS accepts 1 through 32. The worker
+runs the full rpmbuild recipe including dependency and package tests. Native
+LLVM targets AArch64. Host address and leak sanitizer tests run on x86-64
+to support LeakSanitizer's thread inspection. A separate Rust check rejects
+foreign ELF files and Python in the shipping tree and boot archives.
+
+## Output and trust
+
+A successful run replaces `.senemos-arm64/production` atomically. See
+`--status` for the path. The directory includes the main, core, singleboot,
+devel and deploy-control RPMs, public key, fingerprint, source digest,
+kernel release, boot test log, deployment inventory and SHA256SUMS.
+The offline companion verifies the exact locally built files.
+Verification repeats signature, inventory, kernel module, boot archive,
+Fedora login and early charge checks. Keep the private signing directory
+`.senemos-arm64/production-keys` local and mode 0700. It contains a dedicated
+unattended key. The public key shipped with an output cannot establish trust
+on its own.
+
+These local builds are for PC qualification. Keep them separate from COPR
+packages even when the release matches. The launcher does not publish, import
+keys into system trust, install on a device, stage a slot or reboot. Retain
+the verified rescue and use the separately authorized signed DNF and A/B
+workflow for device qualification.
