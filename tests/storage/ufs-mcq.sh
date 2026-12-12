@@ -4,6 +4,12 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
+case "$#" in
+    0) extended=0 ;;
+    1) [[ $1 == --extended ]] || exit 2; extended=1 ;;
+    *) exit 2 ;;
+esac
+source "$(dirname "$0")/ufs-window.inc"
 [[ $EUID == 0 && $(uname -m) == aarch64 && $(getenforce) == Enforcing ]]
 grep -zFxq xiaomi,uke /proc/device-tree/compatible
 grep -zFxq qcom,sm7675 /proc/device-tree/compatible
@@ -46,19 +52,18 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 health() {
-    ukectl hardware ufs-health --json |jq -ce '
-        .controllers | select(length==1) | .[0] |
-        select(.driver_events.availability=="available") |
-        {maintenance,errors:.driver_events.counts,critical_health_events}'
+    ukectl hardware ufs-health --json | ufs_health
 }
 validator=$(cat "$(dirname "$0")/ufs-queue-check.awk")
 before=$(health)
 echo "$before"
+if ((extended)); then prepare=$(ufs_sample); fi
 # Preallocate before the buffered write to improve the odds of one extent.
 fallocate -l 33554432 "$file"
 dd if=/dev/urandom of="$file" bs=1M count=32 conv=notrunc status=none
 want=$(sha256sum <"$file")
 sync -d "$file"
+if ((extended)); then ufs_delta prepare "$prepare" "$(ufs_sample)"; fi
 [[ $(stat -c %s "$file") == 33554432 ]]
 extent() {
     filefrag -v -b4096 "$file" | awk '
@@ -92,6 +97,10 @@ for jobs in 1 8;do
         "$validator" "$trace/trace"
     awk '/^overrun:|^dropped events:/ {n++;if ($NF != 0) exit 1} END {if(n!=16)exit 1}' "$trace"/per_cpu/cpu*/stats
 done
+echo 0 > "$event/enable"
+rmdir "$trace"
+trace=
+if ((extended)); then ufs_extended; fi
 last=$(extent)
 [[ $offset == "$last" ]]
 [[ $(dd if="$file" bs=1M iflag=direct status=none|sha256sum) == "$want" ]]
