@@ -10,6 +10,7 @@
 #define MSM_BO_WC 2
 #define DMA_BIDIRECTIONAL 0
 #define IS_ERR(p) ((uintptr_t)(p) >= (uintptr_t)-4095)
+#define ERR_CAST(p) ((void *)(p))
 #define PTR_ERR(p) ((intptr_t)(p))
 #define ERR_PTR(n) ((void *)(intptr_t)(n))
 #define DRM_DEV_ERROR(...) ((void)0)
