@@ -9,9 +9,10 @@ root=$1 emulator=$2 work=$3 native=$4 jobs=$5
 [[ $jobs =~ ^[1-9][0-9]?$ && $jobs -le 32 ]]
 [[ -d $root/usr && -x $emulator && -d $work/builddir && -x $native/bin/clang ]]
 awk '$1==0 && $2!=0 && $3==1 {ok=1} END {exit !ok}' /proc/self/uid_map
+cmp "$emulator" "$native/tools/qemu-aarch64-static"
 umask 022
 mkdir -p "$work"/{fmt,root,dev,builddir/{tmp,home}}
-bash "$(dirname "$(realpath -e "$0")")/pc-binfmt.sh" "$work/fmt" "$emulator"
+bash "$(dirname "$(realpath -e "$0")")/pc-binfmt.sh" "$work/fmt" "$native/tools/arm64-exec"
 # Overlay the read-only build root. No host home, signing secret or device nodes.
 jail=$work/root
 mount --bind "$root" "$jail"
