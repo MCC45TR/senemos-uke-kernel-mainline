@@ -54,7 +54,10 @@ health() {
 validator=$(cat "$(dirname "$0")/ufs-queue-check.awk")
 before=$(health)
 echo "$before"
-want=$(dd if=/dev/urandom bs=1M count=32 status=none | tee "$file" |sha256sum)
+# Preallocate before the buffered write to improve the odds of one extent.
+fallocate -l 33554432 "$file"
+dd if=/dev/urandom of="$file" bs=1M count=32 conv=notrunc status=none
+want=$(sha256sum <"$file")
 sync -d "$file"
 [[ $(stat -c %s "$file") == 33554432 ]]
 extent() {
