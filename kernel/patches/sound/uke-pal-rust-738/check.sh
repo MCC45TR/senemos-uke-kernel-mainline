@@ -15,13 +15,18 @@ sed -n '/^extern bool uke_fs19xx_pal_encode/,/^}/p; /^int q6apm_fs19xx_prepare(/
 [[ $(grep -c '^static int fs19xx_send(' "$tmp/callback.inc") == 1 ]]
 sed -n '/^extern bool uke_fs19xx_pal_input/p; /^static int fs19xx_pal_get(/,/^}/p' \
     "$p/uke-fs19xx-runtime.c" > "$tmp/input.inc"
-cc=("${CC:-gcc}" -std=gnu11 -O2 -Wall -Wextra -Werror -I"$tmp" -I"$p" "$assets/packet-test.c")
+cc=("${CC:-gcc}" -std=gnu11 -O2 -fPIC -Wall -Wextra -Werror -I"$tmp" -I"$p" "$assets/packet-test.c")
 case $2 in
     --syntax) "${cc[@]}" -fsyntax-only ;;
     --copr)
         "${cc[@]}" -c -o "$tmp/packet-test.o"
         rustc --edition=2021 --test -Dwarnings -O "$assets/tests.rs" \
+            -C relocation-model=pic -C linker=clang -C link-arg=-fuse-ld=lld \
+            -C link-arg=-Wl,-z,text \
             -C "link-arg=$tmp/packet-test.o" -o "$tmp/test"
+        readelf -h "$tmp/test" | grep -E "Type:[[:space:]]+DYN"
+        readelf -d "$tmp/test" > "$tmp/test.dynamic"
+        if grep -qw TEXTREL "$tmp/test.dynamic"; then exit 1; fi
         "$tmp/test"
         ;;
     *) exit 2 ;;
