@@ -36,8 +36,19 @@ The first packaging run creates a dedicated unattended development key
 under the private `.senemos-arm64/rpm-keys/` directory. Keep this directory
 private and outside backups shared with others. Only the public key
 appears in the result. Verification uses a temporary RPM database and
-leaves system trust unchanged. Local package revisions use a UTC timestamp
-and are independent of COPR releases.
+leaves system trust unchanged.
+
+Use `--status` to see the last successful local RPM revision and the next
+number. Both packages use the same numeric release, for example
+`7.3.8-45.fc46` followed by `7.3.8-46.fc46`. Every successful RPM publication,
+including `--rpm-only`, consumes one number. Failed attempts and
+`--image-only` leave the counter unchanged. The kernel ABI stays
+`7.3.8-uke-local`. The local sequence never reserves a COPR release.
+
+The build lock protects `.senemos-arm64/last-rpm-7.3.8`. A fresh state
+starts at 1 unless seeded from a known successful revision. The counter
+survives output cleanup. The published `rpms/REVISION` allows recovery
+if publication completed just before an interruption.
 
 Each parent has a single locked `.senemos-arm64` directory. Reserve
 32 GiB free before starting. The main compile stops if free space

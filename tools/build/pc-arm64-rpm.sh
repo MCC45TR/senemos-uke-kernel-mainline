@@ -5,7 +5,8 @@ set -Eeuo pipefail
 export LC_ALL=C
 umask 077
 trap 'echo "Local RPM preparation failed at line $LINENO" >&2' ERR
-state=$1 input=$2
+state=$1 input=$2 revision=$3
+[[ $revision =~ ^[1-9][0-9]{0,8}$ ]]
 [[ $state == "$PWD" && $state == */.senemos-arm64 && -d work && ! -L work &&
    ( $input == "$state/latest" || $input == "$state/work/result" ) ]]
 here=$(dirname "$(realpath -e "$0")")
@@ -40,8 +41,6 @@ files=(Image sm7675-xiaomi-uke.dtb System.map Module.symvers config kernel.relea
         name !~ /^kernel\/[A-Za-z0-9_.+\/-]*(\/|\.ko)$/ && name!="kernel/" {exit 1}
     ' "$top/paths"
 )
-# No COPR revision is allocated. Keep a fresh local EVR for each package set.
-revision=$(date -u +%Y%m%d%H%M%S%N)
 rpmbuild -bb --quiet --target aarch64 --define "_topdir $top" \
     --define "_sourcedir $input" --define "_buildhost senemos-pc" \
     --define "local_revision $revision" "$spec"
@@ -69,7 +68,8 @@ for package in "${packages[@]}"; do
     grep -Fiq "key fingerprint: $key: OK" "$top/check"
     grep -Fq 'Payload SHA256 digest: OK' "$top/check"
     query=(rpm --dbpath "$top/trust" -qp "$package")
-    [[ $("${query[@]}" --qf '%{ARCH}') == aarch64 ]]
+    [[ $("${query[@]}" --qf '%{VERSION}-%{RELEASE}.%{ARCH}') == "7.3.8-$revision$(rpm --eval '%{?dist}').aarch64" ]]
+    [[ $("${query[@]}" --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm') == "${package##*/}" ]]
     [[ -z $("${query[@]}" --scripts --triggers) ]]
     "${query[@]}" -l | awk -v dir="/usr/lib/senemos/development/$abi" '
         $0 != dir && index($0,dir"/")!=1 {exit 1}'
@@ -88,5 +88,6 @@ rpm --dbpath "$top/trust" --ignorearch --test -i "${packages[@]}"
     printf 'Verified %s kernel modules and local RPM signatures\n' "$(wc -l <modules.order)"
 )
 mv "${packages[@]}" "$dest/"
-(cd "$dest"; sha256sum *.rpm local-rpm-key.asc >SHA256SUMS)
+printf '%s\n' "$revision" >"$dest/REVISION"
+(cd "$dest"; sha256sum *.rpm local-rpm-key.asc REVISION >SHA256SUMS)
 printf 'Local development RPMs only. No boot images or A/B staging. Key %s\n' "$key"
