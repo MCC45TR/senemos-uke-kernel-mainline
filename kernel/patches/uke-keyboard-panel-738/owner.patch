@@ -1,0 +1,36 @@
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -70,6 +70,7 @@
+ #define MSM_GPU_MAX_RINGS 4
+ 
+ struct msm_drm_private {
++	struct pid *uke_panel_owner;
+ 
+ 	struct drm_device *dev;
+ 
+--- a/drivers/gpu/drm/msm/msm_kms.c
++++ b/drivers/gpu/drm/msm/msm_kms.c
+@@ -78,6 +78,23 @@
+ 	    !of_device_is_compatible(dev->dev->of_node, "qcom,sm7675-dpu"))
+ 		return drm_atomic_helper_commit(dev, state, nonblock);
+ 
++	/* The KWin master may still detach DSI on revocation. Only the
++	 * authenticated keyboard may attach it during a reservation.
++	 */
++	{
++		struct msm_drm_private *priv = dev->dev_private;
++		struct drm_connector_state *cs;
++		struct drm_connector *c;
++		int i;
++
++		for_each_new_connector_in_state(state, c, cs, i) {
++			if (c->connector_type == DRM_MODE_CONNECTOR_DSI &&
++			    cs->crtc && priv->uke_panel_owner &&
++			    priv->uke_panel_owner != task_tgid(current))
++				return -EACCES;
++		}
++	}
++
+ 	/* Fail before committing software state if MDSS cannot power up. */
+ 	ret = pm_runtime_resume_and_get(dev->dev);
+ 	if (ret < 0)
