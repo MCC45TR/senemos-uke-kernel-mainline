@@ -45,7 +45,10 @@ Set SRPM and SRPM_SHA256. Export the following absolute paths and digests.
   and process namespaces. No host binfmt registration is needed.
 * Set up the host LLVM 23.1.7, Rust with rustfmt, GCC 16, patchelf, headers and libraries
   before launching. SENEMOS_HOST_SDK supplies the extra development files,
-  SENEMOS_COMPILER_RT the matching x86-64 compiler runtime. Use GNU coreutils
+  SENEMOS_COMPILER_RT the matching x86-64 compiler runtime. Install matching
+  glibc-static for the PC or put its archives in `$SENEMOS_HOST_SDK/lib64`
+  with SDK-relative paths in the libm linker script. The static dispatcher
+  lets the ARM64 loader resolve initramfs dependencies. Use GNU coreutils
   with directory exchange, RPM signing tools, GnuPG, cpio, jq and util-linux.
 * SENEMOS_VM_ROOT contains the ARM64 system emulator. SENEMOS_VM_DISK is
   the read-only Fedora test disk. Set SENEMOS_VM_FEDORA_DTB,
