@@ -35,12 +35,12 @@ nvr=$("${query[@]}" --qf '%{VERSION}-%{RELEASE}')
         {print $2"  "$1}' >members.sha256
 grep -Fq "  $family.spec" members.sha256
 printf '%s\n' "$nvr" >evr
-mkdir -p builddir/{SOURCES,SPECS}
+mkdir -p builddir/build/{SOURCES,SPECS}
 (
-    cd builddir/SOURCES
+    cd builddir/build/SOURCES
     env -u LD_LIBRARY_PATH rpm2cpio "$srpm" |cpio --quiet -idm --no-absolute-filenames --no-preserve-owner
-    sha256sum --strict --quiet -c ../../members.sha256
-    [[ $(find . -mindepth 1 |wc -l) == $(wc -l <../../members.sha256) ]]
+    sha256sum --strict --quiet -c ../../../members.sha256
+    [[ $(find . -mindepth 1 |wc -l) == $(wc -l <../../../members.sha256) ]]
     mv "$family.spec" ../SPECS/
 )
 cp evr builddir/

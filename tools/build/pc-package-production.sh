@@ -44,11 +44,11 @@ sign_one() {
     grep -Fq 'Payload SHA256 digest: OK' signature
     mv -T "$f" "result/rpms/${f##*/}"
 }
-[[ $(find builddir/RPMS -name '*.rpm'|wc -l) == 4 ]]
+[[ $(find builddir/build/RPMS -name '*.rpm'|wc -l) == 4 ]]
 for suffix in '' -core -singleboot -devel; do
     arch=aarch64
     if [[ $suffix == -devel ]];then arch=noarch;fi
-    sign_one "builddir/RPMS/$arch/$family$suffix-$evr.$arch.rpm"
+    sign_one "builddir/build/RPMS/$arch/$family$suffix-$evr.$arch.rpm"
 done
 bash "$here/pc-payload.sh" "$work/result/rpms" "$srpm" "$sha" "$work/result/signing.asc" \
     "$key" "$work/review" inventory
