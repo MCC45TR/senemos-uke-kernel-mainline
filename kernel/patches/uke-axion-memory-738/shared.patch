@@ -87,13 +87,33 @@
  bash "$here/prepare-first-stage-modules.sh" "$tree" "$tree/native-profile/tests/kernel-module-signatures-contract.sh" \
      "$modules" "$inventory" "$certificate" "$work/storage.json" "$work/early-modules" "$work/modules"
  bash "$here/assemble-first-stage.sh" "$generator" "$inspector" "$work/generic/first-stage.cpio.gz" \
+@@ -67,9 +68,12 @@
+     "$generic" "$work/fstab" "${fstab_hash%% *}" "$work/modules" "$release" "$work/result"
+ jq --arg profile_id "$profile" --arg donor_fstab_sha256 "$donor_fstab_hash" --slurpfile lock "$lock" '
+-    . + {$profile_id, $donor_fstab_sha256, ota_sha256:$lock[0].ota_sha256, storage_admission:"uke-separate-fedora-v1",
++    . + {$profile_id, $donor_fstab_sha256} + (if $lock[0].fastboot_sha256 then
++             {fastboot_sha256:$lock[0].fastboot_sha256,android_runtime_modules:$lock[0].android_runtime_modules}
++         else {ota_sha256:$lock[0].ota_sha256} end) +
++        {storage_admission:"uke-separate-fedora-v1",
+          persist_block_readonly:true,
+          snapshot_backend:$lock[0].snapshot_backend, metadata_encryption:$lock[0].metadata_encryption,
+          tee_driver:$lock[0].tee_driver, usb_udc:$lock[0].usb.udc,
+          firmware_filesystem_modules:$lock[0].firmware_filesystem_modules,
+          memory_modules:$lock[0].memory_modules}
+ ' "$work/result/android-ramdisk.json" > "$work/receipt.json"
 --- a/boot/image/package-systemd-shared.sh
 +++ b/boot/image/package-systemd-shared.sh
-@@ -25,6 +25,7 @@
+@@ -25,6 +25,13 @@
  mkdir "$work/result"
  out=$work/result
  bash "$tree/scripts/extract-ikconfig" "$image" > "$out/.config"
 +grep -Fxq 'CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"' "$out/.config"
++grep -Fxq 'CONFIG_UCLAMP_BUCKETS_COUNT=20' "$out/.config"
++for flag in FS_ENCRYPTION_INLINE_CRYPT F2FS_FS_COMPRESSION UNICODE FS_VERITY \
++            FS_VERITY_BUILTIN_SIGNATURES QFMT_V2 DAMON_RECLAIM DAMON_LRU_SORT LRU_GEN; do
++    grep -Fxq "CONFIG_$flag=y" "$out/.config"
++done
++grep -Fxq 'CONFIG_TCP_CONG_BBR=m' "$out/.config"
  grep -Eq '^CONFIG_CMDLINE="rdinit=/usr/lib/systemd/systemd root=PARTLABEL=linux .* senemos[.]boot=shared-v1"$' "$out/.config"
  for flag in ARM64_4K_PAGES CMDLINE_FORCE BOOT_CONFIG INITRAMFS_FORCE MODULE_SIG_FORCE DM_VERITY_FEC; do
      grep -Fxq "CONFIG_$flag=y" "$out/.config"
