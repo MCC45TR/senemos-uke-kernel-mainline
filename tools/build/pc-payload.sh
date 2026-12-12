@@ -88,6 +88,9 @@ if [[ $stage == verify ]];then
     verify_rpm "$family-deploy-control" noarch "$family-deploy-control"
 fi
 bash "$ctl/check-tree.sh" "$krel"
+"${query[@]}" --qf '[%{FILEDIGESTS}  %{FILENAMES}\n]' "$srpm" >source-inputs
+bash "$here/pc-oss-check.sh" "$krel" source-inputs \
+    "root/usr/share/senemos/uke/$krel/source-composition.json" "root/usr/lib/modules/$krel"
 bash "$ctl/check-boot.sh" "$krel"
 modules=root/usr/lib/modules/$krel/kernel
 find "$modules" -type f -print0 >module-files

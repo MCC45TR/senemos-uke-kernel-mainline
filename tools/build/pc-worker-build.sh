@@ -8,6 +8,13 @@ printf 'int main(void){return 0;}\n' >probe.c
 clang -Werror -Wall probe.c -o probe
 llvm-readelf -h probe |grep -F 'AArch64'
 ./probe
+testdir=$(mktemp -d)
+cp probe.c "$testdir/test.c"
+gcc -Werror "$testdir/test.c" -o "$testdir/test"
+llvm-readelf -h "$testdir/test" |grep -F X86-64
+"$testdir/test"
+gcc -Werror -c "$testdir/test.c" -o "$testdir/test.o"
+llvm-readelf -h "$testdir/test.o" |grep -F AArch64
 [[ $(clang -dumpversion) == 23.1.7 ]]
 rpm -q clang rust rust-src bindgen-cli dt-schema uke-plymonth
 rpm -qf /usr/bin/rpmbuild
@@ -19,10 +26,14 @@ if [[ -s bindgen.log ]];then cat bindgen.log >&2;exit 1;fi
 rustfmt --edition 2021 --check probe.rs
 grep -Fxq 'pub struct format_probe {' probe.rs
 family=senemos-uke-linux-kernel-mainline-unstable
-spec=SPECS/$family.spec
+# The historical whole-config digest includes the exact initramfs path.
+top=/builddir/build
+spec=$top/SPECS/$family.spec
 evr=$(<evr)
 [[ $evr =~ ^7[.]3[.]8-[1-9][0-9]*[.]fc46$ ]]
-rpmspec --define '_topdir /builddir' -q --rpms \
+rpmspec --define "_topdir $top" -P "$spec" >expanded.spec
+grep -Fq -- '--set-str INITRAMFS_SOURCE "/builddir/build/native-kernel-out/boot-initramfs.cpio.gz"' expanded.spec
+rpmspec --define "_topdir $top" -q --rpms \
     --qf 'package %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n[%{REQUIRENAME} %{REQUIREFLAGS:depflags} %{REQUIREVERSION}\n]' \
     "$spec" >recipe
 [[ $(grep -c '^package ' recipe) == 4 ]]
@@ -53,6 +64,6 @@ for cc in g++ clang++; do
     ASAN_OPTIONS=detect_leaks=1 ./probe-cpp
 done
 if [[ -f probe-only ]]; then exit 0; fi
-exec rpmbuild -bb --define '_topdir /builddir' --define '_buildshell /opt/pc/bin/bash' \
+exec rpmbuild -bb --define "_topdir $top" --define '_buildshell /opt/pc/bin/bash' \
     --define "_smp_build_ncpus $1" --define "_smp_mflags -j$1" \
     "$spec"

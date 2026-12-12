@@ -54,7 +54,7 @@ Set SRPM and SRPM_SHA256. Export the following absolute paths and digests.
 The full run requires 50 GiB free including a 24 GiB reserve, 500000 free
 inodes and 8 GiB of available memory. JOBS accepts 1 through 32. The worker
 runs the full rpmbuild recipe including dependency and package tests. Native
-LLVM targets AArch64. Host address and leak sanitizer tests run on x86-64
+LLVM targets AArch64. Standalone GCC test fixtures and host sanitizer tests run on x86-64
 to support LeakSanitizer's thread inspection. A separate Rust check rejects
 foreign ELF files and Python in the shipping tree and boot archives.
 

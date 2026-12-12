@@ -74,26 +74,46 @@ mode=()
 if [[ $compiler == clang++ ]];then mode=(--driver-mode=g++);fi
 if [[ $compiler == cc ]];then compiler=gcc;fi
 if [[ $compiler == c++ ]];then compiler=g++;fi
-case " $* " in
-    *" -fsanitize="*address*|*" -fsanitize="*leak*)
-        pc=/opt/pc
-        common=(--sysroot="$pc/sdk")
-        case " $* " in
-            *" -c "*|*" -S "*|*" -E "*|*" -fsyntax-only "*|*" -M "*|*" -MM "*) ;;
-            *) common+=(-fuse-ld=lld -Wl,--dynamic-linker="$pc/lib/ld-linux-x86-64.so.2"
-                         -Wl,--disable-new-dtags,-rpath,"$pc/lib") ;;
+# Standalone GCC unit-test executables built from test inputs in mktemp
+# directories run on the PC. Keep objects, static binaries, explicit target
+# flags and the full product toolchain on AArch64.
+native=0
+if [[ $compiler == gcc || $compiler == g++ ]];then
+    test_input=0 test_output=0 skip=0 previous=
+    for arg;do
+        case $arg in
+            -c|-E|-S|-static*|-shared|-m*|--target*|-target|-nostdlib|-ffreestanding|*.o|*.a) skip=1 ;;
+            */tests/*.c|*/tests/*.cpp|/tmp/tmp.*/*.c|/tmp/tmp.*/*.cpp) test_input=1 ;;
         esac
-        if [[ $compiler == *++ ]];then
-            common+=(-isystem "$pc/sdk/usr/include/c++/16" -isystem "$pc/sdk/usr/include/c++/16/x86_64-redhat-linux")
-        fi
-        case $compiler in
-            gcc|g++) exec "$pc/tools/$compiler" -fno-use-linker-plugin -B"$pc/gcc/" -B"$pc/sdk/usr/lib/gcc/x86_64-redhat-linux/16/" \
-                "${common[@]}" "$@" ;;
-            clang|clang++) exec "$pc/tools/clang" "${mode[@]}" --target=x86_64-redhat-linux-gnu \
-                --gcc-install-dir="$pc/sdk/usr/lib/gcc/x86_64-redhat-linux/16" -resource-dir="$pc/sdk/clang" \
-                "${common[@]}" "$@" ;;
-        esac ;;
-esac
+        if [[ $previous == -o && $arg == /tmp/tmp.*/* ]];then test_output=1;fi
+        previous=$arg
+    done
+    if (( test_input && test_output && !skip ));then native=1;fi
+fi
+if [[ " $* " == *" -fsanitize="* ]];then
+    for arg;do
+        case $arg in -fsanitize=*) case ",${arg#*=}," in *,address,*|*,leak,*) native=1;;esac ;; esac
+    done
+fi
+if (( native ));then
+    pc=/opt/pc
+    common=(--sysroot="$pc/sdk")
+    case " $* " in
+        *" -c "*|*" -S "*|*" -E "*|*" -fsyntax-only "*|*" -M "*|*" -MM "*) ;;
+        *) common+=(-fuse-ld=lld "-Wl,--dynamic-linker=$pc/lib/ld-linux-x86-64.so.2"
+                     "-Wl,--disable-new-dtags,-rpath,$pc/lib") ;;
+    esac
+    if [[ $compiler == *++ ]];then
+        common+=(-isystem "$pc/sdk/usr/include/c++/16" -isystem "$pc/sdk/usr/include/c++/16/x86_64-redhat-linux")
+    fi
+    case $compiler in
+        gcc|g++) exec "$pc/tools/$compiler" -fno-use-linker-plugin -B"$pc/gcc/" -B"$pc/sdk/usr/lib/gcc/x86_64-redhat-linux/16/" \
+            "${common[@]}" "$@" ;;
+        clang|clang++) exec "$pc/tools/clang" "${mode[@]}" --target=x86_64-redhat-linux-gnu \
+            --gcc-install-dir="$pc/sdk/usr/lib/gcc/x86_64-redhat-linux/16" -resource-dir="$pc/sdk/clang" \
+            "${common[@]}" "$@" ;;
+    esac
+fi
 case $compiler in
     gcc|g++) exec /usr/bin/"$compiler" "$@" ;;
     clang|clang++) exec /opt/pc/tools/clang "${mode[@]}" --target=aarch64-redhat-linux-gnu --sysroot=/ \
