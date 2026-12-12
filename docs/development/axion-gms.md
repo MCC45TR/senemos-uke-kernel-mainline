@@ -85,3 +85,23 @@ Never generate missing observations from the release inputs. Verify
 partition contents, rollback protection, actual first-stage mounts and
 the Android services independently. The comparison alone cannot attest
 a bootloader, a physical device or an Android boot.
+
+## Audit the common module build
+
+Run this offline check for each new signed core package. Use the trusted
+Linux build tree for that package, including its native profile contract
+and module signature extractor. Allow space for a local copy of the core
+and its extracted modules. Run the separate Image and source RPM check
+with the same core digest.
+
+```sh
+bash tools/build/audit-axion-module-set.sh "$trust_db" "$core" \
+    "$core_sha256" "$linux_tree" "$new_output"
+```
+
+The output contains a JSON receipt, the built-in driver paths and a
+tab-separated index. Each row contains a compressed RPM member path,
+its SHA-256 and any dependency paths. Module signature checks operate
+on the decompressed bytes. Match both the core and inventory digests
+against the common Image receipt before comparing a vendor inventory.
+Matching filenames alone cannot qualify a replacement driver.
