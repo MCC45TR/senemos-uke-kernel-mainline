@@ -64,6 +64,29 @@ for cc in g++ clang++; do
     ASAN_OPTIONS=detect_leaks=1 ./probe-cpp
 done
 if [[ -f probe-only ]]; then
+    # Check both invocation paths used by the CAMSS source tests and keep
+    # stdout byte-exact, including NUL and carriage return.
+    cat >probe-args.c <<'C'
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv)
+{
+    if (argc > 1)
+        fwrite(argv[1], 1, strlen(argv[1]), stdout);
+    fwrite("\n\0\r", 1, 3, stdout);
+    return 0;
+}
+C
+    /opt/pc/tools/clang --target=aarch64-redhat-linux-gnu --sysroot=/ \
+        --gcc-install-dir=/usr/lib/gcc/aarch64-redhat-linux/16 -resource-dir=/usr/lib/clang/23 \
+        -O1 -fsanitize=address,undefined probe-args.c -o "$testdir/check"
+    timeout --kill-after=2s 20s "$testdir/check" >received
+    printf '\n\0\r' |cmp - received
+    for arg in --legacy --entries;do
+        "$testdir/check" "$arg" >received
+        printf '%s\n\0\r' "$arg" |cmp - received
+    done
+    echo 'ARM64 timed and direct calls preserved binary output'
     # A successful sanitized program alone cannot prove leak inspection ran.
     cat >probe-leak.cpp <<'CPP'
 #include <cstdlib>

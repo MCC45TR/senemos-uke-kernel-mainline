@@ -64,6 +64,9 @@ requires ARM64 even when sanitized. The camera, panel and root selection
 checks also inspect the compiled ELF headers. Their sanitized executables
 run under ARM64 Linux with the original timeouts in a diskless system
 guest with leak detection enabled, no network and no physical firmware access.
+The private ARM64 executable handler also runs direct `--legacy` and
+`--entries` invocations of those fixtures. Preflight compares their output
+byte for byte, including binary data.
 A separate Rust check rejects
 foreign ELF files and Python in the shipping tree and boot archives.
 

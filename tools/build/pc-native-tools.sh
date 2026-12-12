@@ -49,7 +49,11 @@ LD_LIBRARY_PATH="$SENEMOS_VM_ROOT/usr/lib64:${LD_LIBRARY_PATH:-}" \
 stage "$guest/gen_init_cpio" bin/gen_init_cpio
 install -m644 "$guest/Image" "$dest/fixture.Image"
 install -m755 "$(dirname "$(realpath -e "$0")")/pc-sanitizer-guest.sh" "$dest/bin/pc-sanitizer-guest"
-install -m755 "$(dirname "$(realpath -e "$0")")/pc-arm64-timeout.sh" "$dest/bin/timeout"
+here=$(dirname "$(realpath -e "$0")")
+rustc --edition 2024 -O -Dwarnings "$here/pc-arm64-exec.rs" -o "$dest/launcher"
+stage "$dest/launcher" tools/arm64-exec
+unlink "$dest/launcher"
+install -m755 "$SENEMOS_QEMU" "$dest/tools/qemu-aarch64-static"
 # dracut-install can resolve unqualified tools through PATH. Keep the
 # native host utilities outside the discovery path for the entire recipe.
 cat >"$dest/bin/dracut" <<'DRACUT'
@@ -130,23 +134,6 @@ esac
 # This test is explicitly ARM64-only. Run the sanitized program inside a
 # full guest so the sanitizer can inspect threads through the guest kernel.
 if [[ $compiler == *++ && " $* " == *"/qtee-tpm-info-core.cpp "* ]];then
-    if [[ " $* " == *" -fsanitize=address,undefined "* ]];then
-        args=("$@")
-        count=${#args[@]}
-        [[ $count -gt 2 && ${args[count-2]} == -o && ${args[count-1]} == */fixture ]]
-        output=${args[count-1]}
-        elf=$(mktemp /tmp/arm64-check.XXXXXXXX)
-        args[count-1]=$elf
-        if [[ $compiler == g++ ]];then
-            /usr/bin/g++ "${args[@]}"
-        else
-            /opt/pc/tools/clang --driver-mode=g++ --target=aarch64-redhat-linux-gnu --sysroot=/ \
-                --gcc-install-dir=/usr/lib/gcc/aarch64-redhat-linux/16 -resource-dir=/usr/lib/clang/23 "${args[@]}"
-        fi
-        printf '#!/opt/pc/bin/bash\nset -eu\n(( $# == 0 ))\nexec /opt/pc/bin/pc-sanitizer-guest %q\n' "$elf" >"$output"
-        chmod 755 "$output"
-        exit 0
-    fi
     native=0
 fi
 if (( native ));then
