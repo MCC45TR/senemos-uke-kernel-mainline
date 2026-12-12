@@ -1,4 +1,4 @@
-ee08ea0d4f6888c9740f742052ca6f4c0777203e92e109d27ee186a812fc4b74  drivers/gpu/drm/msm/dp/dp_display.c
+515d9579e817c9e28367a4907f636e5d7ceb6dfd98052276a1d01d5cdf44e4ed  drivers/gpu/drm/msm/dp/dp_display.c
 e9a2b5cb200f20b3ac9e8b8842ec0341342f54185fbea5aec7c5a99f104bf7d2  drivers/gpu/drm/msm/msm_gem.c
 c71742bf780f7570fae2a5417a1b2ed2560201c53cd19b58bd2a1486af1075f2  drivers/hid/Kconfig
 0823546e45c794d24277fa3333e60b66686b6bdfbc995d8af6a4ef64a70138c9  drivers/hid/hid-xiaomi.c
@@ -11,5 +11,5 @@ c71742bf780f7570fae2a5417a1b2ed2560201c53cd19b58bd2a1486af1075f2  drivers/hid/Kc
 11d770dd1296812d77e6ee29ccb1260fd299cc144fe9573c8ba180131346bccb  drivers/media/common/kernel_ffi.rs
 b13e4dff6484de95c6254e02081fff0c636471284e68b93aa2c092400d489415  drivers/media/common/uke-flicker-rust.rs
 7c04da48cefd7c4bd2b0f67f75c1f10f8fd7db2c059a4a199830ba74958d6cba  drivers/power/supply/qcom_battmgr.c
-e689cb248b7d7a3f7e46ee7deb3bea9178c8777a27a1f23fcd5291fa154d8139  drivers/soc/qcom/qcom_stats.c
+b60468a332dd83d7f50847d6941da50cb502580eb7919eb7981eb547b02e32e3  drivers/soc/qcom/qcom_stats.c
 68471af91801521114fd5cc219cb3a10b283fb379faa472b3a4de8d4daf07df8  drivers/soc/qcom/uke-memlat.c
