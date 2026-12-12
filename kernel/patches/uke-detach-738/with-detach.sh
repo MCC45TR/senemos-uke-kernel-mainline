@@ -9,7 +9,7 @@ shift 2
 cd "$root"
 (cd "$assets" && sha256sum -c --strict --quiet SHA256SUMS)
 sha256sum --check --strict "$assets/preimages.sha256"
-changes=("$assets"/{drm,audio,touch}.patch)
+changes=("$assets"/{drm,audio,touch,usb}.patch)
 git apply --check --whitespace=error "${changes[@]}"
 git apply --whitespace=error "${changes[@]}"
 restore() {
