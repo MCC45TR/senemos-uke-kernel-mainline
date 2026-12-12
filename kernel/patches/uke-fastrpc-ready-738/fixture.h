@@ -27,6 +27,7 @@ struct fastrpc_device { int miscdev; bool secure; struct fastrpc_channel_ctx *cc
 struct fastrpc_buf { int node; };
 struct qcom_scm_vmperm { int vmid, perm; };
 struct fastrpc_channel_ctx {
+	int info_lock;
 	struct rpmsg_device *rpdev;
 	struct fastrpc_device *fdevice, *secure_fdevice;
 	struct { int vmid, perm; } vmperms[4];

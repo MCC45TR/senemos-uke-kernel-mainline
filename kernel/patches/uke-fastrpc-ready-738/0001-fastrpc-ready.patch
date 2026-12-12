@@ -1,7 +1,17 @@
 diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
 --- a/drivers/misc/fastrpc.c
 +++ b/drivers/misc/fastrpc.c
-@@ -324,6 +324,7 @@
+@@ -310,7 +310,8 @@
+ 	struct idr ctx_idr;
+ 	struct list_head users;
+ 	struct kref refcount;
+-	/* Flag if dsp attributes are cached */
++	/* Serialize the first firmware query and subsequent cached reads. */
++	struct mutex info_lock;
+ 	bool valid_attributes;
+ 	/* Flag if audio PD init mem was allocated */
+ 	bool audio_init_mem;
+@@ -324,6 +325,7 @@
  	bool secure;
  	bool unsigned_support;
  	bool poll_mode_supported;
@@ -9,7 +19,15 @@ diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
  	/* Per-channel sequence counter; incremented on every context allocation */
  	atomic_t ctx_seq;
  	u64 dma_mask;
-@@ -1747,6 +1748,10 @@
+@@ -536,6 +538,7 @@
+ 
+ 	cctx = container_of(ref, struct fastrpc_channel_ctx, refcount);
+ 
++	mutex_destroy(&cctx->info_lock);
+ 	idr_destroy(&cctx->ctx_idr);
+ 	kfree(cctx);
+ }
+@@ -1747,6 +1750,10 @@
  	fdevice = miscdev_to_fdevice(filp->private_data);
  	cctx = fdevice->cctx;
  
@@ -20,7 +38,100 @@ diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
  	fl = kzalloc_obj(*fl);
  	if (!fl)
  		return -ENOMEM;
-@@ -2542,6 +2547,8 @@
+@@ -1896,43 +1903,48 @@
+ 					struct fastrpc_user *fl)
+ {
+ 	struct fastrpc_channel_ctx *cctx = fl->cctx;
+-	uint32_t attribute_id = cap->attribute_id;
+-	uint32_t *dsp_attributes;
+-	unsigned long flags;
++	u32 *attributes = NULL;
+ 	int err;
+ 
+-	spin_lock_irqsave(&cctx->lock, flags);
+-	/* check if we already have queried dsp for attributes */
+-	if (cctx->valid_attributes) {
+-		spin_unlock_irqrestore(&cctx->lock, flags);
+-		goto done;
+-	}
+-	spin_unlock_irqrestore(&cctx->lock, flags);
++	/* The remote call can sleep. Removal must still be able to wake it. */
++	err = mutex_lock_interruptible(&cctx->info_lock);
++	if (err)
++		return err;
+ 
+-	dsp_attributes = kzalloc(FASTRPC_MAX_DSP_ATTRIBUTES_LEN, GFP_KERNEL);
+-	if (!dsp_attributes)
+-		return -ENOMEM;
++	/* A file can outlive its channel, including a populated cache. */
++	if (!smp_load_acquire(&cctx->accepting_users)) {
++		err = -EPIPE;
++		goto out;
++	}
++
++	if (!cctx->valid_attributes) {
++		attributes = kzalloc(FASTRPC_MAX_DSP_ATTRIBUTES_LEN, GFP_KERNEL);
++		if (!attributes) {
++			err = -ENOMEM;
++			goto out;
++		}
++
++		err = fastrpc_get_info_from_dsp(fl, attributes,
++					       FASTRPC_MAX_DSP_ATTRIBUTES);
++		/* Discard late replies once channel teardown has started. */
++		if (!smp_load_acquire(&cctx->accepting_users)) {
++			err = -EPIPE;
++			goto out;
++		}
++		if (err == DSP_UNSUPPORTED_API)
++			err = -EOPNOTSUPP;
++		if (err)
++			goto out;
+ 
+-	err = fastrpc_get_info_from_dsp(fl, dsp_attributes, FASTRPC_MAX_DSP_ATTRIBUTES);
+-	if (err == DSP_UNSUPPORTED_API) {
+-		dev_info(&cctx->rpdev->dev,
+-			 "Warning: DSP capabilities not supported\n");
+-		kfree(dsp_attributes);
+-		return -EOPNOTSUPP;
+-	} else if (err) {
+-		dev_err(&cctx->rpdev->dev, "Error: dsp information is incorrect err: %d\n", err);
+-		kfree(dsp_attributes);
+-		return err;
++		memcpy(cctx->dsp_attributes, attributes, sizeof(cctx->dsp_attributes));
++		cctx->valid_attributes = true;
+ 	}
+ 
+-	spin_lock_irqsave(&cctx->lock, flags);
+-	memcpy(cctx->dsp_attributes, dsp_attributes, FASTRPC_MAX_DSP_ATTRIBUTES_LEN);
+-	cctx->valid_attributes = true;
+-	spin_unlock_irqrestore(&cctx->lock, flags);
+-	kfree(dsp_attributes);
+-done:
+-	cap->capability = cctx->dsp_attributes[attribute_id];
+-	return 0;
++	cap->capability = cctx->dsp_attributes[cap->attribute_id];
++out:
++	mutex_unlock(&cctx->info_lock);
++	kfree(attributes);
++	return err;
+ }
+ 
+ static int fastrpc_set_option(struct fastrpc_user *fl, char __user *argp)
+@@ -1974,11 +1986,8 @@
+ 
+ 	cap.capability = 0;
+ 
+-	if (cap.attribute_id >= FASTRPC_MAX_DSP_ATTRIBUTES) {
+-		dev_err(&fl->cctx->rpdev->dev, "Error: invalid attribute: %d, err: %d\n",
+-			cap.attribute_id, err);
++	if (cap.attribute_id >= FASTRPC_MAX_DSP_ATTRIBUTES)
+ 		return -EOVERFLOW;
+-	}
+ 
+ 	err = fastrpc_get_info_from_kernel(&cap, fl);
+ 	if (err)
+@@ -2542,6 +2551,8 @@
  static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
  {
  	struct device *rdev = &rpdev->dev;
@@ -29,7 +140,7 @@ diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
  	struct fastrpc_channel_ctx *data;
  	int i, err, domain_id = -1, vmcount;
  	const char *domain;
-@@ -2586,16 +2593,31 @@
+@@ -2586,16 +2597,32 @@
  		}
  	}
  
@@ -48,6 +159,7 @@ diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
 +	INIT_LIST_HEAD(&data->users);
 +	INIT_LIST_HEAD(&data->invoke_interrupted_mmaps);
 +	spin_lock_init(&data->lock);
++	mutex_init(&data->info_lock);
 +	idr_init(&data->ctx_idr);
 +	data->domain_id = domain_id;
 +	data->rpdev = rpdev;
@@ -65,7 +177,7 @@ diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
  	switch (domain_id) {
  	case ADSP_DOMAIN_ID:
  	case MDSP_DOMAIN_ID:
-@@ -2604,7 +2626,7 @@
+@@ -2604,7 +2631,7 @@
  		data->unsigned_support = false;
  		err = fastrpc_device_register(rdev, data, secure_dsp, domain);
  		if (err)
@@ -74,7 +186,7 @@ diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
  		break;
  	case CDSP_DOMAIN_ID:
  	case GDSP_DOMAIN_ID:
-@@ -2612,43 +2634,38 @@
+@@ -2612,43 +2639,40 @@
  		/* Create both device nodes so that we can allow both Signed and Unsigned PD */
  		err = fastrpc_device_register(rdev, data, true, domain);
  		if (err)
@@ -112,6 +224,7 @@ diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
 -		goto err_deregister_fdev;
 +		goto err_deregister;
  
++	/* Publish all setup before an open or capability lookup can succeed. */
 +	smp_store_release(&data->accepting_users, true);
  	return 0;
  
@@ -130,11 +243,12 @@ diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
 +err_restore_dma:
 +	rdev->dma_mask = original_mask;
 +	rdev->coherent_dma_mask = original_coherent_mask;
++	mutex_destroy(&data->info_lock);
 +	idr_destroy(&data->ctx_idr);
  	kfree(data);
  	return err;
  }
-@@ -2673,18 +2690,20 @@
+@@ -2673,18 +2697,20 @@
  	unsigned long flags;
  
  	/* No invocations past this point */
