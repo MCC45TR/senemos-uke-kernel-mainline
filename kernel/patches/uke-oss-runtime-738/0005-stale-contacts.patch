@@ -1,0 +1,19 @@
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+@@ -582,6 +582,15 @@
+ 		queue_work(system_long_wq, &t->boot_work);
+ 		return;
+ 	}
++	/* A frozen counter can outlive the contact without a watchdog marker. */
++	if (duplicate && (t->contacts_active || t->candidate_valid) &&
++	    time_after_eq(jiffies, t->last_progress + msecs_to_jiffies(NVT_UKE_STALE_INPUT_MS))) {
++		if (t->contacts_active)
++			nvt_release_contacts(t);
++		else
++			t->candidate_valid = false;
++		return;
++	}
+ 	/* Advance the contact state and matrix calibration once per scan. */
+ 	if (!duplicate)
+ 		nvt_publish_contacts(t, &frame, ret);

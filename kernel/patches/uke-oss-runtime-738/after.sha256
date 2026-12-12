@@ -1,4 +1,5 @@
 ee08ea0d4f6888c9740f742052ca6f4c0777203e92e109d27ee186a812fc4b74  drivers/gpu/drm/msm/dp/dp_display.c
 e9a2b5cb200f20b3ac9e8b8842ec0341342f54185fbea5aec7c5a99f104bf7d2  drivers/gpu/drm/msm/msm_gem.c
 76c2561720ea67dae9c4fe0f81fd4291f1312bbadf2cbde525941c799b509b97  drivers/iio/adc/qcom-spmi-adc5-gen3.c
+e52157782f29998c87fa263138f8cdff905944e781bf8f99fc57bf5d2e5174bb  drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
 68471af91801521114fd5cc219cb3a10b283fb379faa472b3a4de8d4daf07df8  drivers/soc/qcom/uke-memlat.c

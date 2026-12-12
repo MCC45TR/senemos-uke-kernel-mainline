@@ -1,2 +1,4 @@
 93dd932c6efd85836f1048bcfb2a062c18b80834a46072f5e5a1af450a190155  native-profile/tests/memlat-lifecycle-contract.sh
 ff798839913b914553bccf9ad6f1a03371590f9a45742c314ea3536e0bf44056  drivers/soc/qcom/uke-memlat-policy.h
+2f790ca2a80f80be66a99513a521fdf89a249c398bb8f77972aa5d9e35d04af5  native-generated/uke-detach-738/touch.c
+58b694b80d50704765d7a3856a69860fa7d9e0801871d1ab2ddb6c317d49248b  drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c

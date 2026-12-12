@@ -55,3 +55,15 @@ UKE_MEMLAT_SOURCE="$root/drivers/soc/qcom/uke-memlat.c" SANITIZE="${MEMLAT_SANIT
     cat adc.inc
 } > "$tmp/adc.c"
 check_source adc
+touch="$root/drivers/input/touchscreen/nt36532-uke"
+sed -n '/^int nvt_uke_decode(/,/^int nvt_uke_watchdog(/{ /^int nvt_uke_watchdog(/!p; }' \
+    "$touch/nt36532-uke-protocol.c" >"$tmp/decode.inc"
+sed -n '/^static void nvt_read_contacts(/,/^static void nvt_poll_worker(/{ /^static void nvt_poll_worker(/!p; }' \
+    "$touch/nt36532-uke-spi.c" >"$tmp/read-scan.inc"
+sed -e '/^struct nvt_uke_touch {/a unsigned contacts_active; bool candidate_valid;' \
+    -e 's/unsigned int last_progress, frame_counter/unsigned long last_progress; unsigned int frame_counter/' \
+    -e 's/(void)t; released++;/t->contacts_active = 0; t->candidate_valid = false; released++;/' \
+    -e '/^#define time_after_eq/c #define time_after_eq(a, b) ((long)((a) - (b)) >= 0)' \
+    -e '/puts("NT36532 checksum/r touch.inc' \
+    "$root/native-generated/uke-detach-738/touch.c" >"$tmp/touch.c"
+check_source touch
