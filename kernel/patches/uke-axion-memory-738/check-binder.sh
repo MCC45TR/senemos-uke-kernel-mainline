@@ -8,7 +8,7 @@ tree=$(realpath -e -- "$1")
 tmp=$(mktemp -d)
 trap 'find "$tmp" -depth -delete' EXIT
 cd "$tmp"
-for path in drivers/android/binder{.c,_internal.h,_trace.h} \
+for path in fs/fuse/inode.c drivers/android/binder{.c,_internal.h,_trace.h} \
         include/uapi/linux/android/binder.h fs/crypto/{keyring.c,fscrypt_private.h}; do
     install -Dm644 "$tree/$path" "$path"
     sha256sum "$path" >> original
@@ -30,4 +30,4 @@ while read -r digest path; do
     grep -Fq "$path" log
     install -m644 "$tree/$path" "$path"
     verify_restore
-done < "$here/binder-linux.sha256"
+done < <(cat "$here"/{binder-linux,fuse-linux}.sha256)

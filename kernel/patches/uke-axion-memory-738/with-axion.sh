@@ -14,13 +14,15 @@ echo '76a90751430e2edea6a291e84a3fdbb16110918d015903fbeb22638705abc84c  fs/crypt
 [[ ! -e fs/crypto/uke-vold.h ]]
 echo "aea981991fe3bd213c271de70e432a79b8fb5b093053644d31e12e39dd7295e5  fs/crypto/fscrypt_private.h" | sha256sum -c --strict --quiet
 sha256sum --strict --quiet -c "$here/binder-linux.sha256"
-git apply --check --whitespace=error-all "$here/vold.patch" "$here/binder-priority.patch"
-git apply --whitespace=error-all "$here/vold.patch" "$here/binder-priority.patch"
+sha256sum --strict --quiet -c "$here/fuse-linux.sha256"
+git apply --check --whitespace=error-all "$here/vold.patch" "$here/binder-priority.patch" "$here/fuse-feature.patch"
+git apply --whitespace=error-all "$here/vold.patch" "$here/binder-priority.patch" "$here/fuse-feature.patch"
 cleanup() {
     local status=$?
     trap - EXIT
-    git apply --reverse --whitespace=error-all "$here/vold.patch" "$here/binder-priority.patch" || exit 42
+    git apply --reverse --whitespace=error-all "$here/vold.patch" "$here/binder-priority.patch" "$here/fuse-feature.patch" || exit 42
     sha256sum --strict --quiet -c "$here/binder-linux.sha256" || exit 42
+    sha256sum --strict --quiet -c "$here/fuse-linux.sha256" || exit 42
     if [[ -f fs/crypto/uke-vold.h ]]; then
         cmp "$here/uke-vold.h" fs/crypto/uke-vold.h || exit 42
         unlink fs/crypto/uke-vold.h
@@ -32,5 +34,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 sha256sum --strict --quiet -c "$here/binder-android.sha256"
+sha256sum --strict --quiet -c "$here/fuse-enabled.sha256"
 install -m644 "$here/uke-vold.h" fs/crypto/
 "$@"

@@ -19,7 +19,13 @@ jq -e --arg child "$2" '
     (if .profile_id=="axionos-2.9-20261208-gms-uke" then
         .files["vbmeta_system.img"]=="599addde0f0edd5b42a998094780975201443e8b63c6f580129620985ec624be" and
         .android_runtime_modules==["kernel/fs/erofs/erofs.ko.zst", "kernel/fs/fuse/fuse.ko.zst",
-                                  "kernel/drivers/dma-buf/heaps/system_heap.ko.zst"]
+                                  "kernel/drivers/dma-buf/heaps/system_heap.ko.zst",
+                                  "kernel/drivers/soc/qcom/qcom_stats.ko.zst",
+                                  "kernel/sound/soundcore.ko.zst",
+                                  "kernel/sound/core/snd.ko.zst",
+                                  "kernel/sound/core/snd-seq-device.ko.zst",
+                                  "kernel/sound/core/snd-rawmidi.ko.zst",
+                                  "kernel/drivers/usb/gadget/function/usb_f_midi.ko.zst"]
      else
         .profile_id=="axionos-2.9-20261123-uke" and
         .files["vbmeta_system.img"]=="c6087a6faf9485577cca422b86317117bb7c51783149c0dbe936e5fab20287a0" and
