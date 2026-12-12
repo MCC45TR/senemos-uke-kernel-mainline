@@ -81,3 +81,12 @@ the builder's saved signing fingerprint independently of the RPM pair.
 The test verifies key trust, dependency handling and a complete offline
 installation under a disposable root. It compares installed bytes with
 the development output. It never boots the image or changes system trust.
+
+## CDSP capabilities
+
+On a PC with Clang, run `bash tests/oss/test-cdsp-abi.sh "$tree"` with
+an ARM64 Linux source tree. The test checks the request number and the
+layout of the capability query used by `ukectl firmware cdsp-probe`. It
+does not execute donor scripts or contact a device. Older drivers can
+interpret the first word as a domain selector even when the layout matches.
+This test cannot establish DSP availability or compute accuracy.
