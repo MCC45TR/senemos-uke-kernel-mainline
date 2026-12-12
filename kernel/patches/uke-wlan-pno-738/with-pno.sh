@@ -12,14 +12,14 @@ cd "$root"
 export GIT_CEILING_DIRECTORIES="$(dirname -- "$root")"
 (cd "$assets"; sha256sum -c --strict SHA256SUMS)
 sha256sum -c --strict "$assets/before.sha256"
-git apply --numstat "$patch" | cut -f3- | cmp - <(printf '%s\n' "$net/core.h" "$net/wow.c")
+git apply --numstat "$patch" | cut -f3- | cmp - <(printf '%s\n' "$net"/{core.h,mac.c,wmi.c,wmi.h,wow.c})
 git apply --check --whitespace=error-all "$patch"
 tmp=$(mktemp -d)
-cp -p -- "$net"/{core.h,wow.c} "$tmp/"
+cp -p -- "$net"/{core.h,mac.c,wmi.c,wmi.h,wow.c} "$tmp/"
 restore() {
     local rc=$?
     trap - EXIT HUP INT TERM
-    if cp -p -- "$tmp"/{core.h,wow.c} "$net/" &&
+    if cp -p -- "$tmp"/{core.h,mac.c,wmi.c,wmi.h,wow.c} "$net/" &&
        sha256sum -c --strict "$assets/before.sha256"; then
         rm -rf -- "$tmp"
     else

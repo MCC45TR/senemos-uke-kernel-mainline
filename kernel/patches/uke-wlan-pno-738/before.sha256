@@ -1,2 +1,5 @@
-94678f7131c50cd5e090ad99305d70fc0bb09356d9b621f879748aa065379cf4  drivers/net/wireless/ath/ath11k/wow.c
 8e284199835898c9405a904ac25e0b90c946a8748f8e0fb23d19c5e22658e86a  drivers/net/wireless/ath/ath11k/core.h
+d7a77a88a20e46dd47be64fe1bda130f3389e97c5e1adbb09521caac70d7b259  drivers/net/wireless/ath/ath11k/mac.c
+ef93a0e053bddb657afcf02ac3831259b8388db0462f1646652176851f0d8207  drivers/net/wireless/ath/ath11k/wmi.c
+fdfa571b35a26a711b42725388efc9085a2eed769fbfa221436fc9986d73a7ef  drivers/net/wireless/ath/ath11k/wmi.h
+94678f7131c50cd5e090ad99305d70fc0bb09356d9b621f879748aa065379cf4  drivers/net/wireless/ath/ath11k/wow.c
