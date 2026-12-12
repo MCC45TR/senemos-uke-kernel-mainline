@@ -4,7 +4,8 @@ Use the cumulative Linux 7.3.8 unstable candidate. The kernel and its
 `-deploy-control` companion share the upstream version, RPM revision and
 Fedora distribution tag. Keep the current rescue and the approved kernel.
 
-1. Run `test.sh /absolute/path/to/assembled.spec`, then
+1. Run `test-boot.sh` and `prepare-boot.sh PARENT_SOURCES OUTPUT_DIRECTORY`
+   for the paired Source5 and Source6 inputs. Run `test.sh /absolute/path/to/assembled.spec`, then
    `split-spec.sh ASSEMBLED_SPEC NEW_SPEC` after all cumulative source
    layers have been applied. Review the result, seal the full SRPM using
    the existing allocator and compare every member to the previous build.

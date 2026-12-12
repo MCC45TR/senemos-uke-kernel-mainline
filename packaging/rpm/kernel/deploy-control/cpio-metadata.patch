@@ -1,0 +1,32 @@
+--- a/boot-recipe/src/boot/make-initramfs-cpio.sh
++++ b/boot-recipe/src/boot/make-initramfs-cpio.sh
+@@ -17,21 +17,22 @@
+     cd -- "$root"
+     declare -A first_path=() file_mode=() aliases=()
+     declare -a files=()
+-    find . -print0 | sort -z > "$work/paths"
+-    while IFS= read -r -d '' path; do
+-        [[ $path != *[[:space:][:cntrl:]]* ]] || { echo 'Unsupported whitespace/control in initramfs path' >&2; exit 1; }
++    # Collect mode, inode and symlink target in one traversal. A tab inside
++    # any field is invalid, as are all other whitespace and control bytes.
++    find . -printf '%p\t%m\t%D:%i\t%l\0' | sort -z -t $'\t' -k1,1 > "$work/paths"
++    fields=$'^([^[:space:][:cntrl:]]+)\t([0-7]{1,4})\t([0-9]+:[0-9]+)\t([^[:space:][:cntrl:]]*)$'
++    while IFS= read -r -d '' record; do
++        [[ $record =~ $fields ]] || { echo 'Invalid initramfs metadata' >&2; exit 1; }
++        path=${BASH_REMATCH[1]} mode=${BASH_REMATCH[2]} inode=${BASH_REMATCH[3]} target=${BASH_REMATCH[4]}
+         [[ $path != *'${'* ]] || { echo 'Unsupported variable expansion in initramfs path' >&2; exit 1; }
+         name=/${path#./}
+         [[ $path != . ]] || name=.
+-        mode=$(stat -c %a -- "$path")
+         if [[ -L $path ]]; then
+-            IFS= read -r -d '' target < <(readlink --zero -- "$path")
+-            [[ $target != *[[:space:][:cntrl:]]* ]] || { echo 'Unsupported whitespace/control in initramfs link' >&2; exit 1; }
++            [[ -n $target ]]
+             printf 'slink %s %s %s 0 0\n' "$name" "$target" "$mode"
+         elif [[ -d $path ]]; then
+             printf 'dir %s %s 0 0\n' "$name" "$mode"
+         elif [[ -f $path ]]; then
+-            inode=$(stat -c '%d:%i' -- "$path")
+             if [[ -v first_path[$inode] ]]; then
+                 aliases[$inode]+=" $name"
+             else
