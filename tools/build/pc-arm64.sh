@@ -96,6 +96,7 @@ if [[ $mode == --status ]]; then
     exit 0
 fi
 remove_owned work
+bash "$here/pc-cache.sh" before
 if [[ $mode == --rpm-only ]]; then
     owned latest || die 'No completed local build'
     (( $(free_kib) >= 25*1024*1024 )) || die 'Need 1 GiB for packaging and a 24 GiB reserve'
@@ -113,6 +114,7 @@ cleanup() {
     trap - EXIT HUP INT TERM
     if [[ -n $child ]]; then kill -TERM -- "-$child" 2>/dev/null || :; wait "$child" || :; fi
     remove_owned work
+    bash "$here/pc-cache.sh" after || status=1
     exit "$status"
 }
 trap cleanup EXIT
@@ -179,7 +181,7 @@ cp "$out/arch/arm64/boot/Image" "$out/arch/arm64/boot/dts/qcom/sm7675-xiaomi-uke
     "$out/System.map" "$out/Module.symvers" "$out/certs/signing_key.x509" "$result/"
 cp "$out/.config" "$result/config"
 printf '%s\n' "$release" >"$result/kernel.release"
-(cd "$result"; sha256sum Image *.dtb System.map Module.symvers config kernel.release modules.tar.zst signing_key.x509 >SHA256SUMS)
+(cd "$result"; sha256sum Image sm7675-xiaomi-uke.dtb System.map Module.symvers config kernel.release modules.tar.zst signing_key.x509 >SHA256SUMS)
 if [[ $mode != --image-only ]]; then
     package_kernel "$result"
     mv -T work/rpms work/result/rpms

@@ -24,6 +24,16 @@ refuse() {
     [[ $(<"$state/production/check") == old && $(<"$state/last-rpm-7.3.8") == 41 ]]
     [[ -z $(find "$state" -maxdepth 1 -name 'full.*' -print -quit) ]]
 }
+(
+    export XDG_CACHE_HOME="$scratch/cache"
+    mkdir -p "$XDG_CACHE_HOME/uke-build"
+    echo retain >"$XDG_CACHE_HOME/uke-build/input"
+    if bash "$here/pc-cache.sh" before 8388608 2>failure;then exit 1;fi
+    grep -Fq "Insufficient cache budget" failure
+    [[ $(<"$XDG_CACHE_HOME/uke-build/input") == retain ]]
+    bash "$here/pc-cache.sh" before 1024
+    bash "$here/pc-cache.sh" after
+)
 run --help >usage
 grep -q -- --check-production usage
 refuse --other

@@ -40,6 +40,7 @@ if [[ $mode == --verify-production && ( ! -s production/kernel.release || ! -s p
     exit 1
 fi
 bash "$here/pc-prerequisites.sh" "$mode"
+bash "$here/pc-cache.sh" before
 work=$(mktemp -d "$state/full.XXXXXXXX")
 cleanup() {
     local rc=$?
@@ -48,6 +49,7 @@ cleanup() {
     if [[ $work == "$state"/full.???????? && -O $work && ! -L $work ]]; then
         unshare --map-auto --map-root-user rm -rf --one-file-system -- "$work"
     fi
+    bash "$here/pc-cache.sh" after || rc=1
     exit "$rc"
 }
 trap cleanup EXIT
