@@ -1,0 +1,50 @@
+--- a/boot/initramfs/android/build-systemd-first-stage.sh
++++ b/boot/initramfs/android/build-systemd-first-stage.sh
+@@ -20,8 +20,25 @@
+ [[ $(uname -m) == aarch64 && ${modules##*/} == "$release" ]]
+ [[ $release =~ ^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*-unstable$ ]]
+ [[ $vbmeta_pin =~ ^[a-f0-9]{64}$ && ! -e $output && ! -L $output ]]
+-child=$inputs/vbmeta_system.img
+-[[ -f $child && ! -L $child && $(stat -c %s -- "$child") -le 8192 ]]
++
++# Keep the ROM reference for profile selection and bind the AVB image that
++# the installer will actually write to the initramfs readback check.
++reference_pin=${UKE_SHARED_ANDROID_REFERENCE_VBMETA_SHA256-$vbmeta_pin}
++[[ $reference_pin =~ ^[0-9a-f]{64}$ ]]
++reference=$inputs/vbmeta_system.img
++child=$reference
++if [[ $reference_pin != "$vbmeta_pin" ]]; then
++    child=$inputs/vbmeta_system.signed.img
++else
++    [[ ! -e $inputs/vbmeta_system.signed.img && ! -L $inputs/vbmeta_system.signed.img ]]
++fi
++for descriptor in "$reference" "$child"; do
++    [[ -f $descriptor && ! -L $descriptor ]]
++    bytes=$(stat -c %s -- "$descriptor")
++    [[ $(head -c 4 -- "$descriptor") == AVB0 ]]
++    ((bytes >= 256 && bytes <= 8192))
++done
++[[ $(sha256sum < "$reference" | cut -d ' ' -f 1) == "$reference_pin" ]]
+ [[ $(sha256sum < "$child" | cut -d ' ' -f 1) == "$vbmeta_pin" ]]
+ 
+ work=$(mktemp -d -- "${output}.work.XXXXXXXX")
+@@ -34,15 +51,16 @@
+     cd -- "$modules"
+     find kernel -type f -print0 | sort -z | xargs -0 -r sha256sum
+ ) > "$work/modules.sha256"
+-UKE_ANDROID_CHILD_PIN="$vbmeta_pin" bash "$here/build-axion-first-stage.sh" "$generator" "$work/adapter" "$tree" "$modules" \
++UKE_ANDROID_CHILD_PIN="$reference_pin" bash "$here/build-axion-first-stage.sh" "$generator" "$work/adapter" "$tree" "$modules" \
+     "$work/modules.sha256" "$certificate" "$release" "$inputs" "$work/android"
+ mkdir "$work/result"
+ bash "$here/stage-systemd-first-stage.sh" --prelink "$work/adapter" "$work/adapter" \
+     "$work/android" "$work/vbmeta_system.img" "$vbmeta_pin" "$release" "$work/result/fragment"
+ jq --arg cert "$(sha256sum < "$certificate" | cut -d ' ' -f 1)" \
+-    --arg modules "$(sha256sum < "$work/modules.sha256" | cut -d ' ' -f 1)" --arg vbmeta "$vbmeta_pin" '
++    --arg modules "$(sha256sum < "$work/modules.sha256" | cut -d ' ' -f 1)" --arg vbmeta "$vbmeta_pin" \
++    --arg reference "$reference_pin" '
+     . + {module_certificate_sha256:$cert,module_inventory_sha256:$modules,
+-         vbmeta_system_sha256:$vbmeta,evidence_class:"prelink"}
++         vbmeta_system_sha256:$vbmeta,reference_vbmeta_system_sha256:$reference,evidence_class:"prelink"}
+ ' "$work/android/android-ramdisk.json" > "$work/result/android-ramdisk.json"
+ mv -T --no-clobber -- "$work/result" "$output"
+ [[ ! -e $work/result ]]
