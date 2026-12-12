@@ -58,6 +58,12 @@ Set SRPM and SRPM_SHA256. Export the following absolute paths and digests.
   charge DTB and initrd), one newline after each. Both guests run without
   networking using snapshots.
 
+The launcher measures `${XDG_CACHE_HOME:-$HOME/.cache}/uke-build` before
+and after a build. Keep the offline inputs and host SDK in this shared
+cache. Preparation reserves up to 2560 MiB for a missing ARM64 root and
+16 MiB for the test guest within the 8 GiB cache budget. Existing files
+are preserved when the budget would be exceeded.
+
 The full run requires 50 GiB free including a 24 GiB reserve, 500000 free
 inodes and 8 GiB of available memory. JOBS accepts 1 through 32. The worker
 runs the full rpmbuild recipe including dependency and package tests. Native

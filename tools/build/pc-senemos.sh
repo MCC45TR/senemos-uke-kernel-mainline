@@ -62,8 +62,15 @@ fi
 if [[ $mode == --prepare-production ]];then
     (( $# == 0 )) || exit 2
     exec 9<"$state";flock -n 9 || exit 1
+    # Reserve space only for absent reusable outputs. Existing files stay intact.
+    growth=0
+    [[ -d $SENEMOS_ARM64_ROOT ]] || growth=$((growth+2560*1024))
+    [[ -d $SENEMOS_HOST_SDK/../test-guest ]] || growth=$((growth+16*1024))
+    bash "$here/pc-cache.sh" before "$growth"
+    trap 'bash "$here/pc-cache.sh" after' EXIT
     env -u LD_LIBRARY_PATH bash "$here/pc-root.sh" "$SENEMOS_ROOT_INPUTS"
-    exec bash "$here/pc-fixture-kernel.sh" "$parent/linux-7.3.8-uke"
+    bash "$here/pc-fixture-kernel.sh" "$parent/linux-7.3.8-uke"
+    exit 0
 fi
 if [[ -n ${SENEMOS_SOURCE:-}${SENEMOS_CONFIG:-} ]];then
     echo 'Use a cumulative SRPM for production. Unset prepared-tree overrides.' >&2
