@@ -5,20 +5,20 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
-if [[ $# != 7 ]]; then
-    echo "Usage: ${0##*/} AVBTOOL IMAGE_DIR ROOT_SHA256 CHILD_SHA256 AVBPUBKEY_SHA256 _a|_b FILTERED_FIELDS" >&2
+if [[ $# != 8 ]]; then
+    echo "Usage: ${0##*/} AVBTOOL IMAGE_DIR ROOT_SHA256 CHILD_SHA256 ROOT_AVBPUBKEY_SHA256 CHILD_AVBPUBKEY_SHA256 _a|_b FILTERED_FIELDS" >&2
     exit 2
 fi
 fail() { printf 'AxionOS AVB handoff rejected at %s\n' "$1" >&2; exit 1; }
-for h in "$3" "$4" "$5"; do [[ $h =~ ^[0-9a-f]{64}$ && ! $h =~ ^0+$ ]] || fail pin; done
-[[ $6 == _a || $6 == _b ]] || fail slot
+for h in "$3" "$4" "$5" "$6"; do [[ $h =~ ^[0-9a-f]{64}$ && ! $h =~ ^0+$ ]] || fail pin; done
+[[ $7 == _a || $7 == _b ]] || fail slot
 source "$(dirname -- "$0")/axion-avb-signatures.sh"
 avb=$(realpath -e -- "$1")
 dir=$(realpath -e -- "$2")
 tmp=$(mktemp -d)
 trap 'find "$tmp" -depth -delete' EXIT
-[[ -f $7 && ! -L $7 ]] || fail fields
-head -c 1025 -- "$7" > "$tmp/observed"
+[[ -f $8 && ! -L $8 ]] || fail fields
+head -c 1025 -- "$8" > "$tmp/observed"
 cd "$tmp"
 work=$PWD
 digest() { sha256sum < "$1" | cut -d ' ' -f1; }
@@ -41,23 +41,23 @@ snapshot() {
     "$avb" info_image --image "$file" > "$file.info"
 }
 snapshot vbmeta.img "$3" 8192 0 "$5"
-snapshot vbmeta_system.img "$4" 4096 1 "$5"
+snapshot vbmeta_system.img "$4" 4096 1 "$6"
 # Only this specific, single-child chain is supported.
 (trap 'fail chain' ERR; extract_system_chain_key vbmeta.img 4096 chain-key) > location
-[[ $(<location) == 1 && $(digest chain-key) == "$5" ]] || fail chain
+[[ $(<location) == 1 && $(digest chain-key) == "$6" ]] || fail chain
 if grep -q '^    Chain Partition descriptor:' vbmeta_system.img.info; then fail chain; fi
 hash=$(digest structures)
 size=$(stat -c %s structures)
 [[ $("$avb" calculate_vbmeta_digest --image vbmeta.img --hash_algorithm sha256) == "$hash" ]] || fail digest
 # The public-key digest was introduced after the original AVB fields.
-printf 'androidboot.%s\n' "slot_suffix=$6" verifiedbootstate=orange vbmeta.device_state=unlocked \
+printf 'androidboot.%s\n' "slot_suffix=$7" verifiedbootstate=orange vbmeta.device_state=unlocked \
     veritymode=enforcing vbmeta.hash_alg=sha256 "vbmeta.size=$size" "vbmeta.digest=$hash" > expected
 if grep -q '^androidboot[.]vbmeta[.]public_key_digest=' observed; then
     printf 'androidboot.vbmeta.public_key_digest=%s\n' "$5" >> expected
 fi
 cmp -s expected observed || fail observation
-jq -n --arg slot "$6" --arg root "$3" --arg child "$4" --arg key "$5" --arg digest "$hash" \
+jq -n --arg slot "$7" --arg root "$3" --arg child "$4" --arg key "$5" --arg child_key "$6" --arg digest "$hash" \
     --argjson size "$size" --arg fields "$(digest observed)" \
     '{scope:"vbmeta-handoff-comparison-only",profile_id:"axionos-2.9-20261208-gms-uke",
-      slot_suffix:$slot,vbmeta_sha256:$root,vbmeta_system_sha256:$child,avbpubkey_sha256:$key,
+      slot_suffix:$slot,vbmeta_sha256:$root,vbmeta_system_sha256:$child,root_avbpubkey_sha256:$key,child_avbpubkey_sha256:$child_key,
       observed_fields_sha256:$fields,vbmeta_size:$size,vbmeta_digest:$digest}'

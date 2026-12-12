@@ -74,12 +74,12 @@ the release's signed `vbmeta.img` and `vbmeta_system.img`. Keep
 
 ```sh
 bash boot/image/verify-axion-avb-handoff.sh /usr/bin/avbtool "$images" \
-    "$root_sha256" "$child_sha256" "$avbpubkey_sha256" "$slot_suffix" fields
+    "$root_sha256" "$child_sha256" "$root_avbpubkey_sha256" "$child_avbpubkey_sha256" "$slot_suffix" fields
 ```
 
 The comparison expects the December single-child chain, SHA256_RSA4096,
 an unlocked device, orange boot state and enforcing verity mode. If a
-public key digest is present it must match the trusted key. A missing
+public key digest is present it must match the trusted root key. A missing
 digest, duplicate field or inconsistent byte count prevents acceptance.
 Never generate missing observations from the release inputs. Verify
 partition contents, rollback protection, actual first-stage mounts and

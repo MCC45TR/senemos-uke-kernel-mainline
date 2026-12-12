@@ -27,22 +27,26 @@ reject() {
 cp -- "$stock" vbmeta.img
 cp -- "$child" vbmeta_system.img
 : > fields
-reject flags "$(digest vbmeta.img)" "$(digest vbmeta_system.img)" "$(digest vbmeta.img)" _a
+reject flags "$(digest vbmeta.img)" "$(digest vbmeta_system.img)" "$(digest vbmeta.img)" "$(digest vbmeta_system.img)" _a
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out ephemeral.pem 2>key.log
 "$tool" extract_public_key --key ephemeral.pem --output key
 key=$(digest key)
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out child.pem 2>child.log
+"$tool" extract_public_key --key child.pem --output child-key
+child_pin=$(digest child-key)
 make_image() {
-    local file=$1
+    local file=$1 pem=ephemeral.pem
+    if [[ $file == vbmeta_system.img ]]; then pem=child.pem; fi
     shift
-    "$tool" make_vbmeta_image --output "$file" --algorithm SHA256_RSA4096 --key ephemeral.pem \
+    "$tool" make_vbmeta_image --output "$file" --algorithm SHA256_RSA4096 --key "$pem" \
         --padding_size 4096 "$@"
 }
 make_image vbmeta_system.img --rollback_index 1 --include_descriptors_from_image "$child"
-make_image vbmeta.img --chain_partition vbmeta_system:1:key --include_descriptors_from_image "$stock"
-reject chain "$(digest vbmeta.img)" "$(digest vbmeta_system.img)" "$key" _b
-"$tool" make_vbmeta_image --algorithm NONE --chain_partition vbmeta_system:1:key --output replacement
+make_image vbmeta.img --chain_partition vbmeta_system:1:child-key --include_descriptors_from_image "$stock"
+reject chain "$(digest vbmeta.img)" "$(digest vbmeta_system.img)" "$key" "$child_pin" _b
+"$tool" make_vbmeta_image --algorithm NONE --chain_partition vbmeta_system:1:child-key --output replacement
 make_image vbmeta.img --include_descriptors_from_image "$stock" --include_descriptors_from_image replacement
-pins=("$(digest vbmeta.img)" "$(digest vbmeta_system.img)" "$key")
+pins=("$(digest vbmeta.img)" "$(digest vbmeta_system.img)" "$key" "$child_pin")
 hash=$("$tool" calculate_vbmeta_digest --image vbmeta.img --hash_algorithm sha256)
 size=0
 for f in vbmeta.img vbmeta_system.img; do
@@ -65,18 +69,19 @@ check "${pins[@]}" _b | jq -e --arg hash "$hash" --argjson size "$size" \
 printf 'androidboot.vbmeta.public_key_digest = "%s"\n' "$key" >> bootconfig
 filter
 check "${pins[@]}" _b > /dev/null
-reject identity "${pins[1]}" "${pins[0]}" "$key" _b
-reject key "${pins[0]}" "${pins[1]}" "$hash" _b
+reject identity "${pins[1]}" "${pins[0]}" "$key" "$child_pin" _b
+reject key "${pins[0]}" "${pins[1]}" "$hash" "$child_pin" _b
+reject key "${pins[0]}" "${pins[1]}" "$key" "$key" _b
 reject observation "${pins[@]}" _a
 cp vbmeta.img good-root
 dd if=/dev/zero of=vbmeta.img bs=1 seek=288 count=512 conv=notrunc status=none
-reject signature "$(digest vbmeta.img)" "${pins[1]}" "$key" _b
+reject signature "$(digest vbmeta.img)" "${pins[1]}" "$key" "$child_pin" _b
 cp good-root vbmeta.img
-cp key wrong-key
+cp child-key wrong-key
 dd if=/dev/zero of=wrong-key bs=1 seek=8 count=512 conv=notrunc status=none
 "$tool" make_vbmeta_image --algorithm NONE --chain_partition vbmeta_system:1:wrong-key --output replacement
 make_image vbmeta.img --include_descriptors_from_image "$stock" --include_descriptors_from_image replacement
-reject chain "$(digest vbmeta.img)" "${pins[1]}" "$key" _b
+reject chain "$(digest vbmeta.img)" "${pins[1]}" "$key" "$child_pin" _b
 cp good-root vbmeta.img
 cp fields good
 for expr in "/[.]digest=/d" "s/$hash/$key/" "s/size=$size/size=12288/" 's/sha256/sha512/' \
@@ -89,4 +94,4 @@ for bad in 'slot_suffix = "_a"' 'slot_suffix = "_b"' 'veritymode = "enforcing", 
     { cat base; printf 'androidboot.%s\n' "$bad"; } > bootconfig
     if filter || [[ -s fields ]]; then exit 1; fi
 done
-printf '%s\n' 'Verified two offline AVB observations and rejected 18 invalid controls'
+printf '%s\n' 'Verified two offline AVB observations and rejected 19 invalid controls'
