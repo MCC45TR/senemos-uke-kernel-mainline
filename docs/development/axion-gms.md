@@ -56,3 +56,32 @@ payload and the packaged helper must match the same kernel release and
 module inventory. The `pair.json` field `root_avb_signed` remains false.
 Root AVB signing, verification of all remaining partitions, safe storage
 admission, rollback and hardware qualification are separate steps.
+
+## Compare the AVB handoff
+
+Use a single boot with the reviewed GMS release. Check for device-tree
+overrides and conflicting boot properties separately. Preserve only the
+selected fields from that boot, in command-line and bootconfig order.
+
+```sh
+LC_ALL=C awk -f boot/image/axion-avb-fields.awk /proc/cmdline /proc/bootconfig > fields
+```
+
+Check the filter exit status. On a trusted host, supply the authorized
+release digests and the observed slot. The image directory must contain
+the release's signed `vbmeta.img` and `vbmeta_system.img`. Keep
+`axion-avb-signatures.sh` beside both boot metadata tools.
+
+```sh
+bash boot/image/verify-axion-avb-handoff.sh /usr/bin/avbtool "$images" \
+    "$root_sha256" "$child_sha256" "$avbpubkey_sha256" "$slot_suffix" fields
+```
+
+The comparison expects the December single-child chain, SHA256_RSA4096,
+an unlocked device, orange boot state and enforcing verity mode. If a
+public key digest is present it must match the trusted key. A missing
+digest, duplicate field or inconsistent byte count prevents acceptance.
+Never generate missing observations from the release inputs. Verify
+partition contents, rollback protection, actual first-stage mounts and
+the Android services independently. The comparison alone cannot attest
+a bootloader, a physical device or an Android boot.
