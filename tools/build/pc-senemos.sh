@@ -62,7 +62,8 @@ fi
 if [[ $mode == --prepare-production ]];then
     (( $# == 0 )) || exit 2
     exec 9<"$state";flock -n 9 || exit 1
-    exec env -u LD_LIBRARY_PATH bash "$here/pc-root.sh" "$SENEMOS_ROOT_INPUTS"
+    env -u LD_LIBRARY_PATH bash "$here/pc-root.sh" "$SENEMOS_ROOT_INPUTS"
+    exec bash "$here/pc-fixture-kernel.sh" "$parent/linux-7.3.8-uke"
 fi
 if [[ -n ${SENEMOS_SOURCE:-}${SENEMOS_CONFIG:-} ]];then
     echo 'Use a cumulative SRPM for production. Unset prepared-tree overrides.' >&2

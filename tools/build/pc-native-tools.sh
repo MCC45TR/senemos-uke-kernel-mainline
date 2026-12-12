@@ -29,7 +29,7 @@ stage() {
 }
 cp -L /lib64/ld-linux-x86-64.so.2 "$dest/lib/"
 for tool in bash make ld.lld llvm-ar llvm-objcopy llvm-objdump llvm-nm llvm-readobj \
-        llvm-size llvm-strings tar xz gzip zstd jq sha256sum awk grep sed git cat chmod ln cmp find cut readlink \
+        llvm-size llvm-strings tar xz gzip zstd jq sha256sum awk grep sed git od readelf cat chmod ln cmp find cut readlink \
         cp mktemp wc mkdir tr dirname basename mv rm sort touch head tail install diff \
         xargs realpath stat tee uniq paste seq sleep date du; do
     stage "$tool" "bin/$tool"
@@ -42,6 +42,13 @@ ln -s gzip "$dest/bin/gunzip"
 ln -s zstd "$dest/bin/unzstd"
 stage clang tools/clang
 stage rustfmt bin/rustfmt
+guest=$(realpath -e "$SENEMOS_HOST_SDK/../test-guest")
+(cd "$guest";sha256sum --strict --quiet -c SHA256SUMS)
+LD_LIBRARY_PATH="$SENEMOS_VM_ROOT/usr/lib64:${LD_LIBRARY_PATH:-}" \
+    stage "$SENEMOS_VM_ROOT/usr/bin/qemu-system-aarch64" bin/qemu-system-aarch64
+stage "$guest/gen_init_cpio" bin/gen_init_cpio
+install -m644 "$guest/Image" "$dest/fixture.Image"
+install -m755 "$(dirname "$(realpath -e "$0")")/pc-sanitizer-guest.sh" "$dest/bin/pc-sanitizer-guest"
 # dracut-install can resolve unqualified tools through PATH. Keep the
 # native host utilities outside the discovery path for the entire recipe.
 cat >"$dest/bin/dracut" <<'DRACUT'
@@ -103,6 +110,28 @@ if [[ " $* " == *" -fsanitize="* ]];then
     for arg;do
         case $arg in -fsanitize=*) case ",${arg#*=}," in *,address,*|*,leak,*) native=1;;esac ;; esac
     done
+fi
+# This test is explicitly ARM64-only. Run the sanitized program inside a
+# full guest so the sanitizer can inspect threads through the guest kernel.
+if [[ $compiler == *++ && " $* " == *"/qtee-tpm-info-core.cpp "* ]];then
+    if [[ " $* " == *" -fsanitize=address,undefined "* ]];then
+        args=("$@")
+        count=${#args[@]}
+        [[ $count -gt 2 && ${args[count-2]} == -o && ${args[count-1]} == */fixture ]]
+        output=${args[count-1]}
+        elf=$(mktemp /tmp/arm64-check.XXXXXXXX)
+        args[count-1]=$elf
+        if [[ $compiler == g++ ]];then
+            /usr/bin/g++ "${args[@]}"
+        else
+            /opt/pc/tools/clang --driver-mode=g++ --target=aarch64-redhat-linux-gnu --sysroot=/ \
+                --gcc-install-dir=/usr/lib/gcc/aarch64-redhat-linux/16 -resource-dir=/usr/lib/clang/23 "${args[@]}"
+        fi
+        printf '#!/opt/pc/bin/bash\nset -eu\n(( $# == 0 ))\nexec /opt/pc/bin/pc-sanitizer-guest %q\n' "$elf" >"$output"
+        chmod 755 "$output"
+        exit 0
+    fi
+    native=0
 fi
 if (( native ));then
     pc=/opt/pc
