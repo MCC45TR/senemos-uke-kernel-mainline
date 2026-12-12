@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Run after the common DM transform. Invert only this delta for previous config checks.
+set -Eeuo pipefail
+export LC_ALL=C
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+base=$here/prepare-android-device-mapper-base.sh
+fragment=$here/axion.config
+
+project() {
+    awk '
+        function symbol(s) {sub(/^# /,"",s);sub(/[= ].*/,"",s);return s}
+        NR==FNR {key=symbol($0); if (key in wanted) exit 1; wanted[key]=$0; next}
+        {
+            key=symbol($0)
+            if (key=="CONFIG_QUOTA_TREE") {
+                if ($0!="CONFIG_QUOTA_TREE=y" || quota++) exit 1
+                next
+            }
+            if (!(key in wanted)) {print; next}
+            if ($0!=wanted[key] || seen[key]++) exit 1
+            if (key !~ /^CONFIG_F2FS_FS_(LZO|LZORLE|LZ4|LZ4HC|ZSTD)$/ &&
+                key!="CONFIG_FS_VERITY_BUILTIN_SIGNATURES")
+                print "# " key " is not set"
+        }
+        END {
+            if (quota!=1) exit 1
+            for (key in wanted) if (seen[key]!=1) exit 1
+        }' "$fragment" "$1"
+}
+verify() {
+    local required
+    for required in QCOM_UKE_ABL_DT F2FS_FS F2FS_FS_SECURITY FS_ENCRYPTION \
+            FS_ENCRYPTION_INLINE_CRYPT BLK_INLINE_ENCRYPTION SCSI_UFS_CRYPTO \
+            MODULE_SIG_FORCE CRYPTO_XTS CRYPTO_CTS CRYPTO_AES QUOTA \
+            PSI MEMCG LRU_GEN DAMON DAMON_PADDR UCLAMP_TASK UCLAMP_TASK_GROUP \
+            CPU_FREQ_GOV_SCHEDUTIL ENERGY_MODEL ZRAM_MULTI_COMP; do
+        grep -Fxq "CONFIG_$required=y" "$1" || { echo "Missing $required" >&2; return 1; }
+    done
+    for required in DM_DEFAULT_KEY QCOMTEE QCOM_INLINE_CRYPTO_ENGINE ZRAM TCP_CONG_BBR; do
+        grep -Fxq "CONFIG_$required=m" "$1" || { echo "Missing $required" >&2; return 1; }
+    done
+    project "$1" >/dev/null
+}
+if [[ $# == 2 && $1 == --verify ]]; then verify "$2"; exit; fi
+if [[ $# == 2 && $1 == --project ]]; then
+    project "$2" | bash "$base" --project /dev/stdin
+    exit
+fi
+[[ $# -ge 2 ]]
+tree=$(realpath -e -- "$1")
+out=$(realpath -e -- "$2")
+cfg=$out/.config
+tmp=$(mktemp -d "$out/.axion-config.XXXXXXXX")
+cp -p -- "$cfg" "$tmp/original"
+cleanup() {
+    local status=$?
+    trap - EXIT
+    if ((status)); then cp -p -- "$tmp/original" "$cfg" || exit 45; fi
+    find "$tmp" -depth -delete
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+bash "$base" "$@"
+shift 2
+if grep -Fxq CONFIG_F2FS_FS_COMPRESSION=y "$cfg"; then verify "$cfg"; exit; fi
+cp -p -- "$cfg" "$tmp/dm"
+options=()
+while IFS= read -r setting; do
+    case "$setting" in
+        CONFIG_*=y) name=${setting#CONFIG_}; options+=(--enable "${name%=y}") ;;
+        '# CONFIG_F2FS_FS_LZ4HC is not set') options+=(--disable F2FS_FS_LZ4HC) ;;
+        *) exit 2 ;;
+    esac
+done < "$fragment"
+bash "$tree/scripts/config" --file "$cfg" "${options[@]}"
+make -C "$tree" O="$out" "$@" olddefconfig
+verify "$cfg"
+project "$cfg" > "$tmp/prior"
+cmp -- "$tmp/dm" "$tmp/prior"

@@ -1,0 +1,37 @@
+--- a/fs/crypto/keyring.c
++++ b/fs/crypto/keyring.c
+@@ -21,12 +21,15 @@
+ #include <crypto/skcipher.h>
+ #include <linux/export.h>
+ #include <linux/key-type.h>
++#include <linux/magic.h>
++#include <linux/of.h>
+ #include <linux/once.h>
+ #include <linux/random.h>
+ #include <linux/seq_file.h>
+ #include <linux/unaligned.h>
+ 
+ #include "fscrypt_private.h"
++#include "uke-vold.h"
+ 
+ /* The master encryption keys for a filesystem (->s_master_keys) */
+ struct fscrypt_keyring {
+@@ -739,6 +742,18 @@
+ 	if (!valid_key_spec(&arg.key_spec))
+ 		return -EINVAL;
+ 
++	/* Only an identified Uke, inline-encrypted F2FS and a privileged
++	 * direct-key request may use the old Android flag position.
++	 */
++	if (unlikely(arg.__reserved[6])) {
++		err = uke_vold_key_flags(&arg, sb->s_magic == F2FS_SUPER_MAGIC &&
++					       (sb->s_flags & SB_INLINECRYPT) &&
++					       of_machine_is_compatible("xiaomi,uke") &&
++					       capable(CAP_SYS_ADMIN));
++		if (err)
++			return err;
++	}
++
+ 	if (memchr_inv(arg.__reserved, 0, sizeof(arg.__reserved)))
+ 		return -EINVAL;
+ 

@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "snapshot_backend": "dm-snapshot",
+  "metadata_encryption": "wrappedkey_v0",
+  "tee_driver": "qcomtee",
+  "firmware_filesystem_modules": [
+    "kernel/fs/fat/fat.ko.zst",
+    "kernel/fs/fat/vfat.ko.zst"
+  ],
+  "memory_modules": [
+    "kernel/lib/842/842_decompress.ko.zst",
+    "kernel/lib/842/842_compress.ko.zst",
+    "kernel/lib/lz4/lz4hc_compress.ko.zst",
+    "kernel/net/ipv4/tcp_bbr.ko.zst",
+    "kernel/drivers/block/zram/zram.ko.zst"
+  ],
+  "usb": {
+    "udc": "a600000.ssusb",
+    "early_modules": [
+      "kernel/drivers/usb/repeater/repeater-qti-pmic-eusb2-uke.ko.zst",
+      "kernel/drivers/usb/phy/phy-msm-snps-eusb2-uke.ko.zst",
+      "kernel/drivers/usb/typec/typec.ko.zst",
+      "kernel/drivers/gpu/drm/bridge/aux-bridge.ko.zst",
+      "kernel/drivers/phy/qualcomm/phy-qcom-qmp-combo.ko.zst",
+      "kernel/drivers/soc/qcom/qmi_helpers.ko.zst",
+      "kernel/drivers/soc/qcom/qcom_pdr_msg.ko.zst",
+      "kernel/drivers/soc/qcom/pdr_interface.ko.zst",
+      "kernel/drivers/soc/qcom/pmic_glink.ko.zst",
+      "kernel/drivers/gpu/drm/bridge/aux-hpd-bridge.ko.zst",
+      "kernel/drivers/soc/qcom/pmic_glink_altmode.ko.zst",
+      "kernel/drivers/power/supply/qcom_battmgr.ko.zst",
+      "kernel/drivers/usb/typec/ucsi/typec_ucsi.ko.zst",
+      "kernel/drivers/usb/typec/ucsi/ucsi_glink.ko.zst",
+      "kernel/drivers/usb/dwc3/dwc3.ko.zst",
+      "kernel/drivers/usb/dwc3/dwc3-qcom.ko.zst",
+      "kernel/drivers/usb/gadget/libcomposite.ko.zst",
+      "kernel/drivers/usb/gadget/function/usb_f_fs.ko.zst"
+    ]
+  },
+  "system_chain_fstab_sha256": "06ae577f807947251cf7bb950cf6965091f3982166eff936e02c82b7f3366619",
+  "profile_id": "axionos-2.9-20261208-gms-uke",
+  "fastboot_sha256": "2a521ffc838593889fc4eaa46e4e8a13a17d99402d60461dd308b06006cc116a",
+  "files": {
+    "init_boot.img": "482307c6896e6ff4906d441a5cab097f6e3c6adcc112f8c40b52330e216dc764",
+    "fstab.qcom": "2714faf42e1ab680144ed8518fdd96d8a74f1a131baba42f2a42fd294d9daa06",
+    "vbmeta_system.img": "599addde0f0edd5b42a998094780975201443e8b63c6f580129620985ec624be",
+    "vendor_boot.img": "bb96ce5e36f30110304f89b7a4931998a4eb762e4269591f23247912bbe68828",
+    "dtbo.img": "28f6e0cf1c3e8d3df06ace65722865052578fef40856990950c2f9d390edde35",
+    "vbmeta.img": "a86d360a5703b6e1d4f64955b6d7c4b0e1888a3d9dac608fef3cc92ffdb798e7"
+  }
+}
