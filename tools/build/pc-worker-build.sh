@@ -8,6 +8,17 @@ printf 'int main(void){return 0;}\n' >probe.c
 clang -Werror -Wall probe.c -o probe
 llvm-readelf -h probe |grep -F 'AArch64'
 ./probe
+# The host dispatcher must never supply dependencies to ARM64 dracut.
+for binary in /usr/bin/bash /usr/bin/mount ./probe; do
+    PATH=/usr/bin:/usr/sbin:/bin:/sbin /usr/bin/ldd "$binary" >target.ldd
+    if ! grep -Fq /lib/ld-linux-aarch64.so.1 target.ldd ||
+        grep -Eq "x86[-_]64|/opt/pc/|not found" target.ldd; then
+        echo "Wrong dependency resolution for $binary" >&2
+        cat target.ldd >&2
+        exit 1
+    fi
+done
+echo "ARM64 loader and library resolution passed"
 testdir=$(mktemp -d)
 cp probe.c "$testdir/test.c"
 gcc -Werror "$testdir/test.c" -o "$testdir/test"

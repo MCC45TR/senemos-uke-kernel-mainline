@@ -50,9 +50,15 @@ stage "$guest/gen_init_cpio" bin/gen_init_cpio
 install -m644 "$guest/Image" "$dest/fixture.Image"
 install -m755 "$(dirname "$(realpath -e "$0")")/pc-sanitizer-guest.sh" "$dest/bin/pc-sanitizer-guest"
 here=$(dirname "$(realpath -e "$0")")
-rustc --edition 2024 -O -Dwarnings "$here/pc-arm64-exec.rs" -o "$dest/launcher"
-stage "$dest/launcher" tools/arm64-exec
-unlink "$dest/launcher"
+# An ELF interpreter with PT_INTERP answers LD_TRACE_LOADED_OBJECTS itself.
+# Keep the environment intact for the target loader, including in dracut.
+rustc --edition 2024 -O -Dwarnings -C target-feature=+crt-static -C link-arg=-fuse-ld=lld \
+    -L "native=$SENEMOS_HOST_SDK/lib64" "$here/pc-arm64-exec.rs" -o "$dest/tools/arm64-exec"
+readelf -lW "$dest/tools/arm64-exec" >"$dest/launcher.headers"
+if grep -qw INTERP "$dest/launcher.headers"; then
+    echo "The ARM64 interpreter must be statically linked" >&2
+    exit 1
+fi
 install -m755 "$SENEMOS_QEMU" "$dest/tools/qemu-aarch64-static"
 # dracut-install can resolve unqualified tools through PATH. Keep the
 # native host utilities outside the discovery path for the entire recipe.
