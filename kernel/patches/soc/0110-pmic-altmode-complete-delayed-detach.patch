@@ -1,0 +1,42 @@
+From: Uke Linux Maintainers
+Subject: [PATCH] soc: qcom: retain a busy Uke detach through DP post-disable
+
+MSM waits up to five seconds for audio completion before releasing
+the DP PHY. The Uke route worker exhausts its ten fast attempts in
+one second. Allow only a disconnected, still-current busy route to
+retry at one-second intervals across that wait. Keep fast handover,
+new event precedence, the PHY refusal and terminal error reporting.
+--- a/drivers/soc/qcom/pmic_glink_altmode.c
++++ b/drivers/soc/qcom/pmic_glink_altmode.c
+@@ -101,6 +101,9 @@
+ #define ALTMODE_EVENT_COUNT 32
+ #define UKE_ALTMODE_ROUTE_RETRY_MS 100
+ #define UKE_ALTMODE_ROUTE_RETRIES 10
++/* DP post-disable can wait five seconds for audio before releasing the PHY. */
++#define UKE_ALTMODE_DETACH_RETRIES 5
++#define UKE_ALTMODE_DETACH_RETRY_MS 1000
+ struct pmic_glink_altmode_event {
+ 	u64 generation;
+ 	enum typec_orientation orientation;
+@@ -640,12 +643,20 @@
+ 			 event.svid == USB_TYPEC_DP_SID);
+ 		retry = busy && !superseded && (!retrying || port->route_retries);
+ 		if (retry) {
++			unsigned int delay_ms = UKE_ALTMODE_ROUTE_RETRY_MS;
++
+ 			/* HPD disconnect lets DRM release the previous DP PHY owner. */
+ 			port->route_retry = event;
+ 			if (!retrying)
+ 				port->route_retries = UKE_ALTMODE_ROUTE_RETRIES;
++			if (event.mux_ctrl == MUX_CTRL_STATE_NO_CONN) {
++				if (!retrying)
++					port->route_retries += UKE_ALTMODE_DETACH_RETRIES;
++				else if (port->route_retries <= UKE_ALTMODE_DETACH_RETRIES)
++					delay_ms = UKE_ALTMODE_DETACH_RETRY_MS;
++			}
+ 			mod_delayed_work(system_freezable_wq, &port->work,
+-					 msecs_to_jiffies(UKE_ALTMODE_ROUTE_RETRY_MS));
++					 msecs_to_jiffies(delay_ms));
+ 		} else {
+ 			port->route_retries = 0;
+ 		}
