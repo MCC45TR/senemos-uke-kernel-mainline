@@ -1,5 +1,7 @@
 36be5e6488422b28f7d5134ff389e5bb68f5888d8c17269094c7a8b1b23a66e7  drivers/gpu/drm/msm/dp/dp_display.c
 11a364baae3912c052e61fe746d37a66fecd7fb2b2c125ca581a52b06e272be1  drivers/gpu/drm/msm/msm_gem.c
+30c55695a476b95a021d065a5a85f7acfa6e814600807b62b74c00a7e537842d  drivers/hid/Kconfig
+d12c3b5d449884aa54de7ccd28379d20e416fcb61ebb2145fd0e1f3fdfbf4d78  drivers/hid/hid-xiaomi.c
 c5e0e725b7c1c37199ec271ed16eb4932efa7eb4d6a00d121a8ffce423cbe3af  drivers/iio/adc/qcom-spmi-adc5-gen3.c
 7c5d3fc26adac14527424f4d2ba0afe9c08765f3a6924672afdb9ce39814706f  drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
 e903ef4ca3b416da4a1b646c965616f28dbec87d49e6846940f0b41906b36bb4  drivers/media/common/camera_demand.rs

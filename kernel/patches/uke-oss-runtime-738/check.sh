@@ -90,3 +90,10 @@ batt="$root/drivers/power/supply/qcom_battmgr.c"
     cat charge.inc
 } > "$tmp/charge.c"
 check_source charge
+{
+    cat pen.h
+    sed -n '/^#define XIAOMI_FOCUS_VENDOR/,/^static const struct hid_device_id xiaomi_devices/{ /^static const struct hid_device_id xiaomi_devices/!p; }' \
+        "$root/drivers/hid/hid-xiaomi.c"
+    cat pen.inc
+} > "$tmp/pen.c"
+check_source pen
