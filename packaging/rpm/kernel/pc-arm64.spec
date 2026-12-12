@@ -9,7 +9,7 @@
 %global dest %{_prefix}/lib/senemos/development/%{abi}
 Name: %{family}-core
 Version: 7.3.8
-Release: 0.local.%{local_revision}%{?dist}
+Release: %{local_revision}%{?dist}
 Summary: ARM64 Senemos Uke development kernel and symbols
 License: GPL-2.0-only
 ExclusiveArch: aarch64

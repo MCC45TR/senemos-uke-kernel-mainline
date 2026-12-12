@@ -78,6 +78,8 @@ exec 7<"$state"
 flock -n 7
 reject 'A build is active'
 flock -u 7
+counter=$state/last-rpm-7.3.8
+echo 44 >"$counter"
 run
 echo stale >"$state/latest/old"
 if FAIL=1 run; then exit 1; fi
@@ -89,23 +91,36 @@ grep -Fxq second "$state/latest/Image"
 grep -Fxq preserve outside/sentinel
 (cd "$state/latest"; sha256sum --strict --quiet -c SHA256SUMS)
 echo 'Local build storage tests passed'
+[[ $(<"$counter") == 44 ]]
 if [[ -n ${fixture:-} ]]; then
     # Run the default publication flow using the previous real Kbuild outputs.
     cp "$fixture/config" seed
     RPM_FIXTURE=$fixture "$here/pc-arm64.sh" linux seed "$PWD"
     rpms=$state/latest/rpms
+    [[ $(<"$counter") == 45 && $(<"$rpms/REVISION") == 45 ]]
+    [[ $(find "$rpms" -name '*-7.3.8-45.*aarch64.rpm' | wc -l) == 2 ]]
+    "$here/pc-arm64.sh" - - "$PWD" --status | grep -Fx 'Next: 7.3.8-46'
     (cd "$rpms"; sha256sum --strict --quiet -c SHA256SUMS)
     cp "$rpms/local-rpm-key.asc" original.asc
     cp "$rpms/SHA256SUMS" first
     echo corrupt >>"$state/latest/Image"
     if "$here/pc-arm64.sh" - - "$PWD" --rpm-only >refusal 2>&1; then exit 1; fi
     cmp first "$rpms/SHA256SUMS"
+    [[ $(<"$counter") == 45 ]]
     [[ ! -e $state/work ]]
     cp "$fixture/Image" "$state/latest/Image"
+    # Simulate interruption immediately after publishing the previous pair.
+    echo 44 >"$counter"
     "$here/pc-arm64.sh" - - "$PWD" --rpm-only
+    [[ $(<"$counter") == 46 && $(<"$rpms/REVISION") == 46 ]]
+    [[ $(find "$rpms" -name '*-7.3.8-46.*aarch64.rpm' | wc -l) == 2 ]]
     cmp original.asc "$rpms/local-rpm-key.asc"
     [[ $(find "$rpms" -name '*.rpm' | wc -l) == 2 && ! -e $state/work ]]
     (cd "$rpms"; sha256sum --strict --quiet -c SHA256SUMS)
+    echo malformed >"$counter"
+    if "$here/pc-arm64.sh" - - "$PWD" --rpm-only >refusal 2>&1; then exit 1; fi
+    grep -Fq 'Invalid revision' refusal
+    [[ $(<"$rpms/REVISION") == 46 ]]
     GNUPGHOME=$state/rpm-keys gpgconf --kill gpg-agent
     echo 'Local RPM publication and replacement tests passed'
 fi
