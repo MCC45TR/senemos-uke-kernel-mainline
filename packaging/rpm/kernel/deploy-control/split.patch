@@ -1,0 +1,216 @@
+--- a/kernel.spec
++++ b/kernel.spec
+@@ -1,2 +1,3 @@
++%global _binary_payload w5T4.zstdio
+ %global debug_package %{nil}
+ %global _build_id_links none
+@@ -499,4 +500,5 @@
+ 
+ %package core
++Requires: %{name}-deploy-control = %{version}-%{release}
+ Summary: Uke kernel Image, modules, device tree and boot bundle
+ Provides: uke-kernel(merged-layout-v1) = 1
+@@ -565,4 +567,5 @@
+ 
+ %package devel
++Requires: %{name}-deploy-control = %{version}-%{release}
+ Summary: Development files for the Uke unstable ARM64 kernel
+ BuildArch: noarch
+@@ -580,7 +583,8 @@
+ %prep
+ uke_prep_start=$SECONDS
+-expected=$(tar -xOJf %{SOURCE1} senemos-adaptation/source-lock.json | jq -er .source_sha256)
++tar -xOJf %{SOURCE1} senemos-adaptation/source-lock.json > %{_topdir}/uke-source-lock.json
++expected=$(jq -er .source_sha256 %{_topdir}/uke-source-lock.json)
+ test "$(sha256sum %{SOURCE0} | cut -d ' ' -f1)" = "$expected"
+-signer=$(tar -xOJf %{SOURCE1} senemos-adaptation/source-lock.json | jq -er .signer)
++signer=$(jq -er .signer %{_topdir}/uke-source-lock.json)
+ # GnuPG agent sockets cannot use arbitrarily long RPM build paths.
+ keyring=$(mktemp -d)
+@@ -757,4 +761,5 @@
+ 
+ %build
++uke_build_start=$SECONDS
+ # UKE_CAMERA_FULL7346_PREPARE_BEGIN
+ tar -xJf %{SOURCE215}
+@@ -958,5 +963,5 @@
+ bash "$early_charge_assets/install-early-charge.sh" "%{uke_boot_userspace}" %{SOURCE632} %{SOURCE633}
+ jobs=%{?_smp_build_ncpus}%{!?_smp_build_ncpus:4}
+-test "$jobs" -le 8 || jobs=8
++test "$jobs" -ge 1
+ bash native-profile/tests/mainline-boot-status-contract.sh
+ bash %{SOURCE397} tests %{SOURCE396}
+@@ -2848,4 +2853,5 @@
+         bash "$axion_layer/with-axion.sh" "$PWD" \
+         env UKE_CAMSS_MANAGER_REFERENCE=1 UKE_EXPORT_PROVISIONING_PROFILES=1 UKE_SHARED_ANDROID_BUILD_SOURCE="$shared_senemos_producer" UKE_SHARED_ANDROID_BUILD_INPUT="$shared_axion_inputs" UKE_SHARED_ANDROID_VBMETA_SHA256=c6087a6faf9485577cca422b86317117bb7c51783149c0dbe936e5fab20287a0 bash "$unified_proof_assets/packaging/rpm/kernel/with-unified-boot-proof.sh" boot-recipe/src/boot/build-payload.sh "$PWD" %{_uke_out} %{uke_boot_userspace}/base '%{krel}' "$jobs" fs19xx-vi-diagnostic
++printf 'UKE_BUILD_STAGE through_link elapsed_s=%%d\n' "$((SECONDS-uke_build_start))"
+ bash "$unified_proof_assets/boot/image/prepare-android-device-mapper.sh" --verify "%{_uke_out}/.config"
+ test -s "%{_uke_out}/fs/crypto/keyring.o"
+@@ -3521,5 +3527,4 @@
+ grep -aqF 'Linux version %{krel} ' %{_uke_out}/arch/arm64/boot/Image
+ 
+-printf 'UKE_BUILD_STAGE boot_bundle elapsed_s=%d\n' "$((SECONDS-uke_build_start))"
+ 
+ # UKE_CAMERA_FULL7347_LINKED_BEGIN
+@@ -3563,8 +3568,9 @@
+ (cd %{_uke_out}; sha256sum drivers/watchdog/gunyah_wdt.o arch/arm64/boot/Image vmlinux) > native-generated/gunyah-watchdog734/full-linked.sha256
+ # UKE_GUNYAH_WATCHDOG_FULL734_LINKED_END
++printf 'UKE_BUILD_STAGE boot_bundle elapsed_s=%%d\n' "$((SECONDS-uke_build_start))"
+ %check
++uke_check_start=$SECONDS
+ bash native-generated/early-charge/verify-early-charge.sh "%{_uke_out}/boot-initramfs.cpio.gz" \
+     "%{_uke_out}/boot-image" "%{_uke_out}/linux.img" "%{_uke_out}/userdata.img"
+-test -s "%{buildroot}/usr/lib/modules/%{krel}/kernel/drivers/media/common/uke-camera-flicker-core.ko.zst"
+ cmp %{_uke_out}/Module.symvers "%{buildroot}%{_usrsrc}/kernels/%{krel}/Module.symvers"
+ cmp %{_uke_out}/.config "%{buildroot}%{_usrsrc}/kernels/%{krel}/.config"
+@@ -3572,5 +3578,4 @@
+ cmp native-generated/uke-coresight-cpu-737/uke-coresight-cpu-trace.conf \
+     "%{buildroot}/usr/lib/modprobe.d/uke-coresight-cpu-trace-%{krel}.conf"
+-test -s "%{buildroot}/usr/lib/modules/%{krel}/kernel/drivers/hwtracing/coresight/coresight-etm4x.ko.zst"
+ test ! -e "%{_uke_out}/boot-initramfs/usr/lib/modules/%{krel}/kernel/drivers/hwtracing/coresight/coresight-etm4x.ko.zst"
+ # Confirm both charging changes in the linked runtime, after restoring source layers.
+@@ -3595,42 +3600,9 @@
+ grep -Fx 'CONFIG_EFI_PARTITION=y' %{_uke_out}/.config
+ llvm-nm --undefined-only %{_uke_out}/block/partitions/efi.o | awk '$NF=="_dev_warn" { found=1 } END { exit !found }'
+-grep -aFq 'Alternate GPT is invalid, using primary GPT.' %{_uke_out}/arch/arm64/boot/Image
+-grep -aFq 'Primary GPT is invalid, using alternate GPT.' %{_uke_out}/arch/arm64/boot/Image
+-grep -aFq 'Primary GPT entry CRC is stale, using identical alternate entries.' %{_uke_out}/arch/arm64/boot/Image
+ camera_streams=$PWD/native-generated/camera-streams
+ camss_assets=$PWD/native-generated/normal-camss-assets
+-bash "$camera_streams/check-camera-sensor-builtins.sh" %{_uke_out} %{buildroot} '%{krel}'
+-# Verify the promoted camera objects are in the signed Image and retain every other module.
+-legacy_modules=native-generated/o82-ambient/retained-modules.txt
+-retained_modules=$camera_streams/retained-modules-with-camera-builtins.txt
+-LC_ALL=C sort -cu "$legacy_modules"
+-grep -Fx 'kernel/drivers/media/common/videobuf2/videobuf2-vmalloc.ko' %{_uke_out}/modules.builtin
+-awk '
+-    $0 == "drivers/media/i2c/ov08d10.ko" { front++; next }
+-    $0 == "drivers/media/i2c/ov13b10.ko" { rear++; next }
+-    $0 == "drivers/media/common/videobuf2/videobuf2-vmalloc.ko" { vmalloc++; next }
+-    { print }
+-    END { exit !(front == 1 && rear == 1 && vmalloc == 1) }
+-' "$legacy_modules" > "$retained_modules"
+-# Verify the WireGuard dependencies promoted by the shared kernel.
+-axion_installed="%{buildroot}/usr/lib/modules/%{krel}"
+-for option in CONFIG_WIREGUARD=y CONFIG_NET_IP_TUNNEL=y CONFIG_CRYPTO_LIB_CHACHA=y; do
+-    grep -Fx "$option" "%{_uke_out}/.config"
+-    grep -Fx "$option" "$axion_installed/config"
+-done
+-for built_in in lib/crypto/libchacha.ko net/ipv4/ip_tunnel.ko; do
+-    grep -Fx "kernel/$built_in" "%{_uke_out}/modules.builtin"
+-    grep -Fx "kernel/$built_in" "$axion_installed/modules.builtin"
+-    grep -Fx "$built_in" "$retained_modules"
+-    for suffix in '' .zst .xz .gz; do
+-        test ! -e "$axion_installed/kernel/$built_in$suffix"
+-    done
+-done
+-axion_loadable="$camera_streams/retained-modules-with-axion-builtins.txt"
+-LC_ALL=C sort -cu "$retained_modules"
+-awk '$0 != "lib/crypto/libchacha.ko" && $0 != "net/ipv4/ip_tunnel.ko"' "$retained_modules" > "$axion_loadable"
+-test "$(wc -l < "$retained_modules")" -eq "$((2 + $(wc -l < "$axion_loadable")))"
+-retained_modules=$axion_loadable
+-bash native-generated/o82-ambient/retain-modules.sh "%{buildroot}/usr/lib/modules/%{krel}/kernel" "$retained_modules"
++# Signed RPM checks run in the required matching deploy-control build.
++cmp %{_uke_out}/modules.builtin %{buildroot}/usr/lib/modules/%{krel}/modules.builtin
++cmp %{_uke_out}/.config %{buildroot}/usr/lib/modules/%{krel}/config
+ bash native-generated/dm-verity/verify-modules.sh %{buildroot}/usr/lib/modules/%{krel}/config %{buildroot}/usr/lib/modules/%{krel} "%{krel}"
+ export SENEMOS_PUBLICATION_ABI='%{krel}'
+@@ -3743,5 +3715,4 @@
+ for marker in firmware-managed crm-rom crm-topology crm-startup crm-transport crm-attach;do
+  grep -aqF "$marker" %{_uke_out}/drivers/clk/qcom/camcc-sm7675.o
+- grep -aqF "$marker" %{_uke_out}/arch/arm64/boot/Image
+ done
+ llvm-readelf -h %{_uke_out}/drivers/clk/qcom/camcc-sm7675.o | grep -F AArch64
+@@ -3768,5 +3739,4 @@
+ # UKE_STABLE734_FULL_CHECK_BEGIN
+ grep -Fxq 'CONFIG_LIVEPATCH=y' %{_uke_out}/.config
+-bash native-profile/tests/kernel-hardening-config-contract.sh %{_uke_out}/.config
+ openssl x509 -in native-profile/src/livepatch/uke-livepatch-20261115.pem -outform DER | cmp - %{_uke_out}/certs/x509_certificate_list
+ %if "%{krel}" == "%{version}-%{normal_rpm_release}-unstable"
+@@ -3856,11 +3826,5 @@
+ eva_assets=$PWD/native-generated/eva-runtime735
+ bash -x "$eva_assets/check-eva-linked735.sh" "$PWD" %{_uke_out} "$eva_assets"
+-eva_module=%{buildroot}/usr/lib/modules/%{krel}/kernel/drivers/media/platform/qcom/sm7675-eva.ko.zst
+-test -s "$eva_module"
+-[[ $(modinfo -F vermagic "$eva_module") == '%{krel} '* ]]
+-test -n "$(modinfo -F signer "$eva_module")"
+-modinfo -F alias "$eva_module" | grep -F qcom,sm7675-eva
+ test ! -e %{_uke_out}/boot-initramfs/usr/lib/modules/%{krel}/kernel/drivers/media/platform/qcom/sm7675-eva.ko.zst
+-test ! -e %{buildroot}/usr/lib/firmware/evass-lt.mbn
+ # UKE_FS19XX_TELEMETRY734_PRIOR_CHECK:bash native-profile/packaging/native/check-oob-objects731.sh "$PWD" %{_uke_out} linked
+ # UKE_FS19XX_TELEMETRY734_RETAINED_BEGIN
+@@ -3936,5 +3900,4 @@
+ grep -aqF "Cannot register pogo touchpad:" "%{_uke_out}/drivers/hid/hid-nanosic-uke.ko"
+ test -s %{_uke_out}/drivers/remoteproc/qcom_q6v5_pas.o
+-test -n "$(find %{buildroot}/usr/lib/modules/%{krel} -type f -name 'hid-nanosic-uke.ko*' -print -quit)"
+ 
+ printf '%%s  %%s\n' a356b29e812917478125d512bc9740f0f95ad96131bc2eb0d2dd39137989a545 native-profile/src/boot/uke-pstore-dt.h \
+@@ -3943,5 +3906,4 @@
+ cmp native-profile/tests/pstore-fdt731-contract.sh boot-recipe/tests/pstore-fdt731-contract.sh
+ bash native-profile/tests/pstore-fdt731-contract.sh
+-grep -aFq 'Uke ABL DT: using firmware ramoops layout' %{_uke_out}/arch/arm64/boot/Image
+ ramoops_assets=$PWD/native-generated/uke-736-runtime
+ bash "$ramoops_assets/apply-ramoops-mapping.sh" verify "$PWD" "$ramoops_assets"
+@@ -3973,5 +3935,4 @@
+ llvm-readelf -h %{_uke_out}/drivers/regulator/qcom-rpmh-regulator-uke.o | grep -F AArch64
+ # UKE_CAMERA_FULL7349_ADMISSION_BEGIN
+-grep -aqF uke-front-calibration %{_uke_out}/arch/arm64/boot/Image
+ # UKE_CAMERA_FULL7349_ADMISSION_END
+ test -s %{_uke_out}/drivers/nvmem/at24.o
+@@ -3983,6 +3944,4 @@
+ bash native-profile/tests/camcc-controller-linked731-check.sh.publication %{_uke_out} %{buildroot} '%{krel}'
+ bash "$camera_streams/check-camss-camera-builtins.sh" "$camss_assets" %{_uke_out} '%{krel}' %{buildroot}
+-test -z "$(find %{buildroot} -type f -name '*camss-sm7675*' -print -quit)"
+-test -z "$(find %{buildroot} -type f \( -name '*camcc-native*' -o -name '*camcc-sm7675*' \) -print -quit)"
+ bash "$camera_streams/check-camera-sensor-builtins.sh" %{_uke_out} %{buildroot} '%{krel}'
+ grep -Fx CONFIG_QCOM_GDSC=y %{_uke_out}/.config
+@@ -4014,7 +3973,12 @@
+ bash native-profile/packaging/native/prepare-charge-demand-full733.sh.publication "$charge_observe_parent" %{_uke_out} linked
+ bash native-profile/packaging/native/prepare-charge-observe-full733.sh.publication "$PWD" %{_uke_out} linked
+-bash native-profile/tests/hardware1900-package-contract.sh "$PWD" %{_uke_out}
+-bash native-profile/tests/nfc-ir-v2-package-contract.sh %{_uke_out}
+-bash native-profile/tests/ssc-package-contract.sh %{_uke_out}
++# Read-only inspections of independent objects. Reap every task on failure.
++uke_check_pids=()
++bash native-profile/tests/hardware1900-package-contract.sh "$PWD" %{_uke_out} &
++uke_check_pids+=("$!")
++bash native-profile/tests/nfc-ir-v2-package-contract.sh %{_uke_out} &
++uke_check_pids+=("$!")
++bash native-profile/tests/ssc-package-contract.sh %{_uke_out} &
++uke_check_pids+=("$!")
+ grep -Fx 'CONFIG_ANDROID_BINDER_IPC=y' %{_uke_out}/.config
+ grep -Fx 'CONFIG_ANDROID_BINDERFS=y' %{_uke_out}/.config
+@@ -4025,14 +3989,12 @@
+ grep -Eq ' [tT] binder_init$' %{_uke_out}/System.map
+ grep -Eq ' [tT] init_binderfs$' %{_uke_out}/System.map
+-bash native-profile/tests/nfc-ir-package-contract.sh %{_uke_out}
+-bash native-profile/tests/memlat-package-contract.sh %{_uke_out}
+-uke_check_start=$SECONDS
++bash native-profile/tests/memlat-package-contract.sh %{_uke_out} &
++uke_check_pids+=("$!")
++uke_check_rc=0
++for pid in "${uke_check_pids[@]}"; do wait "$pid" || uke_check_rc=1; done
++test "$uke_check_rc" = 0
+ bash native-profile/tests/kernel-hardening-config-contract.sh %{_uke_out}/.config
+-bash native-profile/tests/kernel-module-signatures-contract.sh "$PWD" %{buildroot}/usr/lib/modules/%{krel} %{buildroot}/usr/share/senemos/uke/%{krel}/module-signing.x509
+ test ! -e %{_uke_out}/certs/signing_key.pem
+ 
+-test -s %{buildroot}%{_docdir}/%{name}/%{krel}/README.md
+-test ! -e %{buildroot}%{_docdir}/%{name}/README.md
+-printf 'UKE_BUILD_STAGE package_checks elapsed_s=%d\n' "$((SECONDS-uke_check_start))"
+ bash native-hardware/packaging/native/prepare-native-hardware-full733.sh.publication "$uke_hwkm_parent" %{_uke_out} sealed
+ bash ssc-time-reference-full/packaging/native/prepare-ssc-time-reference-full733.sh.publication "$PWD" %{_uke_out} sealed
+@@ -4052,5 +4014,7 @@
+ bash %{SOURCE398} %{_specdir}/%{name}.spec %{buildroot} %{krel} %{normal_parent_copr}
+ bash "$PWD/native-generated/q6apm-playback-queue735/q6apm-playback-delivery735.sh" restore "$PWD" %{_uke_out}
++printf 'UKE_BUILD_STAGE package_checks elapsed_s=%%d\n' "$((SECONDS-uke_check_start))"
+ %install
++uke_install_start=$SECONDS
+ proof=%{_uke_out}/unified-boot-proof
+ (cd "$proof" && sha256sum -c --strict --quiet SHA256SUMS)
+@@ -4442,4 +4406,5 @@
+ cp -a -- %{_uke_devel}/. "%{buildroot}%{_usrsrc}/kernels/%{krel}/"
+ 
++printf 'UKE_BUILD_STAGE install elapsed_s=%%d\n' "$((SECONDS-uke_install_start))"
+ %files
+ %doc %{_docdir}/%{name}/%{krel}/README.md

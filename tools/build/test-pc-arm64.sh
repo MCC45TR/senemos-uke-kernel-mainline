@@ -1,0 +1,76 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Exercise ownership, interruption recovery and replacement using a tiny fixture.
+set -Eeuo pipefail
+here=$(dirname "$(realpath -e "$0")")
+scratch=$(mktemp -d "${1:-$PWD}/pc-arm64-test.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+cd "$scratch"
+mkdir -p bin linux/scripts linux/arch/arm64/boot/dts/qcom
+echo fixture >linux/scripts/Makefile.build
+echo fixture >linux/arch/arm64/boot/dts/qcom/sm7675-xiaomi-uke.dts
+echo true >linux/scripts/config
+printf 'CONFIG_%s=y\n' ARM64 ARCH_QCOM MODULES MODULE_SIG_FORCE MODULE_SIG_ALL RUST >seed
+cat >bin/make <<'MAKE'
+#!/usr/bin/bash
+set -eu
+for arg; do
+    case "$arg" in
+        O=*) out=${arg#O=} ;;
+        INSTALL_MOD_PATH=*) dest=${arg#INSTALL_MOD_PATH=} ;;
+        kernelversion) echo 7.3.8 ;;
+        kernelrelease) echo 7.3.8-uke-local ;;
+        Image)
+            [[ ${FAIL:-} != 1 ]] || exit 9
+            mkdir -p "$out"/{arch/arm64/boot/dts/qcom,certs}
+            touch "$out"/{vmlinux,System.map,Module.symvers,certs/signing_key.x509}
+            touch "$out/arch/arm64/boot/dts/qcom/sm7675-xiaomi-uke.dtb"
+            echo "$BUILD" >"$out/arch/arm64/boot/Image" ;;
+    esac
+done
+if [[ -n ${dest:-} ]]; then
+    dir=$dest/lib/modules/7.3.8-uke-local/kernel
+    mkdir -p "$dir"
+    touch "$dir/test.ko"
+fi
+MAKE
+printf '%s\n' '#!/usr/bin/bash' 'echo "Machine: AArch64"' >bin/llvm-readelf
+chmod +x bin/*
+export PATH="$PWD/bin:$PATH" BUILD=first JOBS=1
+state=$PWD/.senemos-arm64
+run() { "$here/pc-arm64.sh" linux seed "$PWD"; }
+reject() {
+    if run >refusal 2>&1; then echo 'Unexpected success' >&2; exit 1; fi
+    grep -Fq "$1" refusal
+}
+mkdir -m700 outside
+echo preserve >outside/sentinel
+ln -s outside "$state"
+reject 'Refusing unowned'
+unlink "$state"
+mkdir -m700 "$state"
+reject 'Refusing unowned'
+echo senemos-private-arm64-v1 >"$state/.owner"
+ln -s "$PWD/outside" "$state/work"
+reject 'Refusing unexpected work'
+unlink "$state/work"
+mkdir -m700 "$state/work"
+echo untouched >"$state/work/file"
+reject 'Refusing unexpected work'
+grep -Fxq untouched "$state/work/file"
+cp "$state/.owner" "$state/work/"
+exec 7<"$state"
+flock -n 7
+reject 'A build is active'
+flock -u 7
+run
+echo stale >"$state/latest/old"
+if FAIL=1 run; then exit 1; fi
+[[ ! -e $state/work && -e $state/latest/old ]]
+grep -Fxq first "$state/latest/Image"
+BUILD=second run
+[[ ! -e $state/work && ! -e $state/latest/old ]]
+grep -Fxq second "$state/latest/Image"
+grep -Fxq preserve outside/sentinel
+(cd "$state/latest"; sha256sum --strict --quiet -c SHA256SUMS)
+echo 'Local build storage tests passed'
