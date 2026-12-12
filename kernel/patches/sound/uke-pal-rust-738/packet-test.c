@@ -132,6 +132,15 @@ static void reset_fixture(void)
 	fs.data.status = UKE_FS_READY;
 	fs.data.calibrated = true;
 	memcpy(fs.data.positions, labels, sizeof(labels));
+	memset(fs.data.tuning + 42, 0x29, 4);
+	uke_fs19xx_put_word(fs.data.tuning + 2716, 0x10007);
+	for (int i = 0; i < 4; i++) {
+		u8 *lane = fs.data.tuning + 2744 + 588 * i;
+
+		uke_fs19xx_put_word(lane + 232, 257);
+		uke_fs19xx_put_word(lane + 240, 19469);
+		uke_fs19xx_put_word(lane + 244, 0x2400U + i);
+	}
 	for (int i = 0; i < 4; i++)
 		uke_fs19xx_put_word(fs.data.re25 + i * 24, 0x2100U + i * 0x101U);
 	memset(fs.data.opaque, 0x5a, sizeof(fs.data.opaque));
@@ -370,7 +379,7 @@ void exercise_prepare(void)
 	assert(submit() == -EALREADY && setters == 1 && sent == 6 && oob == 1);
 	assert(fs.data.status == UKE_FS_FAULT && fs.pal_attempted == 1);
 
-	for (int mode = 0; mode < 4; mode++) {
+	for (int mode = 0; mode < 7; mode++) {
 		reset_fixture();
 		fail_alloc = mode == 0;
 		fail_send = mode == 1;
@@ -378,6 +387,12 @@ void exercise_prepare(void)
 			fs.data.positions[2] = 2;
 		if (mode == 3)
 			fs.data.re25[95] = 1;
+		if (mode == 4)
+			fs.data.tuning[45] ^= 1;
+		if (mode == 5)
+			fs.data.tuning[2718] = 0;
+		if (mode == 6)
+			fs.data.tuning[2744 + 3 * 588 + 240] ^= 1;
 		assert(submit() == (fail_alloc ? -ENOMEM : fail_send ? -ETIMEDOUT : -EINVAL));
 		assert(fs.data.status == UKE_FS_FAULT && !fs.data.calibrated);
 		assert(oob == 1 && allocated == freed && setters == fail_send && disables == 2);

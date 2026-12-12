@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-#[path = "uke_fs19xx_pal.rs"]
-mod pal;
 #[path = "uke_fs19xx_pal_input.rs"]
 mod input;
+#[path = "uke_fs19xx_pal.rs"]
+mod pal;
 
 extern "C" {
     fn exercise_prepare();
@@ -36,6 +36,7 @@ fn check(masks: [u32; 4], input: [u8; 96], expected: Option<[u32; 4]>) {
         pal::uke_fs19xx_pal_encode(
             masks.as_ptr(),
             src[1..].as_ptr(),
+            model_preset().as_ptr(),
             dst[1..].as_mut_ptr(),
             &mut attempted,
         )
@@ -103,9 +104,15 @@ fn no_retry_with_a_new_destination() {
     let src = records(VALUES);
     for mut attempted in [1, 2, u8::MAX] {
         let mut dst = [0xaa; 40];
-        // SAFETY: All four fixed-size regions are separate and live.
+        // SAFETY: All fixed-size regions are separate and live.
         let ok = unsafe {
-            pal::uke_fs19xx_pal_encode(MASKS.as_ptr(), src.as_ptr(), dst.as_mut_ptr(), &mut attempted)
+            pal::uke_fs19xx_pal_encode(
+                MASKS.as_ptr(),
+                src.as_ptr(),
+                model_preset().as_ptr(),
+                dst.as_mut_ptr(),
+                &mut attempted,
+            )
         };
         assert!(!ok);
         assert_eq!(dst, [0xaa; 40]);
@@ -204,4 +211,66 @@ fn distinguish_temperature_consistency_from_equality() {
     assert_eq!(check(31000, 30000, 0x80000, T, 257), 1);
     assert_eq!(check(8192, 30000, 65536, T, 257), 1);
     assert_eq!(check(8192, 30000, 65535, T, 257), 0x101);
+}
+
+fn model_preset() -> [u8; 5360] {
+    let mut p = [0; 5360];
+    p[42..46].fill(0x29);
+    p[2716..2720].copy_from_slice(&[7, 0, 1, 0]);
+    for i in 0..4 {
+        let base = 2744 + i * 588;
+        for (offset, v) in [(232, 257_u32), (240, 19469), (244, VALUES[i])] {
+            p[base + offset..base + offset + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    p
+}
+
+#[test]
+fn check_all_bootstrap_lanes_before_reserving() {
+    let records = records(VALUES);
+    let mut preset = model_preset();
+    let mut attempted = 0;
+    let mut dst = [0xa5; 40];
+    let lanes = (0..4).flat_map(|i| {
+        let start = 2744 + 588 * i;
+        (start + 232..start + 236).chain(start + 240..start + 244)
+    });
+    for offset in (42..46).chain(2716..2720).chain(lanes) {
+        for bit in 0..8 {
+            preset[offset] ^= 1 << bit;
+            // SAFETY: The five fixed-size buffers are disjoint and live.
+            assert!(!unsafe {
+                pal::uke_fs19xx_pal_encode(
+                    MASKS.as_ptr(),
+                    records.as_ptr(),
+                    preset.as_ptr(),
+                    dst.as_mut_ptr(),
+                    &mut attempted,
+                )
+            });
+            assert_eq!(attempted, 0);
+            assert_eq!(dst, [0xa5; 40]);
+            preset[offset] ^= 1 << bit;
+        }
+    }
+    for lane in 0..4 {
+        let offset = 2744 + 588 * lane + 244;
+        for invalid in [0, 8191, 204801, u32::MAX] {
+            let mut bad = preset;
+            bad[offset..offset + 4].copy_from_slice(&invalid.to_le_bytes());
+            // SAFETY: Same array sizes and exclusive destinations.
+            assert!(!unsafe {
+                pal::uke_fs19xx_pal_encode(
+                    MASKS.as_ptr(),
+                    records.as_ptr(),
+                    bad.as_ptr(),
+                    dst.as_mut_ptr(),
+                    &mut attempted,
+                )
+            });
+            assert_eq!(attempted, 0);
+            assert_eq!(dst, [0xa5; 40]);
+        }
+    }
 }

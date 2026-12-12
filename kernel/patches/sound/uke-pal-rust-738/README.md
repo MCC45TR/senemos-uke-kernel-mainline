@@ -12,6 +12,9 @@ Use `packaging/rpm/kernel/include-pal-rust.sh PARENT_SPEC SOURCES NEW_SPEC`
 to add the source to a cumulative 7.3.8 recipe. The build tests the control
 and a separate 36-byte encoder using synthetic records. The encoder writes
 the parameter and its four alignment bytes directly into the test packet.
+Before reserving the only attempt it checks the family, model class,
+coefficient, divisor and initial resistance range on all four lanes.
+These checks cover the authenticated staged preset only.
 The candidate caller owns allocation, synchronous submission and erasure.
 It reserves one attempt per APM object before publication.
 
