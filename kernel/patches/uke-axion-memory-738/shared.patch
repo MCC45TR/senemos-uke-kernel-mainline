@@ -87,3 +87,13 @@
  bash "$here/prepare-first-stage-modules.sh" "$tree" "$tree/native-profile/tests/kernel-module-signatures-contract.sh" \
      "$modules" "$inventory" "$certificate" "$work/storage.json" "$work/early-modules" "$work/modules"
  bash "$here/assemble-first-stage.sh" "$generator" "$inspector" "$work/generic/first-stage.cpio.gz" \
+--- a/boot/image/package-systemd-shared.sh
++++ b/boot/image/package-systemd-shared.sh
+@@ -25,6 +25,7 @@
+ mkdir "$work/result"
+ out=$work/result
+ bash "$tree/scripts/extract-ikconfig" "$image" > "$out/.config"
++grep -Fxq 'CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"' "$out/.config"
+ grep -Eq '^CONFIG_CMDLINE="rdinit=/usr/lib/systemd/systemd root=PARTLABEL=linux .* senemos[.]boot=shared-v1"$' "$out/.config"
+ for flag in ARM64_4K_PAGES CMDLINE_FORCE BOOT_CONFIG INITRAMFS_FORCE MODULE_SIG_FORCE DM_VERITY_FEC; do
+     grep -Fxq "CONFIG_$flag=y" "$out/.config"

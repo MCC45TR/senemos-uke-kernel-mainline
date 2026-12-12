@@ -19,6 +19,10 @@ project() {
             }
             if (!(key in wanted)) {print; next}
             if ($0!=wanted[key] || seen[key]++) exit 1
+            if (key=="CONFIG_ANDROID_BINDER_DEVICES") {
+                print "CONFIG_ANDROID_BINDER_DEVICES=\"\""
+                next
+            }
             if (key !~ /^CONFIG_F2FS_FS_(LZO|LZORLE|LZ4|LZ4HC|ZSTD)$/ &&
                 key!="CONFIG_FS_VERITY_BUILTIN_SIGNATURES")
                 print "# " key " is not set"
@@ -77,6 +81,8 @@ cp -p -- "$cfg" "$tmp/dm"
 options=()
 while IFS= read -r setting; do
     case "$setting" in
+        'CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"')
+            options+=(--set-str ANDROID_BINDER_DEVICES binder,hwbinder,vndbinder) ;;
         CONFIG_*=y) name=${setting#CONFIG_}; options+=(--enable "${name%=y}") ;;
         '# CONFIG_F2FS_FS_LZ4HC is not set') options+=(--disable F2FS_FS_LZ4HC) ;;
         *) exit 2 ;;

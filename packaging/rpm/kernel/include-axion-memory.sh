@@ -37,8 +37,12 @@ awk -v sha="$sha" -v name="$name" '
         print "test -s \"%{_uke_out}/mm/damon/lru_sort.o\""
         check++
     }
+    /^grep -Fx .*CONFIG_ANDROID_BINDER_DEVICES=""[^ ]* %\{_uke_out\}\/\.config$/ {
+        sub(/DEVICES=""/, "DEVICES=\"binder,hwbinder,vndbinder\"")
+        binder++
+    }
     {print}
-    END { if (source!=1 || stage!=1 || wrapper!=1 || check!=1) exit 1 }
+    END { if (source!=1 || stage!=1 || wrapper!=1 || check!=1 || binder!=1) exit 1 }
 ' "$1" > "$scratch/spec"
 install -m644 "$scratch/$name.tar.xz" "$sources/"
 install -m644 "$scratch/spec" "$3"
