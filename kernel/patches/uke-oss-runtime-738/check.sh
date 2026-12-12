@@ -68,3 +68,10 @@ sed -e '/^struct nvt_uke_touch {/a unsigned contacts_active; bool candidate_vali
     "$root/native-generated/uke-detach-738/touch.c" >"$tmp/touch.c"
 check_source touch
 bash ./test-flicker.sh "$root"
+{
+    cat stats.h
+    sed -n '/^static int qcom_print_stats(/,/^static int qcom_soc_sleep_stats_show(/{ /^static int qcom_soc_sleep_stats_show(/!p; }' \
+        "$root/drivers/soc/qcom/qcom_stats.c"
+    cat stats.inc
+} > "$tmp/stats.c"
+check_source stats

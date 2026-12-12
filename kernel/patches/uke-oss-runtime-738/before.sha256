@@ -3,4 +3,5 @@
 c5e0e725b7c1c37199ec271ed16eb4932efa7eb4d6a00d121a8ffce423cbe3af  drivers/iio/adc/qcom-spmi-adc5-gen3.c
 7c5d3fc26adac14527424f4d2ba0afe9c08765f3a6924672afdb9ce39814706f  drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
 e903ef4ca3b416da4a1b646c965616f28dbec87d49e6846940f0b41906b36bb4  drivers/media/common/camera_demand.rs
+0f8220432b2927d0e773c7ac03e95f511ab786280905861a114f673bf3acadd3  drivers/soc/qcom/qcom_stats.c
 3ba3a29d8bc510602e6b804ce5b8930732690c0e8b164601352eb352ee53a8f8  drivers/soc/qcom/uke-memlat.c

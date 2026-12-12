@@ -1,0 +1,98 @@
+diff --git a/drivers/soc/qcom/qcom_stats.c b/drivers/soc/qcom/qcom_stats.c
+--- a/drivers/soc/qcom/qcom_stats.c
++++ b/drivers/soc/qcom/qcom_stats.c
+@@ -11,6 +11,7 @@
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
++#include <linux/overflow.h>
+ #include <linux/platform_device.h>
+ #include <linux/seq_file.h>
+ 
+@@ -109,38 +110,60 @@
+ 	u32 reserved[3];
+ };
+ 
+-static void qcom_print_stats(struct seq_file *s, const struct sleep_stats *stat)
++static int qcom_print_stats(struct seq_file *s, const struct sleep_stats *stat)
+ {
+ 	u64 accumulated = stat->accumulated;
+-	/*
+-	 * If a subsystem is in sleep when reading the sleep stats adjust
+-	 * the accumulated sleep duration to show actual sleep time.
+-	 */
+-	if (stat->last_entered_at > stat->last_exited_at)
+-		accumulated += arch_timer_read_counter() - stat->last_entered_at;
++
++	if (stat->last_entered_at > stat->last_exited_at) {
++		u64 now = arch_timer_read_counter();
++
++		if (now < stat->last_entered_at)
++			return -EAGAIN;
++		if (check_add_overflow(accumulated, now - stat->last_entered_at,
++				       &accumulated))
++			return -EOVERFLOW;
++	}
+ 
+ 	seq_printf(s, "Count: %u\n", stat->count);
+ 	seq_printf(s, "Last Entered At: %llu\n", stat->last_entered_at);
+ 	seq_printf(s, "Last Exited At: %llu\n", stat->last_exited_at);
+ 	seq_printf(s, "Accumulated Duration: %llu\n", accumulated);
++	return 0;
++}
++
++static void qcom_read_sleep_stats(const struct sleep_stats *src, struct sleep_stats *dst)
++{
++	dst->stat_type = READ_ONCE(src->stat_type);
++	dst->count = READ_ONCE(src->count);
++	dst->last_entered_at = READ_ONCE(src->last_entered_at);
++	dst->last_exited_at = READ_ONCE(src->last_exited_at);
++	dst->accumulated = READ_ONCE(src->accumulated);
+ }
+ 
+ static int qcom_subsystem_sleep_stats_show(struct seq_file *s, void *unused)
+ {
+ 	struct subsystem_data *subsystem = s->private;
+-	struct sleep_stats *stat;
++	struct sleep_stats first, second;
++	const struct sleep_stats *stat;
+ 	size_t size;
++	int attempt;
+ 
+-	/* Items are allocated lazily, so lookup pointer each time */
++	/* Items are allocated lazily, so lookup pointer each time. */
+ 	stat = qcom_smem_get(subsystem->pid, subsystem->smem_item, &size);
+ 	if (IS_ERR(stat))
+ 		return 0;
+ 	if (size < sizeof(*stat))
+ 		return -EINVAL;
+ 
+-	qcom_print_stats(s, stat);
+-
+-	return 0;
++	/* Firmware can update SMEM while the subsystem enters or leaves sleep. */
++	for (attempt = 0; attempt < 3; attempt++) {
++		qcom_read_sleep_stats(stat, &first);
++		rmb();
++		qcom_read_sleep_stats(stat, &second);
++		if (!memcmp(&first, &second, sizeof(first)))
++			return qcom_print_stats(s, &second);
++	}
++	return -EAGAIN;
+ }
+ 
+ static int qcom_soc_sleep_stats_show(struct seq_file *s, void *unused)
+@@ -148,9 +171,12 @@
+ 	struct stats_data *d = s->private;
+ 	void __iomem *reg = d->base;
+ 	struct sleep_stats stat;
++	int ret;
+ 
+ 	memcpy_fromio(&stat, reg, sizeof(stat));
+-	qcom_print_stats(s, &stat);
++	ret = qcom_print_stats(s, &stat);
++	if (ret)
++		return ret;
+ 
+ 	if (d->appended_stats_avail) {
+ 		struct appended_stats votes;
