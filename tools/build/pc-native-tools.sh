@@ -49,6 +49,7 @@ LD_LIBRARY_PATH="$SENEMOS_VM_ROOT/usr/lib64:${LD_LIBRARY_PATH:-}" \
 stage "$guest/gen_init_cpio" bin/gen_init_cpio
 install -m644 "$guest/Image" "$dest/fixture.Image"
 install -m755 "$(dirname "$(realpath -e "$0")")/pc-sanitizer-guest.sh" "$dest/bin/pc-sanitizer-guest"
+install -m755 "$(dirname "$(realpath -e "$0")")/pc-arm64-timeout.sh" "$dest/bin/timeout"
 # dracut-install can resolve unqualified tools through PATH. Keep the
 # native host utilities outside the discovery path for the entire recipe.
 cat >"$dest/bin/dracut" <<'DRACUT'
@@ -111,6 +112,21 @@ if [[ " $* " == *" -fsanitize="* ]];then
         case $arg in -fsanitize=*) case ",${arg#*=}," in *,address,*|*,leak,*) native=1;;esac ;; esac
     done
 fi
+# These source qualifications inspect the ELF before executing it under
+# timeout. Both ordinary and sanitized builds must be genuine ARM64.
+case ${!#} in
+    */check|*/legacy-check|*/rescue-check|*/reporter)
+        # Each test is invoked with its own bash script in the worker.
+        while IFS= read -r -d '' script;do
+            case ${script##*/} in
+                native-abm734.sh|native-super-root734.sh|native-display-handoff734.sh|\
+                native-camera-parent734.sh|native-camera-odd734.sh|native-camera-rom-report734.sh|\
+                native-phy-power734.sh|native-camss-lite734.sh|native-csid-stream734.sh|\
+                native-csid-irq734.sh|camcc-crm-native.sh|camcc-crm-startup.sh|camcc-crm-floor.sh|camcc-crm-owner.sh)
+                    native=0;break ;;
+            esac
+        done <"/proc/$PPID/cmdline" ;;
+esac
 # This test is explicitly ARM64-only. Run the sanitized program inside a
 # full guest so the sanitizer can inspect threads through the guest kernel.
 if [[ $compiler == *++ && " $* " == *"/qtee-tpm-info-core.cpp "* ]];then

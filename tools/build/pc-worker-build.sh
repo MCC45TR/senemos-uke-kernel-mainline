@@ -96,6 +96,12 @@ CPP
             echo "ARM64 $compiler QTEE sanitizer guest passed without any firmware call"
         done
     fi
+    if [[ -f build/SOURCES/uke-camera-full7346.tar.xz ]];then
+        owner=camera-full7346/camera-owner734
+        tar -xJf build/SOURCES/uke-camera-full7346.tar.xz "$owner"
+        bash "$owner/tests/camcc-crm-native.sh" "$owner"
+        echo "ARM64 camera clock test passed with both compilers and original deadlines"
+    fi
     # Exercise the same PATH resolution that dracut-install uses for
     # unqualified commands, without building a kernel or touching host /boot.
     mkdir empty
