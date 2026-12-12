@@ -1,0 +1,24 @@
+diff --git a/sound/soc/qcom/qdsp6/audioreach.c b/sound/soc/qcom/qdsp6/audioreach.c
+--- a/sound/soc/qcom/qdsp6/audioreach.c
++++ b/sound/soc/qcom/qdsp6/audioreach.c
+@@ -1458,7 +1458,19 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	payload_size = APM_SHMEM_FMT_CFG_PSIZE(num_channels) + APM_MODULE_PARAM_DATA_SIZE;
++	/* Compressed descriptors include their own channel information. */
++	switch (mcfg->fmt) {
++	case SND_AUDIOCODEC_OPUS_RAW:
++		payload_size = ALIGN(sizeof(*header) + sizeof(struct payload_media_fmt_opus_t), 8);
++		break;
++	case SND_AUDIOCODEC_FLAC:
++		payload_size = ALIGN(sizeof(*header) + sizeof(struct payload_media_fmt_flac_t), 8);
++		break;
++	default:
++		payload_size = APM_SHMEM_FMT_CFG_PSIZE(num_channels);
++		break;
++	}
++	payload_size += APM_MODULE_PARAM_DATA_SIZE;
+ 
+ 	struct gpr_pkt *pkt __free(kfree) =
+ 		audioreach_alloc_cmd_pkt(payload_size, APM_CMD_SET_CFG, 0,
