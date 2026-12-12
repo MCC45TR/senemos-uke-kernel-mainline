@@ -11,6 +11,29 @@ llvm-readelf -h probe |grep -F 'AArch64'
 [[ $(clang -dumpversion) == 23.1.7 ]]
 rpm -q clang rust rust-src bindgen-cli dt-schema uke-plymonth
 rpm -qf /usr/bin/rpmbuild
+family=senemos-uke-linux-kernel-mainline-unstable
+spec=SPECS/$family.spec
+evr=$(<evr)
+[[ $evr =~ ^7[.]3[.]8-[1-9][0-9]*[.]fc46$ ]]
+rpmspec --define '_topdir /builddir' -q --rpms \
+    --qf 'package %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n[%{REQUIRENAME} %{REQUIREFLAGS:depflags} %{REQUIREVERSION}\n]' \
+    "$spec" >recipe
+[[ $(grep -c '^package ' recipe) == 4 ]]
+for suffix in '' -core -singleboot -devel;do
+    arch=aarch64
+    if [[ $suffix == -devel ]];then arch=noarch;fi
+    expected="$family$suffix-$evr.$arch"
+    grep -Fxq "package $expected" recipe
+    if [[ $suffix == -core || $suffix == -devel ]];then
+        awk -v pkg="$expected" -v dep="$family-deploy-control = $evr" '
+            $1=="package" {selected=($2==pkg)}
+            selected && $0==dep {found++}
+            END {exit found!=1}' recipe || {
+                echo "Missing exact deploy-control dependency in $expected" >&2;exit 1
+            }
+    fi
+done
+echo "Checked $evr package set and deploy-control dependencies"
 for cc in gcc clang; do
     "$cc" -Werror -fsanitize=address,undefined -O1 -c probe.c -o probe.o
     "$cc" -Werror -fsanitize=address,undefined probe.o -lm -o probe-sanitize
@@ -25,4 +48,4 @@ done
 if [[ -f probe-only ]]; then exit 0; fi
 exec rpmbuild -bb --define '_topdir /builddir' --define '_buildshell /opt/pc/bin/bash' \
     --define "_smp_build_ncpus $1" --define "_smp_mflags -j$1" \
-    SPECS/senemos-uke-linux-kernel-mainline-unstable.spec
+    "$spec"

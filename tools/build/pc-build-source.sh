@@ -43,6 +43,7 @@ mkdir -p builddir/{SOURCES,SPECS}
     [[ $(find . -mindepth 1 |wc -l) == $(wc -l <../../members.sha256) ]]
     mv "$family.spec" ../SPECS/
 )
+cp evr builddir/
 cp "$here/pc-worker-build.sh" builddir/build.sh
 if [[ ${4:-} == --check-production ]];then touch builddir/probe-only;fi
 bash "$here/pc-native-tools.sh" "$work/native"
