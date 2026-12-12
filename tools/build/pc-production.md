@@ -39,7 +39,7 @@ Set SRPM and SRPM_SHA256. Export the following absolute paths and digests.
   Enable subordinate UIDs and GIDs, unprivileged user namespaces and
   per-user-namespace binfmt_misc. The worker uses its own mount, network
   and process namespaces. No host binfmt registration is needed.
-* Set up the host LLVM 23.1.7, Rust, GCC 16, patchelf, headers and libraries
+* Set up the host LLVM 23.1.7, Rust with rustfmt, GCC 16, patchelf, headers and libraries
   before launching. SENEMOS_HOST_SDK supplies the extra development files,
   SENEMOS_COMPILER_RT the matching x86-64 compiler runtime. Use GNU coreutils
   with directory exchange, RPM signing tools, GnuPG, cpio, jq and util-linux.

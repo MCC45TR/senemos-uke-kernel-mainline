@@ -41,6 +41,7 @@ ln -s xz "$dest/bin/unxz"
 ln -s gzip "$dest/bin/gunzip"
 ln -s zstd "$dest/bin/unzstd"
 stage clang tools/clang
+stage rustfmt bin/rustfmt
 # LSan's thread snapshot requires ptrace, unavailable to user-mode QEMU.
 # Host-only sanitizer fixtures use native compilers, headers and runtimes.
 gccdir=$(dirname "$(gcc -print-file-name=crtbegin.o)")

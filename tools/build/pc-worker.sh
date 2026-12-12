@@ -16,6 +16,19 @@ bash "$(dirname "$(realpath -e "$0")")/pc-binfmt.sh" "$work/fmt" "$emulator"
 jail=$work/root
 mount --bind "$root" "$jail"
 mount -o remount,bind,ro "$jail"
+# The package database has no interactive accounts. Give the build UID a
+# name inside this mount namespace, including during Kbuild's host queries.
+for file in passwd group; do
+    awk -F: '$1=="builder" || $3==1000 {exit 1}' "$root/etc/$file"
+    cp "$root/etc/$file" "$work/$file"
+    case $file in
+        passwd) echo 'builder:x:1000:1000:Build user:/builddir/home:/usr/bin/bash' ;;
+        group) echo 'builder:x:1000:' ;;
+    esac >>"$work/$file"
+    chmod 644 "$work/$file"
+    mount --bind "$work/$file" "$jail/etc/$file"
+    mount -o remount,bind,ro "$jail/etc/$file"
+done
 mount --bind "$work/builddir" "$jail/builddir"
 mount --bind "$work/builddir/tmp" "$jail/tmp"
 mount --bind "$work/builddir/tmp" "$jail/var/tmp"

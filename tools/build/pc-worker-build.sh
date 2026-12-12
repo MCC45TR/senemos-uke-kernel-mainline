@@ -11,6 +11,13 @@ llvm-readelf -h probe |grep -F 'AArch64'
 [[ $(clang -dumpversion) == 23.1.7 ]]
 rpm -q clang rust rust-src bindgen-cli dt-schema uke-plymonth
 rpm -qf /usr/bin/rpmbuild
+[[ $(whoami) == builder && $(id -gn) == builder ]]
+rustfmt --version
+printf 'struct format_probe { int field; };\n' >probe.h
+bindgen --no-layout-tests probe.h -o probe.rs 2>bindgen.log || { cat bindgen.log >&2; exit 1; }
+if [[ -s bindgen.log ]];then cat bindgen.log >&2;exit 1;fi
+rustfmt --edition 2021 --check probe.rs
+grep -Fxq 'pub struct format_probe {' probe.rs
 family=senemos-uke-linux-kernel-mainline-unstable
 spec=SPECS/$family.spec
 evr=$(<evr)
