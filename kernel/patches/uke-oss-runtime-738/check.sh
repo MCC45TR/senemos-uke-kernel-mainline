@@ -75,3 +75,18 @@ bash ./test-flicker.sh "$root"
     cat stats.inc
 } > "$tmp/stats.c"
 check_source stats
+batt="$root/drivers/power/supply/qcom_battmgr.c"
+{
+    cat charge.h
+    echo 'enum {'
+    grep -E '^[[:space:]]*UKE_XM_(CP|FG1)_[A-Z0-9_]+ = ' "$batt"
+    echo '};'
+    sed -n '/^enum qcom_battmgr_uke_observation_kind {/,/^struct qcom_battmgr_uke_observation {/{ /^struct qcom_battmgr_uke_observation {/!p; }' "$batt"
+    cat charge-stub.inc
+    sed -n '/^static bool qcom_battmgr_uke_can_publish(.*)$/,/^}/p' "$batt"
+    sed -n '/^static struct qcom_battmgr_uke_observation$/,/^}/p; /^static int qcom_battmgr_uke_observation_check(/,/^}/p' "$batt"
+    cat charge-read.inc
+    sed -n '/^static ssize_t uke_snapshot_show(/,/^}/p' "$batt"
+    cat charge.inc
+} > "$tmp/charge.c"
+check_source charge

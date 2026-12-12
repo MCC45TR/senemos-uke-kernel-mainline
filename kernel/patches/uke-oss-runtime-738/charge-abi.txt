@@ -1,0 +1,27 @@
+What:           /sys/bus/auxiliary/devices/*/uke_oem_charge_pump_snapshot
+What:           /sys/bus/auxiliary/devices/*/uke_oem_fg1_snapshot
+Date:           December 2026
+Contact:        Uke Linux Maintainers
+Description:
+                Uke battery manager attributes, mode 0400. Reads require
+                CAP_SYS_ADMIN and the fitted OEM status interface. Each
+                successful read emits one line of space-separated decimal
+                integers. The first five values are format version 1,
+                transaction generation, firmware generation, input source
+                generation and settings generation. Compare generations
+                only within the lifetime of the bound device.
+
+                The charge pump line ends with six unsigned raw values
+                in this order. Mode, primary state, secondary state,
+                primary IBUS, secondary IBUS, VBUS.
+
+                The FG1 line ends with four signed raw values in this
+                order. QMAX, RM, FCC, RSOC.
+
+                A read samples the existing OEM fields sequentially.
+                Units, validity of a firmware sentinel, instantaneous
+                power and cell health cannot be inferred from this
+                format alone. The driver issues no writes. A busy client,
+                lost link, failed reply, deadline expiry or generation
+                change produces an error with no partial output. Read on
+                demand and do not retry in a tight loop.
