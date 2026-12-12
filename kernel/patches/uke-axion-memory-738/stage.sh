@@ -10,6 +10,7 @@ shared=$(realpath -e -- "$2")
 boot=$shared/boot/initramfs
 (cd "$here"; sha256sum -c --strict --quiet SHA256SUMS)
 [[ ! -e "$image/prepare-android-device-mapper-base.sh" && ! -e "$boot/axion-runtime.h" ]]
+bash "$here/stage-memory-client.sh" "$1" "$shared"
 git -C "$1" apply --check --whitespace=error-all "$here/proof-shared-cmdline.patch"
 git -C "$1" apply --whitespace=error-all "$here/proof-shared-cmdline.patch"
 git -C "$shared" apply --check --whitespace=error-all "$here/shared.patch"

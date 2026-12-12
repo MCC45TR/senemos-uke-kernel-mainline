@@ -8,7 +8,7 @@ base=$here/prepare-android-device-mapper-base.sh
 fragment=$here/axion.config
 
 project() {
-    awk '
+    awk -v initial="${2:-}" '
         function symbol(s) {sub(/^# /,"",s);sub(/[= ].*/,"",s);return s}
         NR==FNR {key=symbol($0); if (key in wanted) exit 1; wanted[key]=$0; next}
         {
@@ -19,6 +19,13 @@ project() {
             }
             if (!(key in wanted)) {print; next}
             if ($0!=wanted[key] || seen[key]++) exit 1
+            # The boot recipe resolves the new Kconfig with ashmem off before
+            # device mapper. Earlier reference configurations predate the option.
+            if (key=="CONFIG_ASHMEM") {
+                if (initial=="prepared") print "# CONFIG_ASHMEM is not set"
+                next
+            }
+            if (key=="CONFIG_ASHMEM_C" || key=="CONFIG_MEMFD_ASHMEM_SHIM") next
             if (key=="CONFIG_NET_IP_TUNNEL" || key=="CONFIG_CRYPTO_LIB_CHACHA") {
                 print key "=m"
                 next
@@ -47,7 +54,7 @@ verify() {
     # Guard the common IPC, security and storage interfaces after olddefconfig.
     for required in TRACEPOINTS BLK_DEV_INITRD BOOT_CONFIG DEVTMPFS EXT4_FS EXT4_FS_SECURITY \
             ANDROID_BINDER_IPC ANDROID_BINDERFS SECURITY_SELINUX SECCOMP SECCOMP_FILTER \
-            NAMESPACES MEMFD_CREATE CGROUPS CGROUP_BPF BPF_SYSCALL DMA_SHARED_BUFFER \
+            NAMESPACES MEMFD_CREATE SHMEM ASHMEM ASHMEM_C MEMFD_ASHMEM_SHIM CGROUPS CGROUP_BPF BPF_SYSCALL DMA_SHARED_BUFFER \
             DMABUF_HEAPS EROFS_FS_SECURITY EROFS_FS_ZIP FUSE_PASSTHROUGH; do
         grep -Fxq "CONFIG_$required=y" "$1" || { echo "Missing $required" >&2; return 1; }
     done
@@ -95,7 +102,7 @@ options=()
 while IFS= read -r setting; do
     case "$setting" in
         'CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"')
-            options+=(--set-str ANDROID_BINDER_DEVICES binder,hwbinder,vndbinder) ;;
+            options+=(--set-str ANDROID_BINDER_DEVICES 'binder,hwbinder,vndbinder') ;;
         CONFIG_UCLAMP_BUCKETS_COUNT=20) options+=(--set-val UCLAMP_BUCKETS_COUNT 20) ;;
         CONFIG_USB_F_MIDI=m) options+=(--module USB_F_MIDI) ;;
         '# CONFIG_WIREGUARD_DEBUG is not set') options+=(--disable WIREGUARD_DEBUG) ;;
@@ -107,5 +114,5 @@ done < "$fragment"
 bash "$tree/scripts/config" --file "$cfg" "${options[@]}"
 make -C "$tree" O="$out" "$@" olddefconfig
 verify "$cfg"
-project "$cfg" > "$tmp/prior"
+project "$cfg" prepared > "$tmp/prior"
 cmp -- "$tmp/dm" "$tmp/prior"
