@@ -1,5 +1,8 @@
-9fb47ba3402b0b9cb7cbf4708317cf708673c7f7c822083c15692a5d3d733c15  sound/soc/qcom/qdsp6/uke-fs19xx-pal-runtime.c
-27ddb1e1bc9e89f37928b45ff40da209797040ac1fecde12a989c8d4cd6a4eae  sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+6d2b623543f1c5466f8eb4453194414c69e8cda96961324862acaf91b8b25a23  sound/soc/qcom/qdsp6/uke-fs19xx-pal-runtime.c
+85ba86b659218b09ff85175a236a7a46bec2a85b946e26ed1459378f6338c4f2  sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+15024b46231de8c0a4655f6c7e7eba940b9a27a6bcad478d355107877c9cfd2d  sound/soc/qcom/qdsp6/uke-fs19xx-readback.c
+81bd8199d5658c56acf96fe28a2f8febf3b07cd79e6661990be1c2e3888019d1  sound/soc/qcom/qdsp6/uke-fs19xx-readback.h
+b5b929d36d2836759aa831c6a1f7b5209e9f40d3b2e7c49e5b42d6e85b32b249  sound/soc/qcom/qdsp6/uke-fs19xx-enable-control.h
 7dabe643e8efb511bdba8e67d34f3b6f50a1120664e37638e328575e19f402bb  sound/soc/qcom/qdsp6/uke_fs19xx_pal.rs
 df5b1487a67511e58c892cd16ff8074f1de98d94c688070e8434ec4d9d4707cf  sound/soc/qcom/qdsp6/uke_fs19xx_pal_fields.rs
-ad21dd2d8f265a7cd8f497b614831fbf2bb73acd98690543f5e21c5ef9be240b  sound/soc/qcom/qdsp6/uke_fs19xx_pal_input.rs
+a53471f013f20b47f11766f1d153068b324004e6c7a2c649c6c65587fb7eb274  sound/soc/qcom/qdsp6/uke_fs19xx_pal_input.rs

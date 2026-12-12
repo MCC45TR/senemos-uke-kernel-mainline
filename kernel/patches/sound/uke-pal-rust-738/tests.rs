@@ -117,3 +117,50 @@ fn packet_and_fault_handling() {
     // SAFETY: The fixture uses synthetic data and no transport or device.
     unsafe { exercise_prepare() };
 }
+
+#[test]
+fn compare_whole_model_tuples_in_place() {
+    let mut preset = [0u8; 5360];
+    let mut host = records(VALUES);
+    for (i, word) in VALUES.iter().enumerate() {
+        let at = 2744 + i * 588 + 244;
+        preset[at..at + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    let classify = |masks: &[u32; 4], source: &[u8; 96], coil: &[u8; 96]| {
+        // SAFETY: The three arrays and preset are immutable and correctly sized.
+        unsafe {
+            input::uke_fs19xx_pal_model(
+                masks.as_ptr(),
+                source.as_ptr(),
+                preset.as_ptr(),
+                coil.as_ptr(),
+            )
+        }
+    };
+    let mut coil = records(VALUES);
+    for lane in coil.chunks_exact_mut(24) {
+        lane[4..].fill(0x5a);
+    }
+    assert_eq!(classify(&MASKS, &host, &coil), 4);
+    for i in 0..4 {
+        let mut reordered = VALUES;
+        reordered.swap(i, (i + 1) % 4);
+        assert_eq!(classify(&MASKS, &host, &records(reordered)), 1);
+        let mut masks = MASKS;
+        masks.swap(i, (i + 1) % 4);
+        assert_eq!(classify(&masks, &host, &coil), 0);
+        let mut different = VALUES;
+        different[i] ^= 1;
+        if different[i] > 0x32000 {
+            different[i] = 0x31fff;
+        }
+        let changed = records(different);
+        assert_eq!(classify(&MASKS, &changed, &coil), 3);
+        assert_eq!(classify(&MASKS, &changed, &changed), 2);
+        for pad in 4..24 {
+            host[24 * i + pad] = 0x7f;
+            assert_eq!(classify(&MASKS, &host, &coil), 0);
+            host[24 * i + pad] = 0;
+        }
+    }
+}

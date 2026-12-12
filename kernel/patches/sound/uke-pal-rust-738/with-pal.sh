@@ -14,7 +14,7 @@ candidate=$p/uke-fs19xx-pal-runtime.c
 encoder=$p/uke_fs19xx_pal.rs
 fields=$p/uke_fs19xx_pal_fields.rs
 reader=$p/uke_fs19xx_pal_input.rs
-live=$p/uke-fs19xx-runtime.c
+changed=("$p"/uke-fs19xx-{runtime.c,readback.c,readback.h,enable-control.h})
 (cd "$assets"; sha256sum --quiet --strict -c SHA256SUMS)
 sha256sum --strict -c "$assets/preimages.sha256"
 grep -Eq '^snd-q6apm-y .* uke-fs19xx-runtime\.o( |$)' "$p/Makefile"
@@ -23,14 +23,14 @@ for path in "$candidate" "$encoder" "$reader" "$fields"; do
     [[ ! -e $path && ! -L $path ]]
 done
 scratch=$(mktemp -d)
-[[ -f $live && ! -L $live ]]
+for path in "${changed[@]}"; do [[ -f $path && ! -L $path ]]; done
 cp -p "$p/Makefile" "$scratch/Makefile"
-cp -p "$live" "$scratch/original.c"
+cp -p "${changed[@]}" "$scratch/"
 restore() {
     local result=$?
     trap - EXIT
     rm -f -- "$candidate" "$encoder" "$reader" "$fields" || result=1
-    cp -p "$scratch/original.c" "$live" || exit 1
+    cp -p "$scratch"/uke-fs19xx-* "$p/" || result=1
     cp -p "$scratch/Makefile" "$p/Makefile" || exit 1
     sha256sum --strict -c "$assets/preimages.sha256" || result=1
     rm -rf -- "$scratch"
@@ -39,6 +39,8 @@ restore() {
 trap restore EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+git apply --check --whitespace=error "$assets/input.patch"
+git apply --whitespace=error "$assets/input.patch"
 mkdir -p "$scratch/$p"
 cp "$p/uke-fs19xx-runtime.c" "$scratch/$p/"
 (cd "$scratch"; git apply --check --whitespace=error "$assets/prepare.patch"
@@ -47,11 +49,9 @@ install -m644 "$scratch/$p/uke-fs19xx-runtime.c" "$candidate"
 install -m644 "$assets/uke_fs19xx_pal.rs" "$encoder"
 install -m644 "$assets/uke_fs19xx_pal_input.rs" "$reader"
 install -m644 "$assets/uke_fs19xx_pal_fields.rs" "$fields"
-git apply --check --whitespace=error "$assets/input.patch"
-git apply --whitespace=error "$assets/input.patch"
 cat >> "$p/Makefile" <<'KBUILD'
 
-# Only the aggregate format check is part of the shipping module.
+# Both read-only checks are part of the shipping module.
 snd-q6apm-$(CONFIG_RUST) += uke_fs19xx_pal_input.o
 
 # Neither of these objects is installed.

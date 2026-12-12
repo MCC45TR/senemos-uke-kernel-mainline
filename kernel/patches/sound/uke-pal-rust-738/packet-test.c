@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "uke-fs19xx-protocol.h"
+#include "uke-fs19xx-readback.h"
+typedef uint64_t uke_fs_generation;
 
 typedef uint32_t u32;
 typedef uint8_t u8;
@@ -12,6 +14,8 @@ struct q6apm_fs19xx {
 	void *owner;
 	bool removing, lock, admitted;
 	u8 pal_attempted;
+	uke_fs_generation model_generation;
+	u32 model_match;
 };
 struct q6apm { struct q6apm_fs19xx *fs19xx; };
 struct q6apm_graph { struct q6apm *apm; void *ar_graph; };
@@ -139,23 +143,164 @@ static void reset_fixture(void)
 
 /* Model just the control's lock and visibility boundary. */
 struct snd_soc_component { struct q6apm *dev; };
-struct snd_kcontrol { struct snd_soc_component *chip; };
+struct snd_kcontrol { struct snd_soc_component *chip; unsigned long private_value; };
 struct snd_ctl_elem_value {
-	struct { struct { unsigned int item[1]; } enumerated; } value;
+	struct { struct { unsigned int item[1]; } enumerated; struct { long value[9]; } integer; } value;
 };
 static bool rawio;
-static struct { bool faulted; } fs19xx_guard;
+static struct { bool faulted; int mode; uke_fs_generation generation; } fs19xx_guard;
 #define snd_kcontrol_chip(k) ((k)->chip)
 #define dev_get_drvdata(d) (d)
 #define capable(cap) rawio
 #define spin_lock_irqsave(lock, flags) ((flags) = 1)
 #define spin_unlock_irqrestore(lock, flags) assert((flags) == 1)
 #include "input.inc"
+#include "observe.inc"
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define uke_fs_guard_running(g) ((g)->mode == 2 && !(g)->faulted)
+
+static u8 wire[120];
+static unsigned int reads;
+static bool change_generation;
+
+static int q6apm_fs19xx_read_prediction(struct q6apm *a, struct uke_rb_prediction *out)
+{
+	assert(a == &apm);
+	memset(out, 0, sizeof(*out));
+	return 0;
+}
+
+static struct uke_rb_envelope begin_coil(struct uke_rb_query *q)
+{
+	u8 request[UKE_RB_COIL_REQUEST_BYTES];
+
+	assert(!uke_rb_begin(q, 77, 123, UKE_RB_RX_COIL, request, sizeof(request)));
+	return (struct uke_rb_envelope) {
+		.header_words = 6, .packet_bytes = 140, .source_domain = 2,
+		.destination_domain = 3, .source_port = 1, .destination_port = 77,
+		.token = 123, .opcode = UKE_RB_GET_REPLY,
+	};
+}
+
+static int q6apm_fs19xx_read_coil(struct q6apm *a, struct uke_rb_coil *out,
+				  const struct uke_fs19xx_state *staged)
+{
+	struct uke_rb_query q;
+	struct uke_rb_envelope h = begin_coil(&q);
+
+	reads++;
+	assert(a == &apm && staged == &fs.data);
+	assert(uke_rb_observe(&q, &h, wire, 116, staged) && !q.pending);
+	*out = q.temperature.coil;
+	if (change_generation)
+		fs19xx_guard.generation++;
+	return q.error;
+}
+
+#include "model.inc"
+static void expect_match(unsigned int expected)
+{
+	struct snd_soc_component component = { &apm };
+	struct snd_kcontrol ctl = { .chip = &component };
+	struct snd_ctl_elem_value value = {};
+	unsigned int before = reads;
+
+	assert(!fs19xx_model_get(&ctl, &value));
+	assert(value.value.enumerated.item[0] == expected);
+	assert(reads == before && !allocated && !sent && !oob && !fs.pal_attempted);
+}
+
+static void exercise_model(void)
+{
+	struct snd_soc_component component = { &apm };
+	struct snd_kcontrol ctl = { .chip = &component, .private_value = UKE_RB_RX_COIL };
+	struct snd_ctl_elem_value value = {};
+	struct uke_rb_query q;
+	struct uke_rb_envelope h;
+
+	reset_fixture();
+	fs.admitted = rawio = true;
+	fs.data.status = UKE_FS_RUNNING;
+	fs19xx_guard.mode = 2;
+	uke_rb_put(wire + 4, UKE_FS19XX_RX_IID);
+	uke_rb_put(wire + 8, UKE_RB_COIL_PARAMETER);
+	uke_rb_put(wire + 12, 96);
+	expect_match(0);
+	for (unsigned int mask = 0; mask < 16; mask++) {
+		for (int lane = 0; lane < 4; lane++) {
+			u32 staged = uke_rb_word(fs.data.re25 + 24 * lane);
+			u32 preset = 0x5000U + lane;
+			uke_rb_put(fs.data.tuning + 2988 + 588 * lane, preset);
+			uke_rb_put(wire + 20 + 24 * lane, mask & (1U << lane) ? staged : preset);
+			uke_rb_put(wire + 24 + 24 * lane, 102400U + lane);
+		}
+		assert(!fs19xx_temperature_get(&ctl, &value));
+		assert(value.value.integer.value[0] == 1);
+		for (int lane = 0; lane < 4; lane++)
+			assert(value.value.integer.value[lane + 1] == 102400 + lane);
+		expect_match(mask == 0 ? 3 : mask == 15 ? 2 : 1);
+	}
+	assert(reads == 16);
+	for (int i = 0; i < 4; i++)
+		uke_rb_put(fs.data.tuning + 2988 + 588 * i, uke_rb_word(fs.data.re25 + 24 * i));
+	assert(!fs19xx_temperature_get(&ctl, &value));
+	expect_match(4);
+	rawio = false;
+	expect_match(0);
+	rawio = true;
+	fs19xx_guard.faulted = true;
+	expect_match(0);
+	fs19xx_guard.faulted = false;
+	fs19xx_guard.generation++;
+	expect_match(0);
+	change_generation = true;
+	assert(!fs19xx_temperature_get(&ctl, &value));
+	assert(!value.value.integer.value[0]);
+	expect_match(0);
+	change_generation = false;
+	assert(!fs19xx_temperature_get(&ctl, &value));
+	expect_match(4);
+	uke_rb_put(wire + 16, 1);
+	assert(!fs19xx_temperature_get(&ctl, &value));
+	assert(!value.value.integer.value[0]);
+	expect_match(0);
+	uke_rb_put(wire + 16, 0);
+
+	h = begin_coil(&q);
+	h.token++;
+	assert(!uke_rb_observe(&q, &h, wire, 116, &fs.data) && q.pending);
+	assert(!q.temperature.coil.model_match);
+	h.token--;
+	h.packet_bytes += 4;
+	assert(uke_rb_observe(&q, &h, wire, 120, &fs.data) && !q.error);
+	assert(q.temperature.coil.model_match == 4);
+	for (int n = 0; n < 116; n++) {
+		h = begin_coil(&q);
+		h.packet_bytes = 24 + n;
+		assert(uke_rb_observe(&q, &h, wire, n, &fs.data) && q.error);
+		assert(!q.temperature.coil.model_match);
+	}
+	fs.data.re25[95] = 1;
+	assert(!fs19xx_temperature_get(&ctl, &value));
+	assert(value.value.integer.value[0] == 1);
+	expect_match(0);
+	fs.data.re25[95] = 0;
+	assert(!fs19xx_temperature_get(&ctl, &value));
+	expect_match(4);
+	fs.data.status = UKE_FS_READY;
+	expect_match(0);
+	fs.data.status = UKE_FS_RUNNING;
+	fs.removing = true;
+	expect_match(0);
+	fs.removing = false;
+	fs.owner = NULL;
+	expect_match(0);
+}
 
 static void expect_format(unsigned int expected)
 {
 	struct snd_soc_component component = { &apm };
-	struct snd_kcontrol ctl = { &component };
+	struct snd_kcontrol ctl = { .chip = &component };
 	struct snd_ctl_elem_value value;
 
 	memset(&value, 0xa5, sizeof(value));
@@ -208,6 +353,7 @@ void exercise_prepare(void)
 	const u8 *data = fs.data.re25;
 	const size_t len = sizeof(fs.data.re25);
 	exercise_input();
+	exercise_model();
 
 	reset_fixture();
 	reusable = false;
