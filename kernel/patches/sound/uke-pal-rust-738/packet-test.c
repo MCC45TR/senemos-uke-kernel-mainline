@@ -96,8 +96,10 @@ int uke_fs19xx_pal_check_send(struct q6apm *a, const struct gpr_pkt *pkt, u32 to
 		if (fail_send)
 			return -ETIMEDOUT;
 	} else if (h->param_size == 10) {
+		static const u8 expected_map[] = { 4, 0, 48, 0, 49, 0, 50, 0, 51, 0 };
+
 		assert(h->module_instance_id == 0x4960 && h->param_id == 0x0800108a);
-		assert(sent == 1 && body[0] == 4 && body[2] == 48 && body[5] == 51);
+		assert(sent == 1 && !memcmp(body, expected_map, sizeof(expected_map)));
 	} else if (h->param_size == 4) {
 		if (!uke_fs19xx_word(body))
 			disables++;
