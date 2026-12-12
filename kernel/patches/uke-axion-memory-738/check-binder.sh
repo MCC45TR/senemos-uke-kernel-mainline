@@ -21,6 +21,11 @@ verify_restore() {
 }
 bash "$here/with-axion.sh" "$tmp" sha256sum -c --strict --quiet "$here/binder-android.sha256"
 verify_restore
+[[ ! -v UKE_AXION_PREPARED_KCONFIG ]]
+bash "$here/with-axion.sh" "$tmp" env bash -eu -c '
+    [[ $UKE_AXION_PREPARED_KCONFIG == 1 && -s drivers/staging/android/Kconfig ]]'
+[[ ! -v UKE_AXION_PREPARED_KCONFIG ]]
+verify_restore
 if [[ ${2:-} == --check-uapi ]]; then
     # Compile against the exact UAPI staged for this build. No test executable
     # or header is installed on the tablet.

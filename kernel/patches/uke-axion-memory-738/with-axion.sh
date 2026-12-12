@@ -39,4 +39,6 @@ sha256sum --strict --quiet -c "$here/binder-android.sha256"
 sha256sum --strict --quiet -c "$here/fuse-enabled.sha256"
 sha256sum --strict --quiet -c "$here/ashmem-android.sha256"
 install -m644 "$here/uke-vold.h" fs/crypto/
-"$@"
+# Only consumers inside this wrapper resolve their reference on the tree
+# where staging/android/Kconfig exists. Never export this to later checks.
+UKE_AXION_PREPARED_KCONFIG=1 "$@"

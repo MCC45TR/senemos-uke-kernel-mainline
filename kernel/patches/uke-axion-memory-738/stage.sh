@@ -24,3 +24,17 @@ install -m644 "$here/axion-uke-20261208-gms.json" "$here/select-profile.sh" "$bo
 mv -- "$image/prepare-android-device-mapper.sh" "$image/prepare-android-device-mapper-base.sh"
 install -m644 "$here/axion.config" "$image/"
 install -m755 "$here/axion-config.sh" "$image/prepare-android-device-mapper.sh"
+
+# The inner boot check has seen the new Kconfig default. The historical
+# check runs after the source wrapper has restored the previous Kconfig.
+work=$(mktemp -d)
+trap 'find "$work" -depth -delete' EXIT
+cat "$image/axion.config" >"$work/input"
+printf '%s\n' CONFIG_QUOTA_TREE=y CONFIG_DM_VERITY_FEC=y CONFIG_DM_SNAPSHOT=m \
+    CONFIG_DM_DEFAULT_KEY=m >>"$work/input"
+mapper=$image/prepare-android-device-mapper.sh
+bash "$mapper" --project "$work/input" >"$work/historical"
+UKE_AXION_PREPARED_KCONFIG=1 bash "$mapper" --project "$work/input" >"$work/prepared"
+[[ $(grep -Fxc '# CONFIG_ASHMEM is not set' "$work/prepared") == 1 ]]
+if grep -Eq 'CONFIG_(ASHMEM|MEMFD_ASHMEM_SHIM)' "$work/historical"; then exit 1; fi
+sed '/^# CONFIG_ASHMEM is not set$/d' "$work/prepared" | cmp - "$work/historical"

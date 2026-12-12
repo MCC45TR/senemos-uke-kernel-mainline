@@ -75,7 +75,14 @@ verify() {
 }
 if [[ $# == 2 && $1 == --verify ]]; then verify "$2"; exit; fi
 if [[ $# == 2 && $1 == --project ]]; then
-    project "$2" | bash "$base" --project /dev/stdin
+    # The embedded boot checker regenerates its reference *inside* the
+    # overlay. The later RPM check compares the restored, original tree.
+    case ${UKE_AXION_PREPARED_KCONFIG-} in
+        1) phase=prepared ;;
+        '') phase=historical ;;
+        *) exit 2 ;;
+    esac
+    project "$2" "$phase" | bash "$base" --project /dev/stdin
     exit
 fi
 [[ $# -ge 2 ]]
