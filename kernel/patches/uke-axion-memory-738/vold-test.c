@@ -16,6 +16,8 @@ static const void *memchr_inv(const void *ptr, int c, size_t n)
 	}
 	return NULL;
 }
+#define HKDF_CONTEXT_KEY_IDENTIFIER_FOR_RAW_KEY 1
+#define HKDF_CONTEXT_KEY_IDENTIFIER_FOR_HW_WRAPPED_KEY 8
 #include "uke-vold.h"
 
 int main(void)
@@ -28,6 +30,8 @@ int main(void)
 	struct fscrypt_add_key_arg good = a;
 	unsigned int i;
 
+	assert(uke_wrapped_id_context(true) == 1);
+	assert(uke_wrapped_id_context(false) == 8);
 	assert(uke_vold_key_flags(&a, false) == -EINVAL);
 	assert(!memcmp(&a, &good, sizeof(a)));
 	for (i = 0; i < 6; i++) {

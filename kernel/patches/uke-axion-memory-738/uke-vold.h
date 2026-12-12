@@ -21,11 +21,23 @@ static inline int uke_vold_key_flags(struct fscrypt_add_key_arg *arg,
 	    memchr_inv(arg->__reserved, 0, last * sizeof(arg->__reserved[0])))
 		return -EINVAL;
 
-	/* Only normalize the ABI. Keep the upstream HKDF contexts, hardware
+	/* Only normalize the ABI. Keep the upstream hardware
 	 * secret derivation, key sizes, permissions and key wiping intact.
 	 */
 	arg->flags = FSCRYPT_ADD_KEY_FLAG_HW_WRAPPED;
 	arg->__reserved[last] = 0;
 	return 0;
+}
+
+/*
+ * Android common 7167ec4a7600, fs/crypto/keyring.c. Old vold derives
+ * identifiers from the hardware-derived secret with HKDF info byte 1.
+ * This affects identifiers only. Key material never leaves the ICE path
+ * for contents encryption. Native wrapped requests retain their own domain.
+ */
+static inline unsigned char uke_wrapped_id_context(bool android_compat)
+{
+	return android_compat ? HKDF_CONTEXT_KEY_IDENTIFIER_FOR_RAW_KEY :
+				HKDF_CONTEXT_KEY_IDENTIFIER_FOR_HW_WRAPPED_KEY;
 }
 #endif

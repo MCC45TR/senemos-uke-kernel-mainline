@@ -1,3 +1,22 @@
+--- a/fs/crypto/fscrypt_private.h
++++ b/fs/crypto/fscrypt_private.h
+@@ -508,6 +508,7 @@
+ 	 * support newer functionality such as hardware-wrapped keys.
+ 	 */
+ 	bool			is_hw_wrapped;
++	bool			uke_android_wrapped;
+ 
+ 	/*
+ 	 * Size of the key in bytes.  This remains set even if ->bytes was
+@@ -555,6 +556,8 @@
+  *	wiped, and the key can no longer be used to unlock inodes.
+  */
+ struct fscrypt_master_key {
++	/* Immutable across incomplete removal and re-addition. */
++	bool				mk_uke_android_wrapped;
+ 
+ 	/*
+ 	 * Link in ->s_master_keys->key_hashtable.
 --- a/fs/crypto/keyring.c
 +++ b/fs/crypto/keyring.c
 @@ -21,12 +21,15 @@
@@ -16,10 +35,43 @@
  
  /* The master encryption keys for a filesystem (->s_master_keys) */
  struct fscrypt_keyring {
-@@ -739,6 +742,18 @@
+@@ -423,6 +426,7 @@
+ 	init_rwsem(&mk->mk_sem);
+ 	refcount_set(&mk->mk_struct_refs, 1);
+ 	mk->mk_spec = *mk_spec;
++	mk->mk_uke_android_wrapped = secret->uke_android_wrapped;
+ 
+ 	INIT_LIST_HEAD(&mk->mk_users);
+ 
+@@ -459,6 +463,12 @@
+ {
+ 	int err;
+ 
++	/* The old Android identifier is in a shared context. Never let a
++	 * normal key claim or resurrect an Android key, or vice versa.
++	 */
++	if (mk->mk_uke_android_wrapped != secret->uke_android_wrapped)
++		return -EKEYREJECTED;
++
+ 	/*
+ 	 * For v2 policy keys (FSCRYPT_KEY_SPEC_TYPE_IDENTIFIER): If the current
+ 	 * user is already in ->mk_users, then there's nothing to do.
+@@ -559,8 +569,8 @@
+ 			 * different key identifiers by deriving their key
+ 			 * identifiers using different KDF contexts.
+ 			 */
+-			keyid_kdf_ctx =
+-				HKDF_CONTEXT_KEY_IDENTIFIER_FOR_HW_WRAPPED_KEY;
++			keyid_kdf_ctx = uke_wrapped_id_context(
++				secret->uke_android_wrapped);
+ 		}
+ 		fscrypt_init_hkdf(&secret->hkdf, kdf_key, kdf_key_size);
+ 		/*
+@@ -739,6 +749,20 @@
  	if (!valid_key_spec(&arg.key_spec))
  		return -EINVAL;
  
++	memset(&secret, 0, sizeof(secret));
 +	/* Only an identified Uke, inline-encrypted F2FS and a privileged
 +	 * direct-key request may use the old Android flag position.
 +	 */
@@ -30,8 +82,18 @@
 +					       capable(CAP_SYS_ADMIN));
 +		if (err)
 +			return err;
++		secret.uke_android_wrapped = true;
 +	}
 +
  	if (memchr_inv(arg.__reserved, 0, sizeof(arg.__reserved)))
  		return -EINVAL;
  
+@@ -751,8 +775,6 @@
+ 	    !capable(CAP_SYS_ADMIN))
+ 		return -EACCES;
+ 
+-	memset(&secret, 0, sizeof(secret));
+-
+ 	if (arg.flags) {
+ 		if (arg.flags & ~FSCRYPT_ADD_KEY_FLAG_HW_WRAPPED)
+ 			return -EINVAL;

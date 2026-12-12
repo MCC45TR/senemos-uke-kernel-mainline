@@ -12,6 +12,7 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 cd "$tree"
 echo '76a90751430e2edea6a291e84a3fdbb16110918d015903fbeb22638705abc84c  fs/crypto/keyring.c' | sha256sum -c --strict --quiet
 [[ ! -e fs/crypto/uke-vold.h ]]
+echo "aea981991fe3bd213c271de70e432a79b8fb5b093053644d31e12e39dd7295e5  fs/crypto/fscrypt_private.h" | sha256sum -c --strict --quiet
 git apply --check --whitespace=error-all "$here/vold.patch"
 git apply --whitespace=error-all "$here/vold.patch"
 cleanup() {
