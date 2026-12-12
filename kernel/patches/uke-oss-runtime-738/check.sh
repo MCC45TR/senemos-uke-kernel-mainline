@@ -107,3 +107,4 @@ check_source pen
     cat game.inc
 } > "$tmp/game.c"
 check_source game
+bash ./test-hall.sh "$root"

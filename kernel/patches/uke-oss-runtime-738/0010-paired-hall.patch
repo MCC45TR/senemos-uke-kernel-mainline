@@ -1,0 +1,44 @@
+diff --git a/drivers/input/misc/qcom-smp2p-switch.c b/drivers/input/misc/qcom-smp2p-switch.c
+--- a/drivers/input/misc/qcom-smp2p-switch.c
++++ b/drivers/input/misc/qcom-smp2p-switch.c
+@@ -30,7 +30,7 @@
+ 	int closed_irq;
+ };
+ 
+-static int smp2p_switch_read(struct smp2p_switch *sw)
++static int smp2p_switch_read_pair(struct smp2p_switch *sw)
+ {
+ 	bool open, closed;
+ 	int ret;
+@@ -47,7 +47,19 @@
+ 	return closed;
+ }
+ 
+-/* Firmware may leave its paired event entry at00 until the cover moves.
++static int smp2p_switch_read(struct smp2p_switch *sw)
++{
++	int state = smp2p_switch_read_pair(sw);
++
++	/*
++	 * The two IRQ levels come from separate reads of one SMEM word.
++	 * A transition in between can yield 00 or 11 and consume the only
++	 * rising edge. Retry once without waiting or resampling the GPIO.
++	 */
++	return state == -EAGAIN ? smp2p_switch_read_pair(sw) : state;
++}
++
++/* Firmware may leave its paired event entry at 00 until the cover moves.
+  * Borrow the board-declared physical input only for this initial sample;
+  * retain its direction and release it before reporting. IRQs stay remote.
+  */
+@@ -86,6 +98,10 @@
+ 		ret = state == next ? state : -EAGAIN;
+ put:
+ 	gpiod_put(gpio);
++	/* A remote state published during debounce takes precedence. */
++	state = smp2p_switch_read(sw);
++	if (state >= 0)
++		return state;
+ 	return ret;
+ }
+ 
