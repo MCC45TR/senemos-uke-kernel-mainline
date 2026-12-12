@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#[path = "uke_fs19xx_pal.rs"]
+mod pal;
+
+extern "C" {
+    fn exercise_prepare();
+}
+
+const MASKS: [u32; 4] = [2, 1, 8, 4];
+const VALUES: [u32; 4] = [0x2000, 0x12345, 0x27381, 0x32000];
+
+fn records(values: [u32; 4]) -> [u8; 96] {
+    let mut src = [0; 96];
+    for (i, v) in values.iter().enumerate() {
+        src[i * 24..i * 24 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    src
+}
+
+fn check(masks: [u32; 4], input: [u8; 96], expected: Option<[u32; 4]>) {
+    let mut src = [0x27; 98];
+    let mut dst = [0xa5; 42];
+    src[1..97].copy_from_slice(&input);
+    let before = src;
+    let mut attempted = 0;
+    // SAFETY: Inputs are valid, destinations are disjoint and both byte
+    // buffers have one extra byte at each end to check for overruns.
+    let ok = unsafe {
+        pal::uke_fs19xx_pal_encode(
+            masks.as_ptr(),
+            src[1..].as_ptr(),
+            dst[1..].as_mut_ptr(),
+            &mut attempted,
+        )
+    };
+    assert_eq!(src, before);
+    assert_eq!(ok, expected.is_some());
+    assert_eq!(attempted, u8::from(ok));
+    let mut reference = [0xa5; 42];
+    if let Some(values) = expected {
+        reference[1..41].fill(0);
+        reference[3] = 4;
+        for (i, v) in values.iter().enumerate() {
+            let start = 9 + 8 * i;
+            reference[start..start + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    assert_eq!(dst, reference);
+}
+
+#[test]
+fn preserve_ordinals_and_reject_relabeling() {
+    let mut permutations = 0;
+    for a in 0..4 {
+        for b in 0..4 {
+            for c in 0..4 {
+                for d in 0..4 {
+                    let indices = [a, b, c, d];
+                    let labels = indices.map(|i| MASKS[i]);
+                    check(labels, records(VALUES), (labels == MASKS).then_some(VALUES));
+                    if labels.iter().fold(0, |acc, v| acc | *v) == 15 {
+                        let values = indices.map(|i| VALUES[i]);
+                        check(MASKS, records(values), Some(values));
+                        permutations += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(permutations, 24);
+}
+
+#[test]
+fn reject_before_first_write() {
+    for i in 0..4 {
+        for invalid in [0, 0x1fff, 0x32001, 0x80000000, u32::MAX] {
+            let mut values = VALUES;
+            values[i] = invalid;
+            check(MASKS, records(values), None);
+        }
+        for j in 4..24 {
+            let mut src = records(VALUES);
+            src[i * 24 + j] = 1;
+            check(MASKS, src, None);
+        }
+        for invalid in [0, 3, 16, u32::MAX] {
+            let mut masks = MASKS;
+            masks[i] = invalid;
+            check(masks, records(VALUES), None);
+        }
+    }
+}
+
+#[test]
+fn no_retry_with_a_new_destination() {
+    let src = records(VALUES);
+    for mut attempted in [1, 2, u8::MAX] {
+        let mut dst = [0xaa; 40];
+        // SAFETY: All four fixed-size regions are separate and live.
+        let ok = unsafe {
+            pal::uke_fs19xx_pal_encode(MASKS.as_ptr(), src.as_ptr(), dst.as_mut_ptr(), &mut attempted)
+        };
+        assert!(!ok);
+        assert_eq!(dst, [0xaa; 40]);
+    }
+}
+
+#[test]
+fn packet_and_fault_handling() {
+    // SAFETY: The fixture uses synthetic data and no transport or device.
+    unsafe { exercise_prepare() };
+}
