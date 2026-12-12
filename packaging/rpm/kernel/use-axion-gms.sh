@@ -15,6 +15,19 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 output=$(realpath -m -- "$7")
 work=$(mktemp -d -- "$output.work.XXXXXXXX")
 trap 'find "$work" -depth -delete' EXIT
+# The first-stage generator and module verifier must agree on the profile.
+# Check the already composed source, never roll back a newer producer layer.
+layers=$here/../../../kernel/patches
+name=uke-axion-memory-738
+(cd "$layers/$name"; sha256sum --check --strict --quiet SHA256SUMS)
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='u+rwX,go+rX,go-w' \
+    -C "$layers" -cJf "$work/layer.tar.xz" "$name"
+layer=$(sha256sum < "$work/layer.tar.xz" | cut -d ' ' -f1)
+if [[ $(grep -Fc ' "%{SOURCE647}" | sha256sum -c --strict' "$1") != 1 ]] ||
+   ! grep -Fxq "echo $layer \"%{SOURCE647}\" | sha256sum -c --strict" "$1"; then
+    echo "Cumulative Source647 differs from the local Android first-stage producer" >&2
+    exit 1
+fi
 bash "$here/prepare-axion-inputs.sh" "$2" "$3" "$4" "$5" "$6" "$work/inputs"
 result=$work/result
 mkdir -p "$result"/{SPECS,SOURCES}
@@ -91,8 +104,8 @@ awk -v tools="$tools" -v input="$input" -v archive="$archive" -v child="$4" -v r
     }
 ' "$1" > "$spec"
 if grep -Eq 'UKE_UNIFIED_AXION_INPUT_DIR|axionos-2.9-20261123-uke|uke-unified-axion-inputs[.]tar|c6087a6faf948557' "$spec"; then exit 1; fi
-jq --arg parent "$(digest "$1")" --arg rendered "$(digest "$spec")" --arg tools "$tools" \
-    '. + {parent_spec_sha256:$parent,rendered_spec_sha256:$rendered,source529_sha256:$tools}' \
+jq --arg parent "$(digest "$1")" --arg rendered "$(digest "$spec")" --arg tools "$tools" --arg layer "$layer" \
+    '. + {parent_spec_sha256:$parent,rendered_spec_sha256:$rendered,source529_sha256:$tools,source647_sha256:$layer}' \
     "$work/inputs/inputs.json" > "$result/inputs.json"
 mv -T --no-clobber "$result" "$output"
 [[ ! -e $result ]]

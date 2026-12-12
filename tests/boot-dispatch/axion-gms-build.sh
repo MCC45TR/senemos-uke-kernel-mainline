@@ -4,7 +4,9 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
-[[ $# == 5 ]] || { echo "Usage: $0 AVBTOOL SPEC SOURCES GMS_STOCK GMS_FIRST_STAGE" >&2; exit 2; }
+negative=false
+if [[ ${1:-} == --reject-older-stage ]]; then negative=true; shift; fi
+[[ $# == 5 ]] || { echo "Usage: $0 [--reject-older-stage] AVBTOOL SPEC SOURCES GMS_STOCK GMS_FIRST_STAGE" >&2; exit 2; }
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 repo=$(realpath -e -- "$here/../..")
 rpm=$repo/packaging/rpm/kernel
@@ -33,6 +35,9 @@ render() {
 render "$parent" a
 render "$parent" b
 diff -qr a b
+sed '/"%{SOURCE647}" | sha256sum/s/^echo /echo x/' "$parent" > stale
+if render stale rejected 2>error || [[ -e rejected ]]; then exit 1; fi
+grep -Fq 'Cumulative Source647 differs' error
 sed '/^Source529:/d' "$parent" > no-anchor
 if render no-anchor rejected || [[ -e rejected ]]; then exit 1; fi
 spec=$(realpath a/SPECS/*.spec)
@@ -95,6 +100,15 @@ if grep -Eq 'link-unified-image.sh|build-axion-first-stage.sh|compose-unified' "
 if bash tools/stage.sh proof shared >repeat 2>&1; then exit 1; fi
 cmp "$profile" shared/boot/initramfs/android/axion-uke-20261208-gms.json
 payload=$first/first-stage.cpio.gz
+if "$negative"; then
+    jq -e '.profile_id=="axionos-2.9-20261208-gms-uke" and (.first_stage_module_names|length)==37' \
+        "$first/android-ramdisk.json" >/dev/null
+    if bash tools/first-stage-header.sh "$profile" "$first/android-ramdisk.json" "$payload" "$release" >bad 2>&1; then
+        exit 1
+    fi
+    echo 'GMS recipe and install checks passed. Rejected stale producer and older 37-module payload.'
+    exit 0
+fi
 bash tools/first-stage-header.sh "$profile" "$first/android-ramdisk.json" "$payload" "$release" > header
 grep -q 'expected_modules{' header
 for edit in '.first_stage_module_names|=reverse' 'del(.first_stage_module_names[-1])' \
