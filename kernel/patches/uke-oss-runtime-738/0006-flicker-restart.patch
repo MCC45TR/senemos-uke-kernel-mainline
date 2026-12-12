@@ -1,0 +1,36 @@
+diff --git a/drivers/media/common/camera_demand.rs b/drivers/media/common/camera_demand.rs
+--- a/drivers/media/common/camera_demand.rs
++++ b/drivers/media/common/camera_demand.rs
+@@ -146,7 +146,8 @@
+     /// Keep the last applied setting until the new waveform is qualified.
+     pub fn discontinuity(&mut self) {
+         if let Some(detector) = &mut self.detector {
+-            detector.reset_epoch();
++            // A failed shutter update must not cross an SSC epoch.
++            detector.reset();
+         }
+     }
+ 
+@@ -161,7 +162,7 @@
+         let stream = self.streams[slot];
+         if stream.needs_samples() {
+             let frequency = stream.shutter_frequency(self.confirmed());
+-            if self.applied[slot] != frequency {
++            if frequency.is_some() && self.applied[slot] != frequency {
+                 device.set_shutter_frequency(camera, frequency)?;
+                 self.applied[slot] = frequency;
+             }
+@@ -189,7 +190,12 @@
+             device.start_samples().map_err(ChangeError::Device)?;
+         }
+ 
+-        let frequency = next.shutter_frequency(self.confirmed());
++        // Repeating Auto while the detector recovers must not clear a working shutter.
++        let frequency = if old.needs_samples() && next.needs_samples() {
++            self.confirmed().or(self.applied[slot])
++        } else {
++            next.shutter_frequency(self.confirmed())
++        };
+         if next.streaming
+             && (!old.streaming || old.mode != next.mode || self.applied[slot] != frequency)
+         {

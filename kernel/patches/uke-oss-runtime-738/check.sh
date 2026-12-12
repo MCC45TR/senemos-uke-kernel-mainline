@@ -67,3 +67,4 @@ sed -e '/^struct nvt_uke_touch {/a unsigned contacts_active; bool candidate_vali
     -e '/puts("NT36532 checksum/r touch.inc' \
     "$root/native-generated/uke-detach-738/touch.c" >"$tmp/touch.c"
 check_source touch
+bash ./test-flicker.sh "$root"
