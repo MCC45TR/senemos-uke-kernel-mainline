@@ -21,3 +21,8 @@ bash "$assets/touch.sh" "$root"
 sed -n '/^static int uke_eusb2_generic_mode(/,/^}/p' "$root/drivers/usb/phy/phy-msm-snps-eusb2-uke.c" > "$temp/mode.inc"
 "${CC:-gcc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -I "$temp" "$assets/usb.c" -o "$temp/usb"
 "$temp/usb"
+grep -Fq "if (!graph || !ctx->data->uke_quad_inputs)" "$root/sound/soc/qcom/qdsp6/uke-speaker-quad-lpass.h"
+sed -n '/^static int uke_quad_prepare(/,/^}/p; /^static void uke_quad_shutdown(/,/^}/p; /^static int uke_quad_hw_params(/,/^}/p; /^static int uke_quad_trigger(/,/^}/p' \
+    "$root/sound/soc/qcom/qdsp6/uke-speaker-quad-lpass.h" > "$temp/surround.inc"
+"${CC:-gcc}" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -I "$temp" "$assets/surround.c" -o "$temp/surround"
+"$temp/surround"

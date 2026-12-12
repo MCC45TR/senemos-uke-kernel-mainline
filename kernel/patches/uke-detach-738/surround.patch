@@ -1,0 +1,70 @@
+diff --git a/sound/soc/qcom/qdsp6/uke-speaker-quad-lpass.h b/sound/soc/qcom/qdsp6/uke-speaker-quad-lpass.h
+index fbf1dd8..371eb50 100644
+--- a/sound/soc/qcom/qdsp6/uke-speaker-quad-lpass.h
++++ b/sound/soc/qcom/qdsp6/uke-speaker-quad-lpass.h
+@@ -30,7 +30,7 @@ static int uke_quad_mfc_apply(void *context, const unsigned int *map)
+ 	if (uke_quad_turn(map, 4) < 0)
+ 		return -EINVAL;
+ 	/* Idle requests are retained for prepare without starting a DSP graph. */
+-	if (!graph)
++	if (!graph || !ctx->data->uke_quad_inputs)
+ 		return 0;
+ 	if (!q6apm_fs19xx_graph(graph))
+ 		return -EOPNOTSUPP;
+@@ -112,18 +112,22 @@ static int uke_quad_prepare(struct snd_pcm_substream *substream, struct snd_soc_
+ {
+ 	struct q6apm_lpass_dai_data *data = dev_get_drvdata(dai->dev);
+ 	struct uke_quad_context context = { data, dai };
+-	int ret;
++	int channels, ret;
+ 
+ 	if (!uke_quad_target(dai))
+ 		return q6apm_lpass_dai_prepare(substream, dai);
+ 	guard(mutex)(&data->uke_quad_lock);
+-	ret = uke_surround_stream_channels(substream);
+-	if (ret < 0)
+-		return ret;
+-	data->uke_quad_inputs = ret;
++	/* A failed re-prepare must never reuse the previous channel layout. */
++	data->uke_quad_inputs = 0;
++	if (data->uke_quad_turn >= ARRAY_SIZE(uke_quad_sources))
++		return -EUCLEAN;
++	channels = uke_surround_stream_channels(substream);
++	if (channels < 0)
++		return channels;
+ 	ret = q6apm_lpass_dai_prepare(substream, dai);
+ 	if (ret < 0)
+ 		return ret;
++	data->uke_quad_inputs = channels;
+ 	/* Preserve the default prepare command stream exactly. In particular,
+ 	 * never repeat OUTPUT_MEDIA_FORMAT after graph_prepare, even at zero.
+ 	 * Non-default rotation uses the dedicated unity-matrix coefficient API. */
+@@ -131,6 +135,7 @@ static int uke_quad_prepare(struct snd_pcm_substream *substream, struct snd_soc_
+ 		return 0;
+ 	ret = uke_quad_mfc_apply(&context, uke_quad_sources[data->uke_quad_turn]);
+ 	if (ret < 0) {
++		data->uke_quad_inputs = 0;
+ 		q6apm_fs19xx_fault();
+ 		q6i2s_lpass_dai_shutdown(substream, dai);
+ 	}
+@@ -168,6 +173,7 @@ static int uke_quad_hw_params(struct snd_pcm_substream *substream,
+ 	if (!uke_quad_target(dai))
+ 		return q6dma_hw_params(substream, params, dai);
+ 	guard(mutex)(&data->uke_quad_lock);
++	data->uke_quad_inputs = 0;
+ 	return q6dma_hw_params(substream, params, dai);
+ }
+ 
+@@ -179,5 +185,12 @@ static int uke_quad_trigger(struct snd_pcm_substream *substream, int cmd,
+ 	if (!uke_quad_target(dai))
+ 		return q6apm_lpass_dai_trigger(substream, cmd, dai);
+ 	guard(mutex)(&data->uke_quad_lock);
++	/* Only a completed prepare may start this graph. Leave stop and
++	 * suspend available while an old stream is being torn down.
++	 */
++	if ((cmd == SNDRV_PCM_TRIGGER_START || cmd == SNDRV_PCM_TRIGGER_RESUME ||
++	     cmd == SNDRV_PCM_TRIGGER_PAUSE_RELEASE) &&
++	    (!data->graph[dai->id] || !data->uke_quad_inputs))
++		return -EPIPE;
+ 	return q6apm_lpass_dai_trigger(substream, cmd, dai);
+ }

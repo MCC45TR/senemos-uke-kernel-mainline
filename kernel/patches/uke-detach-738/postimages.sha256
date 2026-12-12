@@ -2,3 +2,4 @@
 7c5d3fc26adac14527424f4d2ba0afe9c08765f3a6924672afdb9ce39814706f  drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
 09953dcd934971c2059597e1ad66a524be5d6cf1b447d67dd77b8b85e50d9caa  sound/soc/qcom/uke-audio-card.c
 aa62ee0cb8a592eed025a686380938a3d4e5cef560982478b7d8c6f520a76a2e  drivers/usb/phy/phy-msm-snps-eusb2-uke.c
+7294c91b6b6cf59b5b80e681f18b7bbdaa028ace5a26acc123e37637c1892b24  sound/soc/qcom/qdsp6/uke-speaker-quad-lpass.h
