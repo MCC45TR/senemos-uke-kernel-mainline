@@ -38,6 +38,9 @@ jq -se --arg digest "$digest" --argjson size "$size" \
       (.first_stage_module_names as $m |
        ($m|type)=="array" and ($m|unique|length)==($m|length) and
        (["dm_mod","dm_verity","dm_default_key","dm_snapshot","qcom_ice","qcomtee","ufs_qcom",
-         "zram","tcp_bbr","erofs","fuse","system_heap"] - $m)==[]))
+         "zram","tcp_bbr","erofs","fuse","system_heap","qcom_stats","libcomposite",
+         "soundcore","snd","snd_seq_device","snd_rawmidi","usb_f_midi"] - $m)==[] and
+       ($m|index("snd_rawmidi")) < ($m|index("usb_f_midi")) and
+       ($m|index("libcomposite")) < ($m|index("usb_f_midi"))))
 ' "$2" >/dev/null
 echo 'AxionOS GMS kernel config and first-stage receipt match the pinned storage and memory profile.'

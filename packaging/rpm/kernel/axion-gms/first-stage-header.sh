@@ -39,7 +39,7 @@ cpio --quiet -i --to-stdout "$prefix/modules.load" < first.cpio > load
 # Preserve load order, including the pinned firmware, USB, memory and GMS groups.
 jq -er '(.firmware_filesystem_modules[],.usb.early_modules[],.memory_modules[],.android_runtime_modules[])
     | sub("[.]zst$";"")' "$profile" > required
-while IFS= read -r path; do grep -Fxq -- "$path" load; done < required
+tail -n +10 load | cmp - required
 awk -F/ '
     !/^kernel\/[A-Za-z0-9_.\/-]+[.]ko$/ || /\/\.\.?\/|\/\// {exit 1}
     {n=$NF; sub(/[.]ko$/, "", n); gsub(/-/, "_", n); print n}
@@ -52,7 +52,7 @@ jq -er --arg release "$release" '
     select(($names|length)<=64 and ($names|unique|length)==($names|length) and
         $names[0:9]==["dm_mod","dm_bufio","dm_verity","dm_snapshot","dm_default_key",
           "phy_qcom_qmp_ufs","qcom_ice","ufs_qcom","qcomtee"] and
-        (["erofs","fuse","system_heap","zram"]-$names)==[] and
+        (["erofs","fuse","system_heap","zram","qcom_stats","snd_rawmidi","usb_f_midi"]-$names)==[] and
         all($names[];test("^[A-Za-z0-9_]{1,55}$"))) |
     "#include <array>\n#include <string_view>\n" +
     "constexpr std::string_view expected_release = \($release | @json);\n" +

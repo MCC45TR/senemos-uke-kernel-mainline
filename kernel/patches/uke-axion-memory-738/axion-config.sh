@@ -19,6 +19,12 @@ project() {
             }
             if (!(key in wanted)) {print; next}
             if ($0!=wanted[key] || seen[key]++) exit 1
+            if (key=="CONFIG_NET_IP_TUNNEL" || key=="CONFIG_CRYPTO_LIB_CHACHA") {
+                print key "=m"
+                next
+            }
+            if (key ~ /^CONFIG_(HAVE_ARCH_USERFAULTFD_(WP|MINOR)|USERFAULTFD_RWP|PTE_MARKER_UFFD_WP|NET_UDP_TUNNEL|WIREGUARD_DEBUG|CRYPTO_LIB_CURVE25519(_GENERIC)?|CRYPTO_LIB_POLY1305(_ARCH)?|CRYPTO_LIB_CHACHA20POLY1305|USB_F_MIDI)$/)
+                next
             if (key=="CONFIG_UCLAMP_BUCKETS_COUNT") {
                 print "CONFIG_UCLAMP_BUCKETS_COUNT=5"
                 next
@@ -49,10 +55,13 @@ verify() {
             FS_ENCRYPTION_INLINE_CRYPT BLK_INLINE_ENCRYPTION SCSI_UFS_CRYPTO \
             MODULE_SIG_FORCE CRYPTO_XTS CRYPTO_CTS CRYPTO_AES QUOTA \
             PSI MEMCG LRU_GEN DAMON DAMON_PADDR UCLAMP_TASK UCLAMP_TASK_GROUP \
-            CPU_FREQ_GOV_SCHEDUTIL ENERGY_MODEL ZRAM_MULTI_COMP; do
+            CPU_FREQ_GOV_SCHEDUTIL ENERGY_MODEL ZRAM_MULTI_COMP CPU_IDLE CPU_IDLE_GOV_TEO \
+            ARM_PSCI_CPUIDLE ARM_PSCI_CPUIDLE_DOMAIN QCOM_RPMH QCOM_RPMHPD QCOM_AOSS_QMP \
+            PM_GENERIC_DOMAINS_SLEEP WQ_POWER_EFFICIENT_DEFAULT QCOM_SCM QCOM_TZMEM \
+            QCOM_TZMEM_MODE_SHMBRIDGE TEE TEE_DMABUF_HEAPS; do
         grep -Fxq "CONFIG_$required=y" "$1" || { echo "Missing $required" >&2; return 1; }
     done
-    for required in EROFS_FS FUSE_FS DMABUF_HEAPS_SYSTEM DM_VERITY DM_SNAPSHOT DM_DEFAULT_KEY QCOMTEE QCOM_INLINE_CRYPTO_ENGINE ZRAM TCP_CONG_BBR; do
+    for required in QCOM_STATS USB_LIBCOMPOSITE USB_CONFIGFS SND SND_RAWMIDI SND_SEQ_DEVICE EROFS_FS FUSE_FS DMABUF_HEAPS_SYSTEM DM_VERITY DM_SNAPSHOT DM_DEFAULT_KEY QCOMTEE QCOM_INLINE_CRYPTO_ENGINE ZRAM TCP_CONG_BBR; do
         grep -Fxq "CONFIG_$required=m" "$1" || { echo "Missing $required" >&2; return 1; }
     done
     project "$1" >/dev/null
@@ -88,6 +97,8 @@ while IFS= read -r setting; do
         'CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"')
             options+=(--set-str ANDROID_BINDER_DEVICES binder,hwbinder,vndbinder) ;;
         CONFIG_UCLAMP_BUCKETS_COUNT=20) options+=(--set-val UCLAMP_BUCKETS_COUNT 20) ;;
+        CONFIG_USB_F_MIDI=m) options+=(--module USB_F_MIDI) ;;
+        '# CONFIG_WIREGUARD_DEBUG is not set') options+=(--disable WIREGUARD_DEBUG) ;;
         CONFIG_*=y) name=${setting#CONFIG_}; options+=(--enable "${name%=y}") ;;
         '# CONFIG_F2FS_FS_LZ4HC is not set') options+=(--disable F2FS_FS_LZ4HC) ;;
         *) exit 2 ;;
