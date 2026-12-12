@@ -44,14 +44,18 @@ awk -v sha="$sha" -v name="$name" '
     /bash "\$wlan_pno_assets\/with-pno.sh"/ {
         print; print "        bash \"$fastrpc_ready_assets/with-ready.sh\" \"$PWD\" \\"; wrapper++; next
     }
-    /^retained_modules=\$axion_loadable$/ {
+    /^# RPM executes this phase in a fresh shell after the build and install[.]$/ {
         print
         print "oss_controller_assets=$PWD/native-generated/oss-738"
         print "(cd \"$oss_controller_assets\"; sha256sum -c --strict SHA256SUMS)"
-        print "bash \"$oss_controller_assets/controllers.sh\" --project-controllers \"$axion_installed/config\" >/dev/null"
-        print "LC_ALL=C sort \"$retained_modules\" \"$oss_controller_assets/modules.list\" > \"$oss_controller_assets/required.list\""
-        print "LC_ALL=C sort -cu \"$oss_controller_assets/required.list\""
-        print "retained_modules=$oss_controller_assets/required.list"
+        print "bash \"$oss_controller_assets/controllers.sh\" --project-controllers \"%{buildroot}/usr/lib/modules/%{krel}/config\" >/dev/null"
+        print "while IFS= read -r module; do"
+        print "    llvm-readelf -h \"%{_uke_out}/$module\" | grep -F AArch64"
+        print "    installed=\"%{buildroot}/usr/lib/modules/%{krel}/kernel/$module.zst\""
+        print "    test -s \"$installed\""
+        print "    [[ $(modinfo -F vermagic \"$installed\") == \"%{krel} \"* ]]"
+        print "    test -n \"$(modinfo -F signer \"$installed\")\""
+        print "done < \"$oss_controller_assets/modules.list\""
         modules++; next
     }
     /[.]publication [+=]+ \{wlan_pno_archive_sha256:/ {
