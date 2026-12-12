@@ -1,0 +1,37 @@
+--- a/packaging/rpm/kernel/with-unified-boot-proof.sh
++++ b/packaging/rpm/kernel/with-unified-boot-proof.sh
+@@ -20,23 +20,30 @@
+ link='make -C "$kernel" O="$out" "${release_args[@]}" -j"$jobs" Image'
+ proof='bash "$UKE_UNIFIED_PROOF_ASSETS/boot/image/build-unified-proof.sh" "$kernel" "$out" "$init" "$source_modules" "$release" "$jobs"'
+ selector="$tree/arch/arm64/kernel/uke-root-selector.h"
++snapshot=
+ shared_selector=
+ if [[ -v UKE_SHARED_ANDROID_BUILD_SOURCE ]]; then
++    # Save the Fedora root before adding Android. Link with the final
++    # non-empty INITRAMFS_SOURCE so Kconfig derives the same defaults.
++    export UKE_UNIFIED_FEDORA_SNAPSHOT=$scratch/fedora
++    snapshot='cp -a --reflink=auto -T -- "$init" "$UKE_UNIFIED_FEDORA_SNAPSHOT"'
++    proof='bash "$UKE_UNIFIED_PROOF_ASSETS/boot/image/build-unified-proof.sh" "$kernel" "$out" "$UKE_UNIFIED_FEDORA_SNAPSHOT" "$source_modules" "$release" "$jobs"'
+     shared_selector='install -m644 "$here/uke-root-selector.h" "$kernel/arch/arm64/kernel/uke-root-selector.h"'
+     printf '%s  %s\n' c9d89868ba59eb70d042bbb3f70f8c036a3b45004e9f82c2a2accd1bb7cde94d "$selector" |
+         sha256sum -c --strict --quiet -
+     cp -p -- "$selector" "$scratch/parent-selector.h"
+ fi
+ awk -v compile="$compile" -v device_mapper="$device_mapper" -v link="$link" -v proof="$proof" \
+-    -v shared_selector="$shared_selector" '
++    -v snapshot="$snapshot" -v shared_selector="$shared_selector" '
+     $0 == compile {print device_mapper; compiled++}
+     $0 == "if [[ $shared_source == true ]]; then" && !shared && shared_selector != "" {
+-        print proof
++        print snapshot
+         shared++
+     }
+     $0 == link {
+-        if (shared_selector == "") print proof
+-        else print shared_selector
++        if (shared_selector != "" && !shared) exit 1
++        print proof
++        if (shared_selector != "") print shared_selector
+         linked++
+     }
+     {print}
