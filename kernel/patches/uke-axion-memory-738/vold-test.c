@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <linux/fscrypt.h>
+#include <sys/ioctl.h>
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 static const void *memchr_inv(const void *ptr, int c, size_t n)
 {
@@ -20,6 +21,21 @@ static const void *memchr_inv(const void *ptr, int c, size_t n)
 #define HKDF_CONTEXT_KEY_IDENTIFIER_FOR_HW_WRAPPED_KEY 8
 #include "uke-vold.h"
 
+/* Exercise the little-endian Android v2 ABI independently of field names. */
+static void check_vold_wire_request(void)
+{
+	const unsigned char wire[80] = { [0] = 2, [40] = 80, [76] = 1 };
+	unsigned char expected[80] = { [0] = 2, [40] = 80, [48] = 1 };
+	struct fscrypt_add_key_arg arg;
+
+	static_assert(sizeof(arg) == sizeof(wire));
+	static_assert(FS_IOC_ADD_ENCRYPTION_KEY == 0xc0506617UL);
+	static_assert(offsetof(struct fscrypt_add_key_arg, key_spec.u.identifier) == 8);
+	memcpy(&arg, wire, sizeof(arg));
+	assert(!uke_vold_key_flags(&arg, true));
+	assert(!memcmp(&arg, expected, sizeof(arg)));
+}
+
 int main(void)
 {
 	struct fscrypt_add_key_arg a = {
@@ -30,6 +46,7 @@ int main(void)
 	struct fscrypt_add_key_arg good = a;
 	unsigned int i;
 
+	check_vold_wire_request();
 	assert(uke_wrapped_id_context(true) == 1);
 	assert(uke_wrapped_id_context(false) == 8);
 	assert(uke_vold_key_flags(&a, false) == -EINVAL);
