@@ -63,7 +63,21 @@ for cc in g++ clang++; do
     "$cc" -std=c++20 -fsanitize=address,undefined probe.cpp -lfdt -lcrypto -o probe-cpp
     ASAN_OPTIONS=detect_leaks=1 ./probe-cpp
 done
-if [[ -f probe-only ]]; then exit 0; fi
+if [[ -f probe-only ]]; then
+    # Exercise the same PATH resolution that dracut-install uses for
+    # unqualified commands, without building a kernel or touching host /boot.
+    mkdir empty
+    echo "Testing a kernel-free ARM64 archive as an unprivileged builder."
+    echo "No installed modules or chrooted ldconfig cache are expected for this probe."
+    dracut --conf /dev/null --confdir /builddir/empty --tmpdir /builddir \
+        --no-hostonly --no-hostonly-cmdline --no-early-microcode --no-kernel --gzip \
+        --omit 'network plymouth crypt systemd-cryptsetup syslog lvm mdraid btrfs i18n' \
+        /builddir/probe.cpio.gz "${evr%.fc46}-unstable"
+    gzip -cd probe.cpio.gz | cpio --quiet -it >archive
+    for entry in bash cat grep;do grep -Fxq "usr/bin/$entry" archive;done
+    if grep -F 'opt/pc/' archive;then exit 1;fi
+    exit 0
+fi
 exec rpmbuild -bb --define "_topdir $top" --define '_buildshell /opt/pc/bin/bash' \
     --define "_smp_build_ncpus $1" --define "_smp_mflags -j$1" \
     "$spec"

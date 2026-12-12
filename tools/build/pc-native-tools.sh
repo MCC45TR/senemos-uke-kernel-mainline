@@ -42,6 +42,15 @@ ln -s gzip "$dest/bin/gunzip"
 ln -s zstd "$dest/bin/unzstd"
 stage clang tools/clang
 stage rustfmt bin/rustfmt
+# dracut-install can resolve unqualified tools through PATH. Keep the
+# native host utilities outside the discovery path for the entire recipe.
+cat >"$dest/bin/dracut" <<'DRACUT'
+#!/opt/pc/bin/bash
+# Resolve every command and shared object from the ARM64 userland.
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+exec /usr/bin/dracut "$@"
+DRACUT
+chmod 755 "$dest/bin/dracut"
 # LSan's thread snapshot requires ptrace, unavailable to user-mode QEMU.
 # Host-only sanitizer fixtures use native compilers, headers and runtimes.
 gccdir=$(dirname "$(gcc -print-file-name=crtbegin.o)")

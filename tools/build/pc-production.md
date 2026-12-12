@@ -14,7 +14,8 @@ JOBS=20 ./senemos-derle.sh
 
 The default uses the cumulative Fedora 46 ARM64 source RPM and independent
 SHA-256 in the private settings. Use `--production /path/to/file.src.rpm SHA256`
-for a different reviewed Linux 7.3.8 input. The check and verify modes take
+for a different reviewed Linux 7.3.8 input. The check includes a disposable
+dracut archive to catch host binaries before compilation. Both modes take
 the same optional pair. Use trusted sources only. The builder runs the
 packaging scripts and the recipe's host tests. It requires a compatible
 native profile, module contract, boot recipe and deploy-control dependency.
@@ -57,6 +58,11 @@ runs the full rpmbuild recipe including dependency and package tests. Native
 LLVM targets AArch64. Standalone GCC test fixtures and host sanitizer tests run on x86-64
 to support LeakSanitizer's thread inspection. A separate Rust check rejects
 foreign ELF files and Python in the shipping tree and boot archives.
+
+The unprivileged dracut test uses `--no-kernel`. Fedora may report the
+missing module directory and a restricted ldconfig chroot. The probe still
+requires a successful dracut exit, the ARM64 shell and tools, and a clean
+archive audit. Full builds also require both guest boots.
 
 ## Output and trust
 
