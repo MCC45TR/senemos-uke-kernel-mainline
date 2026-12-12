@@ -1,0 +1,28 @@
+#!/opt/pc/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -Eeuo pipefail
+cd /builddir
+[[ $(uname -m) == aarch64 && $(id -u) == 1000 ]]
+[[ $(rpm --eval '%{_arch} %{?dist}') == 'aarch64 .fc46' ]]
+printf 'int main(void){return 0;}\n' >probe.c
+clang -Werror -Wall probe.c -o probe
+llvm-readelf -h probe |grep -F 'AArch64'
+./probe
+[[ $(clang -dumpversion) == 23.1.7 ]]
+rpm -q clang rust rust-src bindgen-cli dt-schema uke-plymonth
+rpm -qf /usr/bin/rpmbuild
+for cc in gcc clang; do
+    "$cc" -Werror -fsanitize=address,undefined -O1 -c probe.c -o probe.o
+    "$cc" -Werror -fsanitize=address,undefined probe.o -lm -o probe-sanitize
+    llvm-readelf -h probe-sanitize |grep -F X86-64
+    ./probe-sanitize
+done
+printf "#include <libfdt.h>\n#include <vector>\nint main(){std::vector<int> v; v.push_back(1);return v[0]-1;}\n" >probe.cpp
+for cc in g++ clang++; do
+    "$cc" -std=c++20 -fsanitize=address,undefined probe.cpp -lfdt -lcrypto -o probe-cpp
+    ASAN_OPTIONS=detect_leaks=1 ./probe-cpp
+done
+if [[ -f probe-only ]]; then exit 0; fi
+exec rpmbuild -bb --define '_topdir /builddir' --define '_buildshell /opt/pc/bin/bash' \
+    --define "_smp_build_ncpus $1" --define "_smp_mflags -j$1" \
+    SPECS/senemos-uke-linux-kernel-mainline-unstable.spec
