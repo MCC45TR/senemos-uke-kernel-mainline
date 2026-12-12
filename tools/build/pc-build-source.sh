@@ -50,3 +50,8 @@ bash "$here/pc-native-tools.sh" "$work/native"
 echo "Full ARM64 production recipe $nvr, source $hash"
 env -u LD_LIBRARY_PATH unshare --map-auto --map-root-user --mount --net --pid --fork \
     --kill-child --mount-proc bash "$here/pc-worker.sh" "$root" "$emulator" "$work" "$work/native" "$jobs"
+if [[ $4 == --check-production ]];then
+    rustc --edition 2024 -Dwarnings "$here/pc-payload-audit.rs" -o audit-probe
+    gzip -dc builddir/probe.cpio.gz | ./audit-probe
+    echo 'Verified ARM64 dracut test archive'
+fi
