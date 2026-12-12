@@ -1,0 +1,4 @@
+7bc179b704b2875c53326dde660a0aaab3ce11d81168041cd1493a5d15feb005  sound/soc/qcom/qdsp6/uke-fs19xx-vi-port.c
+fc4a59bf44dd6374e35b74749eeb9c5ac74c33ee882ba0c3fd32c1ce7d99b7b1  sound/soc/qcom/qdsp6/uke-fs19xx-vi-read.h
+86fdef1a7e4c84b43c9546672a49d8d6d4bb59a3e4d9dee88b1e543537752af8  sound/soc/qcom/qdsp6/uke-fs19xx-vi-session.c
+57f749db17494752d587aec3f05640329419c58fdd0e7f6c7d58e91dd365421a  sound/soc/qcom/qdsp6/uke-fs19xx-vi-session.h
