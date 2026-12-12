@@ -19,7 +19,7 @@ diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
 +module_param_cb(uke_gem_wc_folios, &msm_gem_large_folios_ops,
 +		&uke_gem_wc_folios, 0644);
 +MODULE_PARM_DESC(uke_gem_wc_folios,
-+	"Extend large folios to aligned write-combined Uke GEM buffers over 32 through 80 MiB");
++	"Extend large folios to aligned write-combined Uke GEM buffers over 32 through 112 MiB");
  
  static void update_device_mem(struct msm_drm_private *priv, ssize_t size)
  {
@@ -41,7 +41,7 @@ diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
 +	 * the within_size mount, with no change to scanout or caching.
 +	 */
 +	if (size > SZ_32M &&
-+	    (flags != MSM_BO_WC || size > SZ_64M + SZ_16M ||
++	    (flags != MSM_BO_WC || size > SZ_128M - SZ_16M ||
 +	     !IS_ALIGNED(size, SZ_2M) || !READ_ONCE(uke_gem_wc_folios)))
 +		return NULL;
 +

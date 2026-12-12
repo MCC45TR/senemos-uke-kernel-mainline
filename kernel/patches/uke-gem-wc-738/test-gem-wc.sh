@@ -11,7 +11,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 {
     awk '/^#define MSM_BO_(SCANOUT|GPU_READONLY|NO_SHARE|WC|CACHED|UNCACHED|CACHED_COHERENT) / {print;n++}
          END{if(n!=7)exit 1}' "$tree/include/uapi/drm/msm_drm.h"
-    awk '/^#define SZ_(2|16|32|64)M[[:space:]]/ {print;n++}
+    awk '/^#define SZ_(2|16|32|128)M[[:space:]]/ {print;n++}
          END{if(n!=4)exit 1}' "$tree/include/linux/sizes.h"
     cat "$assets/fixture.h"
     awk '/^static bool uke_gem_(large|wc)_folios = true;$/ {print;vars++}

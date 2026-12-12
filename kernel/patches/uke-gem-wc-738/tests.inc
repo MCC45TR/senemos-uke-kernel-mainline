@@ -12,6 +12,10 @@ int main(void)
 	assert(uke_gem_large_folios && uke_gem_wc_folios);
 	old = msm_gem_backing_mount(&uke, 80 * MIB, MSM_BO_WC);
 	assert(old == &mount);
+	assert(msm_gem_backing_mount(&uke, 112 * MIB, MSM_BO_WC) == old);
+	assert(!msm_gem_backing_mount(&uke, 112 * MIB + 1, MSM_BO_WC));
+	assert(!msm_gem_backing_mount(&uke, 112 * MIB - 1, MSM_BO_WC));
+	assert(!msm_gem_backing_mount(&uke, 114 * MIB, MSM_BO_WC));
 	assert(msm_gem_backing_mount(&uke, 56 * MIB, MSM_BO_WC) == old);
 	assert(!msm_gem_backing_mount(&uke, 56 * MIB - 1, MSM_BO_WC));
 	assert(!msm_gem_backing_mount(&uke, 56 * MIB + 1, MSM_BO_WC));
@@ -24,11 +28,11 @@ int main(void)
 			for (u32 f = 0; f < 8; f++) {
 				u32 flags = modes[i] | f;
 
-				for (size_t n = 0; n <= 96 * MIB; n += 4096) {
+				for (size_t n = 0; n <= 128 * MIB; n += 4096) {
 					bool legacy = n >= 2 * MIB && n <= 32 * MIB &&
 						      !(flags & MSM_BO_NO_SHARE);
 					bool wc = state == 3 && flags == MSM_BO_WC &&
-						  n >= 34 * MIB && n <= 80 * MIB &&
+						  n >= 34 * MIB && n <= 112 * MIB &&
 						  n % (2 * MIB) == 0;
 					bool on = (legacy && (state & 1)) || wc;
 
@@ -40,6 +44,7 @@ int main(void)
 		}
 	}
 	uke_gem_wc_folios = false;
+	assert(!msm_gem_backing_mount(&uke, 112 * MIB, MSM_BO_WC));
 	assert(!msm_gem_backing_mount(&uke, 80 * MIB, MSM_BO_WC));
 	assert(msm_gem_backing_mount(&uke, 32 * MIB, MSM_BO_WC) == old);
 	return 0;
