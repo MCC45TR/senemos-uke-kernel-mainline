@@ -18,6 +18,9 @@ cd "$work"
 rpms=$output/rpms
 (cd "$output"; sha256sum --quiet -c --strict SHA256SUMS)
 (cd "$rpms"; sha256sum --quiet -c --strict SHA256SUMS)
+revision=$(<"$rpms/REVISION")
+[[ $revision =~ ^[1-9][0-9]*$ ]]
+grep -Eq "^[0-9a-f]{64}  REVISION$" "$rpms/SHA256SUMS"
 pair=("$rpms"/*.rpm)
 [[ ${#pair[@]} == 2 && ${pair[0]} == *-local-core-*.aarch64.rpm && ${pair[1]} == *-local-modules-*.aarch64.rpm ]]
 mkdir trust root
@@ -30,6 +33,7 @@ for file in "${pair[@]}"; do
     grep -Fiq "key fingerprint: $fingerprint: OK" signature
     grep -Fq 'Payload SHA256 digest: OK' signature
     package=(rpm --dbpath "$PWD/trust" -qp "$file")
+    [[ $("${package[@]}" --qf "%{VERSION}-%{RELEASE} %{ARCH}") == "7.3.8-$revision.fc46 aarch64" ]]
     [[ -z $("${package[@]}" --scripts --triggers) ]]
     "${package[@]}" -l | awk -v dir=/usr/lib/senemos/development/7.3.8-uke-local '
         $0!=dir && index($0,dir"/")!=1 {exit 1}
