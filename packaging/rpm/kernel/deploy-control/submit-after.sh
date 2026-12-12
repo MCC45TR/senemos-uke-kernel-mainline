@@ -15,7 +15,7 @@ project=mcc45tr/uke-linux-unstable
 api=https://copr.fedorainfracloud.org/api_3
 fetch=(curl -qfsSL --proto '=https' --max-time 45 --max-filesize 1500000)
 "$here/prepare-worker.sh" "$id" "$srpm" worker
-sha256sum worker "$srpm" >inputs.sha256
+sha256sum worker/* "$srpm" >inputs.sha256
 version=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$srpm")
 version=${version%.fc46}
 "${fetch[@]}" "$api/build/$id" >kernel.json
@@ -27,11 +27,9 @@ jq -e --argjson id "$id" --arg family "$family" --arg version "$version" '
 jq -e --arg v "$version" '(.items|type)=="array" and all(.items[];
    .state=="failed" or .state=="canceled" or .state=="skipped" or
    (.state=="succeeded" and .source_package.version!=$v))' queue.json >/dev/null
-deps="bash coreutils curl jq rpm rpm-build cpio tar xz zstd kmod perl-interpreter openssl gzip findutils grep gawk sed diffutils"
 date -Is >submission-started
-copr-cli buildcustom --nowait --timeout 1200 -r fedora-rawhide-aarch64 \
-    --script worker --script-chroot fedora-rawhide-x86_64 --script-builddeps "$deps" \
-    --script-resultdir result "$project" 2>&1 | tee submission.log
+copr-cli build --nowait --timeout 1200 --enable-net on -r fedora-rawhide-aarch64 \
+    "$project" worker/*.src.rpm 2>&1 | tee submission.log
 sed -n 's/^Created builds: \([0-9]*\)$/\1/p' submission.log >build-id
 [[ $(<build-id) =~ ^[1-9][0-9]{6,9}$ ]]
 date -Is -d '+5 minutes' >next-build-check

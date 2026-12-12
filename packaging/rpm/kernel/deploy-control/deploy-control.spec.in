@@ -10,12 +10,11 @@ License: GPL-2.0-only
 SourceLicense: GPL-2.0-only AND MIT
 URL: https://github.com/MCC45TR/senemos-uke-kernel-mainline
 BuildArch: noarch
-Source0: SHA256SUMS
+Source0: kernel-input
 Source1: verify-installed
 Source2: verify-build.sh
 Source3: check-tree.sh
 Source4: project.gpg
-Source5: kernel-input
 Source6: check-boot.sh
 Source7: inspect-embedded-initramfs.sh
 Provides: installonlypkg(kernel)
@@ -23,7 +22,7 @@ Requires: coreutils
 Requires: findutils
 Requires: diffutils
 BuildRequires: coreutils
-BuildRequires: grep
+BuildRequires: bash /usr/bin/curl jq rpm rpm-build cpio tar xz zstd kmod perl-interpreter openssl gzip findutils grep gawk sed diffutils
 
 %description
 Verify the boot bundle and loadable drivers of one Senemos kernel against
@@ -31,13 +30,16 @@ the independent inventory of its signed COPR packages. Run the versioned
 verify command with an optional mounted root directory.
 
 %prep
-grep -Fx '@ID@ %{version}-@REV@ @MEMBERS@' %{SOURCE5}
-echo '@INVENTORY@  %{SOURCE0}' | sha256sum -c --strict -
+%setup -q -c -T
+grep -Fx '@ID@ %{version}-@REV@ @MEMBERS@' %{SOURCE0}
 for script in %{SOURCE1} %{SOURCE2} %{SOURCE3} %{SOURCE6} %{SOURCE7}; do bash -n "$script"; done
+
+%build
+bash %{SOURCE2} @ID@ %{version}-@REV@ @MEMBERS@ %{SOURCE4} "$PWD/SHA256SUMS"
 
 %install
 install -Dm755 %{SOURCE1} %{buildroot}%{directory}/verify
-install -Dm644 %{SOURCE0} %{buildroot}%{directory}/SHA256SUMS
+install -Dm644 SHA256SUMS %{buildroot}%{directory}/SHA256SUMS
 
 %check
 inventory=%{buildroot}%{directory}/SHA256SUMS

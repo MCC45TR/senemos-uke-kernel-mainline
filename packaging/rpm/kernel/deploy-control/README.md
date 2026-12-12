@@ -17,7 +17,8 @@ Fedora distribution tag. Keep the current rescue and the approved kernel.
    For a successful kernel built by an existing allocator, use
    `submit-after.sh BUILD_ID SUBMITTED_SRPM NEW_PRIVATE_DIRECTORY` once.
    Reconcile any ambiguous submission with the COPR queue first.
-4. Verify the companion build ID, worker, signed SRPM, signed noarch RPM
+4. After terminal success, run `verify-release.sh PRIVATE_DEPLOY_DIRECTORY`
+   to check the companion build ID, worker inputs, signed SRPM, signed noarch RPM
    and repository metadata before the existing virtual boot and A/B flow.
    The exact core dependency holds DNF installation until the matching
    package exists. Keep the existing acceptance checks and recovery policy.
@@ -25,9 +26,9 @@ Fedora distribution tag. Keep the current rescue and the approved kernel.
    against an installed kernel. No service, package transaction or reboot
    is started by the verifier.
 
-The COPR source worker fetches the submitted build's signed SRPM and four
+The COPR companion build fetches the submitted build's signed SRPM and four
 binary packages, matches the source member digests, verifies the module
 signatures and inspects the boot images. The binary companion contains
 only an offline verifier and its versioned file inventory. Source-only and
-unstripped object checks remain in the kernel build. The worker expects
+unstripped object checks remain in the kernel build. Only this build requests network access. The worker expects
 the Rawhide AArch64 layout and the pinned project key in Source633.
