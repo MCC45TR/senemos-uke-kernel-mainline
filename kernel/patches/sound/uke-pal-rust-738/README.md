@@ -20,3 +20,24 @@ an unresolved test transport. The module checks require the reader and
 reject the encoder and test transport. Live submission requires an
 authenticated DSP lifetime, prior trim, physical channel binding and
 independent verification of the applied references and protection behavior.
+
+## Comparing the last coil estimates
+
+During protected playback, a privileged read of the existing
+`FS19xx DSP Coil Temperature Q12` control updates two aggregate results
+in `FS19xx Last Coil Match` in this order.
+
+1. The first compares all four resistance estimates with the staged
+   references and with the authenticated preset in the same order.
+2. The second compares all four temperatures with the stock integer
+   equation evaluated on each estimate for each set of references.
+   An unsupported coefficient or arithmetic range disables this result.
+
+Each result is `Staged only`, `Preset only`, `Both` or `Neither`.
+Reading the comparison sends no DSP request. Both items report
+`Unavailable` without a valid sample, sufficient privileges and a live
+protected graph. Failed reads and protection faults invalidate the result.
+
+Estimates can change with model history and different references can
+produce identical temperatures. The results cannot identify the first
+calibration command, establish trim or authorize a volume increase.

@@ -33,6 +33,9 @@ if grep -E '(memcpy|memmove|alloc|panic|printk|schedule|mutex|sleep)' "$tmp/exte
 fi
 llvm-nm "$p/snd-q6apm.ko" > "$tmp/module.nm"
 grep -E ' [tT] uke_fs19xx_pal_input$' "$tmp/module.nm"
+grep -E ' [tT] uke_fs19xx_pal_model$' "$tmp/module.nm"
+grep -E ' [tT] fs19xx_model_get$' "$tmp/module.nm"
+grep -aqF 'FS19xx Last Coil Match' "$p/snd-q6apm.ko"
 grep -E ' [tT] fs19xx_pal_get$' "$tmp/module.nm"
 grep -aqF 'FS19xx PAL Input Format' "$p/snd-q6apm.ko"
 grep -Eq ' [tT] q6apm_fs19xx_prepare$' "$tmp/module.nm"
