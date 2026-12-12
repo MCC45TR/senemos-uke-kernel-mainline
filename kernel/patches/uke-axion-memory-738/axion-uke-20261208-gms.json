@@ -3,6 +3,11 @@
   "snapshot_backend": "dm-snapshot",
   "metadata_encryption": "wrappedkey_v0",
   "tee_driver": "qcomtee",
+  "android_runtime_modules": [
+    "kernel/fs/erofs/erofs.ko.zst",
+    "kernel/fs/fuse/fuse.ko.zst",
+    "kernel/drivers/dma-buf/heaps/system_heap.ko.zst"
+  ],
   "firmware_filesystem_modules": [
     "kernel/fs/fat/fat.ko.zst",
     "kernel/fs/fat/vfat.ko.zst"

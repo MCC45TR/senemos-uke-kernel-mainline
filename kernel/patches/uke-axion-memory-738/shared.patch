@@ -77,3 +77,13 @@
  profile=$(jq -er '.profile_id' "$lock")
  init_hash=$(jq -er '.files["init_boot.img"]' "$lock")
  donor_fstab_hash=$(jq -er '.files["fstab.qcom"]' "$lock")
+@@ -60,7 +60,8 @@
+ kernel/drivers/ufs/host/ufs-qcom.ko.zst
+ kernel/drivers/tee/qcomtee/qcomtee.ko.zst
+ EOF
+-jq -er '.firmware_filesystem_modules[], .usb.early_modules[], .memory_modules[]' "$lock" >> "$work/early-modules"
++jq -er '.firmware_filesystem_modules[], .usb.early_modules[], .memory_modules[],
++        (.android_runtime_modules // [])[]' "$lock" >> "$work/early-modules"
+ bash "$here/prepare-first-stage-modules.sh" "$tree" "$tree/native-profile/tests/kernel-module-signatures-contract.sh" \
+     "$modules" "$inventory" "$certificate" "$work/storage.json" "$work/early-modules" "$work/modules"
+ bash "$here/assemble-first-stage.sh" "$generator" "$inspector" "$work/generic/first-stage.cpio.gz" \

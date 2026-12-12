@@ -4,6 +4,7 @@
 set -Eeuo pipefail
 [[ $# == 1 ]]
 here=$(cd -- "$(dirname -- "$0")" && pwd)
+bash "$here/check-binder.sh" "$1"
 work=$(mktemp -d)
 trap 'find "$work" -depth -delete' EXIT
 install -Dm644 "$1/include/uapi/linux/fscrypt.h" "$work/linux/fscrypt.h"

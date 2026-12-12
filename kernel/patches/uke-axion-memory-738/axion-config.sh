@@ -30,6 +30,13 @@ project() {
 }
 verify() {
     local required
+    # Guard the common IPC, security and storage interfaces after olddefconfig.
+    for required in TRACEPOINTS BLK_DEV_INITRD BOOT_CONFIG DEVTMPFS EXT4_FS EXT4_FS_SECURITY \
+            ANDROID_BINDER_IPC ANDROID_BINDERFS SECURITY_SELINUX SECCOMP SECCOMP_FILTER \
+            NAMESPACES MEMFD_CREATE CGROUPS CGROUP_BPF BPF_SYSCALL DMA_SHARED_BUFFER \
+            DMABUF_HEAPS EROFS_FS_SECURITY EROFS_FS_ZIP FUSE_PASSTHROUGH; do
+        grep -Fxq "CONFIG_$required=y" "$1" || { echo "Missing $required" >&2; return 1; }
+    done
     for required in QCOM_UKE_ABL_DT F2FS_FS F2FS_FS_SECURITY FS_ENCRYPTION \
             FS_ENCRYPTION_INLINE_CRYPT BLK_INLINE_ENCRYPTION SCSI_UFS_CRYPTO \
             MODULE_SIG_FORCE CRYPTO_XTS CRYPTO_CTS CRYPTO_AES QUOTA \
@@ -37,7 +44,7 @@ verify() {
             CPU_FREQ_GOV_SCHEDUTIL ENERGY_MODEL ZRAM_MULTI_COMP; do
         grep -Fxq "CONFIG_$required=y" "$1" || { echo "Missing $required" >&2; return 1; }
     done
-    for required in DM_DEFAULT_KEY QCOMTEE QCOM_INLINE_CRYPTO_ENGINE ZRAM TCP_CONG_BBR; do
+    for required in EROFS_FS FUSE_FS DMABUF_HEAPS_SYSTEM DM_VERITY DM_SNAPSHOT DM_DEFAULT_KEY QCOMTEE QCOM_INLINE_CRYPTO_ENGINE ZRAM TCP_CONG_BBR; do
         grep -Fxq "CONFIG_$required=m" "$1" || { echo "Missing $required" >&2; return 1; }
     done
     project "$1" >/dev/null
