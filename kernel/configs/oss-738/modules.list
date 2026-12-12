@@ -1,0 +1,7 @@
+drivers/hid/hid-microsoft.ko
+drivers/hid/hid-nintendo.ko
+drivers/hid/hid-playstation.ko
+drivers/hid/hid-sony.ko
+drivers/input/joydev.ko
+drivers/input/joystick/xpad.ko
+net/netfilter/xt_connbytes.ko
