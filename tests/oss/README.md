@@ -90,3 +90,13 @@ layout of the capability query used by `ukectl firmware cdsp-probe`. It
 does not execute donor scripts or contact a device. Older drivers can
 interpret the first word as a domain selector even when the layout matches.
 This test cannot establish DSP availability or compute accuracy.
+
+## EVA replies
+
+After applying the EVA runtime layer, run
+`bash tests/oss/test-eva-hfi.sh "$tree"` on the PC with GCC and the address
+and undefined behavior sanitizers. The test presents synthetic session events,
+acknowledgements and DME completions to the production header. It checks
+wrapped messages, incomplete writes and stale transaction IDs. An unrelated
+event is ignored by this parser. No firmware is loaded and a successful test
+does not establish a working EVA session or motion estimation accuracy.
