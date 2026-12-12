@@ -37,7 +37,12 @@ int main(void)
 		assert(!xiaomi_probe(&other, NULL) && !registered && started);
 		xiaomi_remove(&other);
 	}
+	fail = 6;
+	assert(xiaomi_probe(&h, NULL) == -ENOMEM && !h.data && !started);
+	fail = 0;
 	assert(!xiaomi_probe(&h, NULL) && h.data && registered);
+	data[1] = 42;
+	assert(!xiaomi_focus_event(&h, &r, data, 3) && !raw && !last);
 	fail = 5;
 	assert(h.data->open(h.data) < 0 && !opened);
 	fail = 0;
@@ -57,6 +62,8 @@ int main(void)
 	assert(!xiaomi_focus_event(&h, &r, data, 3) && last == 17);
 	assert(!xiaomi_focus_event(&h, &r, data, 3) && raw == 8194);
 	assert(!xiaomi_suspend(&h, 0) && !last);
+	assert(!xiaomi_focus_event(&h, &r, data, 3) && !last && raw == 8194);
+	assert(!xiaomi_resume(&h) && !last);
 	field.report_size = 16;
 	field.report_count = 1;
 	assert(!xiaomi_focus_event(&h, &r, data, 3) && last == 17);
@@ -64,7 +71,13 @@ int main(void)
 	assert(!xiaomi_focus_event(&h, &r, data, 3) && !last);
 	h.data->close(h.data);
 	assert(!opened && !last);
+	data[0] = 5;
+	assert(!xiaomi_focus_event(&h, &r, data, 3) && !last && raw == 8195);
+	assert(!xiaomi_suspend(&h, 0));
 	assert(!h.data->open(h.data));
+	assert(!xiaomi_focus_event(&h, &r, data, 3) && !last);
+	assert(!xiaomi_resume(&h) && !last);
+	assert(!xiaomi_focus_event(&h, &r, data, 3) && last == 17);
 	xiaomi_remove(&h);
 	assert(!started && !registered && !h.data && !opened);
 	puts("Focus Pen: 65536 samples, descriptor, transport, open, suspend and teardown passed");
