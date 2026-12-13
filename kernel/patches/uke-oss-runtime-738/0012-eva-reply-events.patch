@@ -1,0 +1,110 @@
+diff --git a/drivers/media/platform/qcom/uke-eva-hfi.h b/drivers/media/platform/qcom/uke-eva-hfi.h
+--- a/drivers/media/platform/qcom/uke-eva-hfi.h
++++ b/drivers/media/platform/qcom/uke-eva-hfi.h
+@@ -35,6 +35,11 @@
+ #define UKE_EVA_SFR_OFFSET (UKE_EVA_HOST_BYTES - UKE_EVA_SFR_BYTES)
+ #define UKE_EVA_MSG_MAX_BYTES (12 * 1024)
+ #define UKE_EVA_MSG_SYS_INIT_DONE 0x00020001
++#define UKE_EVA_MSG_EVENT_NOTIFY 0x00021001
++#define UKE_EVA_EVENT_SYS_ERROR 1
++#define UKE_EVA_EVENT_SESSION_ERROR 2
++#define UKE_EVA_ERROR_INVALID_SCALE_FACTOR 0x1012
++#define UKE_EVA_ERROR_UPSCALE_NOT_SUPPORTED 0x1013
+ #define UKE_EVA_RX_REQUEST_OFFSET 32
+ #define UKE_EVA_TX_REQUEST_OFFSET 36
+ #define UKE_EVA_READ_INDEX_OFFSET 48
+@@ -714,6 +719,35 @@
+ 	return 0;
+ }
+ 
++/* Cliffs HFI notifications have seven mandatory words. A system fault
++ * applies even when the session has not been established yet.
++ */
++static inline int uke_eva_hfi_event_result(const uke_eva_u8 *packet, size_t bytes,
++					   uke_eva_u32 session)
++{
++	uke_eva_u32 code;
++
++	if (!packet || bytes < 28 || bytes % 4 || bytes > UKE_EVA_MSG_MAX_BYTES ||
++	    uke_eva_hfi_get(packet) != bytes ||
++	    uke_eva_hfi_get(packet + 4) != UKE_EVA_MSG_EVENT_NOTIFY)
++		return -EPROTO;
++
++	switch (uke_eva_hfi_get(packet + 12)) {
++	case UKE_EVA_EVENT_SYS_ERROR:
++		return -EREMOTEIO;
++	case UKE_EVA_EVENT_SESSION_ERROR:
++		if (!session || uke_eva_hfi_get(packet + 8) != session)
++			return -ESTALE;
++		code = uke_eva_hfi_get(packet + 16);
++		if (code == UKE_EVA_ERROR_INVALID_SCALE_FACTOR ||
++		    code == UKE_EVA_ERROR_UPSCALE_NOT_SUPPORTED)
++			return -ENOMSG;
++		return -EREMOTEIO;
++	default:
++		return -ENOMSG;
++	}
++}
++
+ static inline int uke_eva_hfi_session_result(const uke_eva_u8 *packet, size_t bytes,
+ 					     enum uke_eva_hfi_session_transition step,
+ 					     uke_eva_u32 cookie)
+diff --git a/drivers/media/platform/qcom/uke-eva-vpu5.c b/drivers/media/platform/qcom/uke-eva-vpu5.c
+--- a/drivers/media/platform/qcom/uke-eva-vpu5.c
++++ b/drivers/media/platform/qcom/uke-eva-vpu5.c
+@@ -819,6 +819,7 @@
+ 
+ static void eva_vpu5_drain_reply(struct uke_eva_vpu5 *link)
+ {
++	bool waiting = link->issued && atomic_read(&link->result) == EVA_HFI_REPLY_PENDING;
+ 	int result = EVA_HFI_REPLY_PENDING;
+ 	unsigned int count;
+ 	int bytes;
+@@ -828,10 +829,25 @@
+ 		if (bytes == -ENODATA)
+ 			break;
+ 		if (bytes < 0) {
+-			eva_vpu5_finish(link, bytes);
++			eva_vpu5_fault(link, bytes);
+ 			return;
+ 		}
+-		if (result != EVA_HFI_REPLY_PENDING)
++		/* A fatal notification can follow a reply in the same IRQ. */
++		if (uke_eva_hfi_get(link->message + 4) == UKE_EVA_MSG_EVENT_NOTIFY) {
++			u32 session = waiting ? link->expected.session : 0;
++			int ret = uke_eva_hfi_event_result(link->message, bytes, session);
++
++			if (ret == -ESTALE || ret == -ENOMSG)
++				continue;
++			if (ret == -EREMOTEIO)
++				dev_err_ratelimited(link->queues->eva,
++						    "EVA HFI event %#x code %#x\n",
++						    uke_eva_hfi_get(link->message + 12),
++						    uke_eva_hfi_get(link->message + 16));
++			eva_vpu5_fault(link, ret);
++			return;
++		}
++		if (!waiting || result != EVA_HFI_REPLY_PENDING)
+ 			continue;
+ 		result = eva_vpu5_reply_result(link, bytes);
+ 		if (result == -ENOMSG || result == -ESTALE)
+@@ -839,8 +855,8 @@
+ 	}
+ 	/* Drain to empty so the next transaction can receive a fresh doorbell. */
+ 	if (count == EVA_HFI_MSG_BUDGET)
+-		eva_vpu5_finish(link, -EOVERFLOW);
+-	else if (result != EVA_HFI_REPLY_PENDING)
++		eva_vpu5_fault(link, -EOVERFLOW);
++	else if (waiting && result != EVA_HFI_REPLY_PENDING)
+ 		eva_vpu5_finish(link, result);
+ }
+ 
+@@ -869,7 +885,7 @@
+ 	else if (status & EVA_HFI_IRQ_FATAL)
+ 		eva_vpu5_fault(link, -EIO);
+ 	else if ((status & EVA_HFI_IRQ_CPU) && link->issued &&
+-		 atomic_read(&link->result) == EVA_HFI_REPLY_PENDING)
++		 link->queues->firmware_visible)
+ 		eva_vpu5_drain_reply(link);
+ 	/* Complete the posted acknowledgements before giving up the XO lease. */
+ 	readl(base + EVA_HFI_IRQ_MASK);
