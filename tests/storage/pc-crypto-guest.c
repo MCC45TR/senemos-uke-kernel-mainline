@@ -253,6 +253,10 @@ static void test_volume(void)
 	dprintf(1, "UKE_FDE_OK LUKS2 ext4 wrong primary close recovery read close\n");
 }
 
+#ifdef UKE_HWKM_FIXTURE
+#include "hwkm-guest.inc"
+#endif
+
 int main(void)
 {
 	struct utsname info;
@@ -265,12 +269,22 @@ int main(void)
 		return 2;
 	dprintf(1, "UKE_STORAGE_GUEST %s\n", info.release);
 	check_sysfs("/sys/block/vda/serial", "UKE-STORAGE-ROOT");
+#ifdef UKE_HWKM_FIXTURE
+	check_sysfs("/sys/block/vda/size", "593920");
+#else
 	check_sysfs("/sys/block/vda/size", "462848");
+#endif
 	check_sysfs("/sys/class/block/vda2/start", "196608");
 	check_sysfs("/sys/class/block/vda3/start", "327680");
 	check_sysfs("/sys/class/block/vda2/partition", "2");
+#ifdef UKE_HWKM_FIXTURE
+	check_second_boot();
+#endif
 	test_files("inlinecrypt");
 	test_volume();
+#ifdef UKE_HWKM_FIXTURE
+	test_hwkm();
+#endif
 #ifdef TEST_PERIPHERALS
 	test_memory();
 	test_peripherals();
