@@ -149,5 +149,7 @@ Both forms run code from the specified source. Use reviewed sources only.
 This mode uses the existing local ARM64 root, Clang, GCC, Rust and the
 pinned user-mode QEMU binary from the private build settings. It runs the
 native tests with their sanitizer and Rust warning checks, and repeats the
-C fixtures on ARM64 with static linking. The tests use simulated devices.
+C fixtures and Rust camera tests on ARM64 with static linking. The host
+Rust compiler and the ARM64 Rust standard library must match. The tests
+use simulated devices.
 They do not produce packages, modify the build output or access the tablet.

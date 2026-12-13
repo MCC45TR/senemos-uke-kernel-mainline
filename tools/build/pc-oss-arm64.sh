@@ -134,7 +134,30 @@ fi
 printf '%s\n' dp dp-jack dp-status "${scanout[@]}" gem "${prime[@]}" eva usb usb-link drain \
     "${iris[@]}" check adc touch stats charge pen game test test |
     cmp - "$work/passed"
+# Build the same no_std detector, state machine and FFI with target libcore.
+# Only the test harness uses the target standard library. A missing or
+# mismatched Rust sysroot must not silently fall back to a host-only run.
+mkdir "$work/camera"
+cp -- drivers/media/common/{camera_demand.rs,kernel_ffi.rs,uke-flicker-rust.rs} "$work/camera/"
+cp -- "$assets/flicker.rs" "$work/camera/"
+(
+    cd "$work/camera"
+    printf '\n#[cfg(test)] mod flicker;\n' >>uke-flicker-rust.rs
+    rustc --edition=2021 --test --cfg 'feature="kernel-ffi"' -D warnings \
+        -W missing-docs -W unreachable-pub -C overflow-checks=yes \
+        --target aarch64-unknown-linux-gnu --sysroot="$SENEMOS_ARM64_ROOT/usr" \
+        -C target-feature=+crt-static -C linker=clang \
+        -C link-arg=--target=aarch64-redhat-linux \
+        -C link-arg=--sysroot="$SENEMOS_ARM64_ROOT" \
+        -C link-arg=--gcc-install-dir="$SENEMOS_ARM64_ROOT/usr/lib/gcc/aarch64-redhat-linux/16" \
+        -C link-arg=-L"$SENEMOS_ARM64_ROOT/usr/lib64" -C link-arg=-fuse-ld=lld \
+        uke-flicker-rust.rs -o test
+    readelf -h test |grep -Eq 'Machine: +AArch64$'
+    if readelf -l test |grep -w INTERP;then exit 1;fi
+    timeout 30 "$SENEMOS_QEMU" ./test --test-threads=1 |tee result
+    grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored;' result
+)
 sha256sum --quiet --strict -c "$assets/after.sha256"
 (cd "$root";sha256sum --quiet --strict -c "$work/inputs")
-printf 'Passed %d ARM64 C runs in QEMU and the native host suite. No device tests.\n' \
+printf 'Passed %d ARM64 C runs, the ARM64 Rust tests and the native host suite. No device tests.\n' \
     "$(wc -l <"$work/passed")"
