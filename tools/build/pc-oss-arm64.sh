@@ -119,6 +119,10 @@ echo "$name" >>"$UKE_FIXTURE_WORK/passed"
 COMPILER
 chmod 700 "$work/cc"
 CC="$work/cc" bash "$assets/check.sh" "$work/tree"
+ufs=()
+if [[ -f $assets/ufs-lu.c ]];then
+    ufs=(ufs-lu)
+fi
 prime=()
 if [[ -f $assets/prime.sh ]]; then
     prime=(prime)
@@ -131,7 +135,7 @@ iris=()
 if [[ -f $assets/iris-check.sh ]]; then
     iris=(iris-queue iris-geometry)
 fi
-printf '%s\n' dp dp-jack dp-status "${scanout[@]}" gem "${prime[@]}" eva usb usb-link drain \
+printf '%s\n' "${ufs[@]}" dp dp-jack dp-status "${scanout[@]}" gem "${prime[@]}" eva usb usb-link drain \
     "${iris[@]}" check adc touch stats charge pen game test test |
     cmp - "$work/passed"
 # Build the same no_std detector, state machine and FFI with target libcore.

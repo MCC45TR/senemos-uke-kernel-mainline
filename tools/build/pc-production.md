@@ -137,6 +137,8 @@ Supply the prepared Linux tree at the entry to the OSS runtime layer and
 the trusted, unpacked `uke-oss-runtime-738` directory from the same build.
 A reduced tree containing the required inputs also works. Include the
 generated touch fixture, native-profile tests, DRM helpers and EVA header.
+For layers containing ufs-lu.c, include drivers/ufs/core/ufshcd.c after
+the cumulative MCQ and stable patches.
 The checks reject stale inputs and work on temporary copies.
 
 Use `./senemos-derle.sh --test-oss-arm64 TREE SRPM SHA256` to run the
