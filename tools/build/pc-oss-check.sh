@@ -22,10 +22,8 @@ check_archive wlan_pno uke-wlan-pno-738.tar.xz
 check_archive fastrpc_controllers uke-fastrpc-controllers-738.tar.xz
 check_archive compressed_geometry uke-compressed-geometry-738.tar.xz
 check_archive oss_runtime uke-oss-runtime-738.tar.xz
-grep -Fxq 'CONFIG_HID_XIAOMI=y' "$modules/config"
-for symbol in xiaomi_probe xiaomi_focus_event xiaomi_focus_open xiaomi_focus_close;do
-    grep -Fq " $symbol" "$modules/System.map"
-done
+here=$(dirname "$(realpath -e "$0")")
+bash "$here/pc-oss-groups.sh" "$modules"
 wifi=$modules/kernel/drivers/net/wireless/ath/ath11k/ath11k.ko.zst
 modinfo -F parmtype "$wifi" |grep -Fx 'wcn6750_beacon_filter:bool'
 zstd -qdc "$wifi" |strings |grep '^twt_fw_' |sort -u >wifi-counters
