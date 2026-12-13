@@ -31,6 +31,7 @@ static int read_reply(void *ctx, u32 addr, void *data, size_t len, bool fast)
 	p[0] = fault == (writes == 1 ? 15 : 17);
 	return ++stage + 10 == fault && fault <= 14 ? -EREMOTEIO : 0;
 }
+#include "charger-state.inc"
 int main(void)
 {
 	const struct nvt_uke_io io = { .read = read_reply, .write = write_command,
@@ -54,5 +55,6 @@ int main(void)
 		else
 			assert(rc == -ETIMEDOUT && reads == (fault == 15 ? 25 : 26));
 	}
+	charger_state(&io);
 	puts("NT36532: game mode and charger, 56 protocol cases passed");
 }

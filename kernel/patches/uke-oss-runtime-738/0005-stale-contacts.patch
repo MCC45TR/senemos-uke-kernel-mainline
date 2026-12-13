@@ -12,7 +12,16 @@ diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c b/drivers/i
  static bool responsive_motion;
  module_param(responsive_motion, bool, 0644);
  MODULE_PARM_DESC(responsive_motion, "Reduce position lag during an established single-finger drag");
-@@ -513,6 +517,8 @@
+@@ -462,6 +466,8 @@
+ 		return;
+ 	if (t->charger_known && t->charger_online == value.intval)
+ 		return;
++	/* The controller can accept the write before the readback fails. */
++	t->charger_known = false;
+ 	ret = nvt_uke_charger(&t->io, value.intval);
+ 	if (!ret) {
+ 		t->charger_online = value.intval;
+@@ -513,6 +519,8 @@
  				   t->idle_reset);
  	if (!ret)
  		ret = nvt_uke_coordinate_mode(&t->io, false);
@@ -21,7 +30,7 @@ diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c b/drivers/i
  	t->idle_reset = false;
  	t->watchdog = 0;
  	if (!ret) {
-@@ -582,6 +588,15 @@
+@@ -582,6 +590,15 @@
  		queue_work(system_long_wq, &t->boot_work);
  		return;
  	}

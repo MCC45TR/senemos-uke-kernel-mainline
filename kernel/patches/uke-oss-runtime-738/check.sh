@@ -126,6 +126,8 @@ check_source charge
 } > "$tmp/pen.c"
 check_source pen
 {
+    cp -- charger-state.inc "$tmp/"
+    sed -n '/^static void nvt_apply_charger(/,/^}/p' "$touch/nt36532-uke-spi.c" >"$tmp/charger-under-test.h"
     cat game.h
     sed -n '/^struct nvt_uke_io {/,/^};/p' "$touch/nt36532-uke-protocol.h"
     awk '/^(static )?int nvt_uke_(guard|read|write|wait|custom|boolean|charger|game_mode)\(/ {keep=1}
