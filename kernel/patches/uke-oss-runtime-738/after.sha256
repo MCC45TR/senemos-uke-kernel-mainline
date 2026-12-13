@@ -2,7 +2,7 @@
 928cdadcdc7ff8e71c7f504cd7bf641fdaa5df019f31865981f3bb8a7a3e99d4  drivers/gpu/drm/msm/dp/dp_link.c
 3f18c144196dcd905fbcd739b1d5b7b0af7cffa200bc93de61f683fa113d4f60  drivers/gpu/drm/msm/dp/dp_link.h
 e9a2b5cb200f20b3ac9e8b8842ec0341342f54185fbea5aec7c5a99f104bf7d2  drivers/gpu/drm/msm/msm_gem.c
-c71742bf780f7570fae2a5417a1b2ed2560201c53cd19b58bd2a1486af1075f2  drivers/hid/Kconfig
+df03bef114998787122fbe93b256fd971b271074594d8ff870d21e398fb33a7d  drivers/hid/Kconfig
 0823546e45c794d24277fa3333e60b66686b6bdfbc995d8af6a4ef64a70138c9  drivers/hid/hid-xiaomi.c
 76c2561720ea67dae9c4fe0f81fd4291f1312bbadf2cbde525941c799b509b97  drivers/iio/adc/qcom-spmi-adc5-gen3.c
 2033e9f2944d0755d707a74e8c9dae02724d7989d876ca73dc217e743e0fcda6  drivers/input/misc/qcom-smp2p-switch.c
