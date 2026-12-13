@@ -100,3 +100,13 @@ acknowledgements and DME completions to the production header. It checks
 wrapped messages, incomplete writes and stale transaction IDs. An unrelated
 event is ignored by this parser. No firmware is loaded and a successful test
 does not establish a working EVA session or motion estimation accuracy.
+
+## External module headers
+
+Run `bash tests/oss/test-active-devel.sh PARENT_SPEC` with the cumulative
+spec after the OSS runtime layer. Use
+`packaging/rpm/kernel/include-active-devel.sh PARENT_SPEC SOURCES NEW_SPEC`
+with an empty destination for Source614. The resulting spec exports
+the development tree while the kernel patches are active. Its RPM check
+verifies eight affected headers and compiles an ARM64 external module
+with those interfaces.
