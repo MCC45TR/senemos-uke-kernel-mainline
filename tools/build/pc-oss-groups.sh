@@ -38,6 +38,8 @@ begin '01 storage' SCSI_UFSHCD=y SCSI_UFS_QCOM=m PHY_QCOM_QMP_UFS=m
 builtin_functions ufshcd_mcq_req_to_hwq ufshcd_mcq_memory_alloc
 module drivers/ufs/host/ufs-qcom ufs_qcom_probe
 module drivers/phy/qualcomm/phy-qcom-qmp-ufs
+module drivers/md/dm-default-key
+module drivers/md/dm-snapshot
 passed
 begin '02 Wi-Fi' ATH11K=m ATH11K_AHB=m
 module drivers/net/wireless/ath/ath11k/ath11k ath11k_wmi_twt_status_tlv
@@ -50,6 +52,7 @@ module drivers/media/platform/qcom/sm7675-eva
 passed
 begin '04 USB and controllers' USB_DWC3_DUAL_ROLE=y USB_DWC3_QCOM=m NETFILTER_XT_MATCH_CONNBYTES=m
 module drivers/usb/dwc3/dwc3-qcom dwc3_qcom_probe
+module drivers/usb/gadget/function/usb_f_midi
 for item in microsoft nintendo playstation sony; do module "drivers/hid/hid-$item";done
 module drivers/input/joystick/xpad
 module drivers/input/joydev
@@ -73,6 +76,8 @@ done
 passed
 begin '08 memory' QCOM_UKE_MEMLAT=y
 builtin_functions uke_memlat_online uke_memlat_suspend uke_memlat_resume
+module drivers/hwtracing/coresight/coresight-etm4x
+module drivers/soc/qcom/uke-cpucp-log
 passed
 begin '09 thermal' QCOM_SPMI_ADC5_GEN3=m QCOM_SPMI_TEMP_ALARM=m
 module drivers/iio/adc/qcom-spmi-adc5-gen3 adc5_gen3_do_conversion
@@ -84,9 +89,11 @@ passed
 begin '11 camera' RUST=y VIDEO_QCOM_CAMSS=y UKE_CAMERA_FLICKER=m
 builtin_functions camss_probe ov08d10_probe ov13b10_probe
 module drivers/media/common/uke-camera-flicker-core uke_flicker_discontinuity uke_flicker_receive
+module drivers/media/v4l2-core/v4l2-flash-led-class
 passed
 begin '12 sleep' SUSPEND=y PM_SLEEP=y QCOM_STATS=m
 module drivers/soc/qcom/qcom_stats qcom_soc_sleep_stats_show qcom_subsystem_sleep_stats_show
+module drivers/soc/qcom/qcom_imem_boot_stats
 passed
 begin '13 charging' BATTERY_QCOM_BATTMGR=m BATTERY_QCOM_BATTMGR_UKE_THRESHOLDS=y
 module drivers/power/supply/qcom_battmgr uke_oem_charge_pump_snapshot_show uke_oem_fg1_snapshot_show

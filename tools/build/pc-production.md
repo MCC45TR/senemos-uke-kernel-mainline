@@ -94,7 +94,9 @@ kernel release, boot test log, deployment inventory and SHA256SUMS.
 The offline companion verifies the exact locally built files.
 For a kernel with the OSS runtime layer, the builder checks all 14 hardware
 groups in the extracted package. This covers configuration, built-in
-functions, module paths and defined ELF functions. Use
+functions, module paths and defined ELF functions. The group checks include
+the eight extra modules in 7.3.8-35 beyond the 819 checked by deploy-control.
+Together they cover all 827 modules of that release. Use
 `bash tools/build/test-pc-oss-groups.sh /path/to/extracted/module/tree`
 for the missing-feature tests. Device behavior requires physical testing.
 
