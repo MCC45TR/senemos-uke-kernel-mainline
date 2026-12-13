@@ -77,6 +77,10 @@ echo "$name" >>"$UKE_FIXTURE_WORK/passed"
 COMPILER
 chmod 700 "$work/cc"
 CC="$work/cc" bash "$assets/check.sh" "$work/tree"
+prime=()
+if [[ -f $assets/prime.sh ]]; then
+    prime=(prime)
+fi
 scanout=()
 if [[ -f $assets/dpu-scanout.c ]]; then
     scanout=(dpu-scanout)
@@ -85,7 +89,7 @@ iris=()
 if [[ -f $assets/iris-check.sh ]]; then
     iris=(iris-queue iris-geometry)
 fi
-printf '%s\n' dp dp-jack dp-status "${scanout[@]}" gem eva usb usb-link drain \
+printf '%s\n' dp dp-jack dp-status "${scanout[@]}" gem "${prime[@]}" eva usb usb-link drain \
     "${iris[@]}" check adc touch stats charge pen game test test |
     cmp - "$work/passed"
 sha256sum --quiet --strict -c "$assets/after.sha256"
