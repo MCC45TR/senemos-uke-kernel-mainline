@@ -153,3 +153,12 @@ C fixtures and Rust camera tests on ARM64 with static linking. The host
 Rust compiler and the ARM64 Rust standard library must match. The tests
 use simulated devices.
 They do not produce packages, modify the build output or access the tablet.
+
+## External module header verification
+
+The local RPM verifier checks the development archive against the pinned
+source RPM. For the active header recipe, it compares eight regular files in
+the extracted development RPM with the expected paths and SHA-256 digests.
+The old development archive used for the signed .35 replay and the initial
+.36 builds is identified by its digest and reported as a legacy recipe.
+This does not certify its headers against the active build layers.

@@ -33,7 +33,7 @@ evr=$("${query[@]}" --qf '%{VERSION}-%{RELEASE}' "$srpm")
 [[ $("${query[@]}" --qf '%{NAME}:%{ARCH}:%{SOURCEPACKAGE}' "$srpm") == "$family:aarch64:1" ]]
 krel=${evr%.fc46}-unstable
 rpm2cpio "$srpm" | cpio -idm --quiet --no-preserve-owner --no-absolute-filenames \
-    ./senemos-native-profile-7.3.5.tar.xz ./o82-ambient.tar.xz
+    ./senemos-native-profile-7.3.5.tar.xz ./o82-ambient.tar.xz ./uke-kernel-devel.tar.xz
 tar -xJf senemos-native-profile-7.3.5.tar.xz native-profile/tests/kernel-module-signatures-contract.sh
 echo 'a59653c438da0af5a2f77191a4d92d5bcc27e3cfa8407b4c27f0a7a61bb0922a  native-profile/tests/kernel-module-signatures-contract.sh' | sha256sum -c --strict -
 tar -xJf o82-ambient.tar.xz o82-ambient/retained-modules.txt o82-ambient/retain-modules.sh
@@ -89,6 +89,7 @@ if [[ $stage == verify ]];then
 fi
 bash "$ctl/check-tree.sh" "$krel"
 "${query[@]}" --qf '[%{FILEDIGESTS}  %{FILENAMES}\n]' "$srpm" >source-inputs
+bash "$here/pc-devel-headers.sh" source-inputs uke-kernel-devel.tar.xz "root/usr/src/kernels/$krel"
 bash "$here/pc-oss-check.sh" "$krel" source-inputs \
     "root/usr/share/senemos/uke/$krel/source-composition.json" "root/usr/lib/modules/$krel"
 bash "$ctl/check-boot.sh" "$krel"
