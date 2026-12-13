@@ -17,6 +17,9 @@ fn main() -> std::io::Result<()> {
         Some("check" | "legacy-check" | "rescue-check" | "reporter" | "fixture")
     ) {
         let symbols = Command::new("/opt/pc/bin/readelf")
+            // Only the final target process may load the guest stdbuf library.
+            .env_remove("LD_PRELOAD")
+            .env_remove("LD_TRACE_LOADED_OBJECTS")
             .args(["-Ws", "--"])
             .arg(exe)
             .output()?;

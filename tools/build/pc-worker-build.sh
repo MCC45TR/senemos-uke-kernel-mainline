@@ -24,6 +24,21 @@ cp probe.c "$testdir/test.c"
 gcc -Werror "$testdir/test.c" -o "$testdir/test"
 llvm-readelf -h "$testdir/test" |grep -F X86-64
 "$testdir/test"
+# Match the flash fixture including its option order and stdbuf preload.
+cat >"$testdir/model.c" <<'C'
+#include <stdio.h>
+#include <stdio_ext.h>
+int main(void) { return !__flbf(stdout); }
+C
+cat >"$testdir/check-flash-thermal-unwind.sh" <<'SH'
+set -eu
+cc -Wall -Wextra -Werror -O2 -fsanitize=undefined -fno-sanitize-recover=all -o "$1/check" "$1/model.c"
+llvm-readelf -h "$1/check" |grep -F AArch64
+stdbuf -oL "$1/check" 2>buffer.log || { cat buffer.log >&2;exit 1; }
+if [[ -s buffer.log ]];then cat buffer.log >&2;exit 1;fi
+SH
+bash "$testdir/check-flash-thermal-unwind.sh" "$testdir"
+echo 'Target stdbuf provided line buffering without host preload'
 gcc -Werror -c "$testdir/test.c" -o "$testdir/test.o"
 llvm-readelf -h "$testdir/test.o" |grep -F AArch64
 [[ $(clang -dumpversion) == 23.1.7 ]]
