@@ -9,7 +9,7 @@ diff --git a/drivers/soc/qcom/qcom_stats.c b/drivers/soc/qcom/qcom_stats.c
  #include <linux/platform_device.h>
  #include <linux/seq_file.h>
  
-@@ -109,38 +110,61 @@
+@@ -109,57 +110,90 @@
  	u32 reserved[3];
  };
  
@@ -23,16 +23,13 @@ diff --git a/drivers/soc/qcom/qcom_stats.c b/drivers/soc/qcom/qcom_stats.c
 -	 */
 -	if (stat->last_entered_at > stat->last_exited_at)
 -		accumulated += arch_timer_read_counter() - stat->last_entered_at;
++	u64 now = arch_timer_read_counter();
 +
-+	if (stat->last_entered_at > stat->last_exited_at) {
-+		u64 now = arch_timer_read_counter();
-+
-+		if (now < stat->last_entered_at)
-+			return -EAGAIN;
-+		if (check_add_overflow(accumulated, now - stat->last_entered_at,
-+				       &accumulated))
-+			return -EOVERFLOW;
-+	}
++	if (now < stat->last_entered_at || now < stat->last_exited_at)
++		return -EAGAIN;
++	if (stat->last_entered_at > stat->last_exited_at &&
++	    check_add_overflow(accumulated, now - stat->last_entered_at, &accumulated))
++		return -EOVERFLOW;
  
  	seq_printf(s, "Count: %u\n", stat->count);
  	seq_printf(s, "Last Entered At: %llu\n", stat->last_entered_at);
@@ -68,8 +65,6 @@ diff --git a/drivers/soc/qcom/qcom_stats.c b/drivers/soc/qcom/qcom_stats.c
  		return -EINVAL;
  
 -	qcom_print_stats(s, stat);
--
--	return 0;
 +	/* Firmware can update SMEM while the subsystem enters or leaves sleep. */
 +	for (attempt = 0; attempt < 3; attempt++) {
 +		qcom_read_sleep_stats(stat, &first);
@@ -80,20 +75,52 @@ diff --git a/drivers/soc/qcom/qcom_stats.c b/drivers/soc/qcom/qcom_stats.c
 +			return qcom_print_stats(s, &second);
 +	}
 +	return -EAGAIN;
++}
+ 
+-	return 0;
++static void qcom_read_soc_stats(const struct stats_data *d, struct sleep_stats *stat,
++				u32 *votes)
++{
++	memcpy_fromio(stat, d->base, sizeof(*stat));
++	if (d->appended_stats_avail)
++		memcpy_fromio(votes, d->base + sizeof(*stat), sizeof(*votes));
  }
  
  static int qcom_soc_sleep_stats_show(struct seq_file *s, void *unused)
-@@ -148,9 +172,12 @@
- 	struct stats_data *d = s->private;
- 	void __iomem *reg = d->base;
- 	struct sleep_stats stat;
-+	int ret;
- 
- 	memcpy_fromio(&stat, reg, sizeof(stat));
+ {
+-	struct stats_data *d = s->private;
+-	void __iomem *reg = d->base;
+-	struct sleep_stats stat;
+-
+-	memcpy_fromio(&stat, reg, sizeof(stat));
 -	qcom_print_stats(s, &stat);
-+	ret = qcom_print_stats(s, &stat);
-+	if (ret)
+-
+-	if (d->appended_stats_avail) {
+-		struct appended_stats votes;
+-
+-		memcpy_fromio(&votes, reg + sizeof(struct sleep_stats), sizeof(votes));
+-		seq_printf(s, "Client Votes: %#x\n", votes.client_votes);
++	const struct stats_data *d = s->private;
++	struct sleep_stats first, second;
++	u32 first_votes = 0, second_votes = 0;
++	int attempt, ret;
++
++	for (attempt = 0; attempt < 3; attempt++) {
++		qcom_read_soc_stats(d, &first, &first_votes);
++		/* Finish reading the record and optional votes before sampling again. */
++		rmb();
++		qcom_read_soc_stats(d, &second, &second_votes);
++		if (first_votes != second_votes || memcmp(&first, &second, sizeof(first)))
++			continue;
++
++		ret = qcom_print_stats(s, &second);
++		if (!ret && d->appended_stats_avail)
++			seq_printf(s, "Client Votes: %#x\n", second_votes);
 +		return ret;
+ 	}
  
- 	if (d->appended_stats_avail) {
- 		struct appended_stats votes;
+-	return 0;
++	return -EAGAIN;
+ }
+ 
+ static void qcom_ddr_stats_print(struct seq_file *s, struct ddr_stats_entry *data)

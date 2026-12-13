@@ -98,7 +98,7 @@ check_source touch
 bash ./test-flicker.sh "$root"
 {
     cat stats.h
-    sed -n '/^static int qcom_print_stats(/,/^static int qcom_soc_sleep_stats_show(/{ /^static int qcom_soc_sleep_stats_show(/!p; }' \
+    sed -n '/^static int qcom_print_stats(/,/^static void qcom_ddr_stats_print(/{ /^static void qcom_ddr_stats_print(/!p; }' \
         "$root/drivers/soc/qcom/qcom_stats.c"
     cat stats.inc
 } > "$tmp/stats.c"
