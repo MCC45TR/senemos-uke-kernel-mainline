@@ -25,6 +25,9 @@ check_source dp
 } > "$tmp/dp-jack-under-test.h"
 cp -- dp-jack.c "$tmp/"
 check_source dp-jack
+bash dp-status.sh "$root" "$tmp"
+cp -- dp-status.c "$tmp/"
+check_source dp-status
 {
     cat gem.h
     awk '/^static (void|int|struct page \*\*) ?(sync_for_device|sync_for_cpu|get_pages|put_pages)\(/ {keep=1}

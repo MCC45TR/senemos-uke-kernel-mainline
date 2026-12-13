@@ -1,4 +1,6 @@
-c9e90048e9cd3edb1b946f5630852f46e2fd3dd668f4073d79b72cbe2f5f9447  drivers/gpu/drm/msm/dp/dp_display.c
+3432f791cd0e4e16883d8bd01002257fe941a716a22f8570dd252b301321c78b  drivers/gpu/drm/msm/dp/dp_display.c
+928cdadcdc7ff8e71c7f504cd7bf641fdaa5df019f31865981f3bb8a7a3e99d4  drivers/gpu/drm/msm/dp/dp_link.c
+3f18c144196dcd905fbcd739b1d5b7b0af7cffa200bc93de61f683fa113d4f60  drivers/gpu/drm/msm/dp/dp_link.h
 e9a2b5cb200f20b3ac9e8b8842ec0341342f54185fbea5aec7c5a99f104bf7d2  drivers/gpu/drm/msm/msm_gem.c
 c71742bf780f7570fae2a5417a1b2ed2560201c53cd19b58bd2a1486af1075f2  drivers/hid/Kconfig
 0823546e45c794d24277fa3333e60b66686b6bdfbc995d8af6a4ef64a70138c9  drivers/hid/hid-xiaomi.c
