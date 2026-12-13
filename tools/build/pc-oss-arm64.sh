@@ -1,14 +1,23 @@
 #!/usr/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Replay an unpacked, trusted runtime layer without changing the supplied tree.
+# Replay a trusted runtime layer without changing the supplied tree.
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
-[[ $# == 2 && $EUID != 0 && $(uname -m) == x86_64 ]]
+[[ ( $# == 2 || $# == 3 ) && $EUID != 0 && $(uname -m) == x86_64 ]]
 root=$(realpath -e -- "$1")
 assets=$(realpath -e -- "$2")
 here=$(dirname "$(realpath -e -- "$0")")
-[[ -d $root && -d $assets && -s $assets/SHA256SUMS ]]
+[[ -d $root ]]
+if (( $# == 3 ));then
+    [[ -f $assets && $3 =~ ^[0-9a-f]{64}$ ]] || {
+        echo 'Supply the source RPM and its independent SHA-256 digest.' >&2
+        exit 2
+    }
+elif [[ ! -d $assets || ! -s $assets/SHA256SUMS ]];then
+    echo 'Supply an unpacked OSS directory or a source RPM with SHA-256.' >&2
+    exit 2
+fi
 [[ -x $SENEMOS_QEMU && $SENEMOS_QEMU_SHA256 =~ ^[a-f0-9]{64}$ ]]
 [[ $(sha256sum <"$SENEMOS_QEMU" |cut -d' ' -f1) == "$SENEMOS_QEMU_SHA256" ]]
 [[ -s $SENEMOS_ARM64_ROOT/usr/lib64/libc.a ]]
@@ -27,7 +36,40 @@ work=$(realpath -e "$work")
 trap cleanup EXIT
 df -Pk "$work" |awk 'NR==2 {exit $4 < 256*1024}'
 df -Pi "$work" |awk 'NR==2 && $2 {exit $4 < 1024}'
-(cd "$assets";sha256sum --quiet --strict -c SHA256SUMS)
+if (( $# == 3 ));then
+    name=uke-oss-runtime-738
+    srpm=$assets
+    [[ $(sha256sum <"$srpm" |cut -d' ' -f1) == "$3" ]] || {
+        echo 'Source RPM digest mismatch' >&2
+        exit 1
+    }
+    [[ $(rpm -qp --qf '%{NAME} %{ARCH} %{SOURCEPACKAGE} %{FILEDIGESTALGO}' "$srpm") == \
+        'senemos-uke-linux-kernel-mainline-unstable aarch64 1 8' ]]
+    expected=$(rpm -qp --qf '[%{FILENAMES}\t%{FILEDIGESTS}\n]' "$srpm" |
+        awk -F '\t' -v f="$name.tar.xz" '$1==f {print $2}')
+    [[ $expected =~ ^[a-f0-9]{64}$ ]]
+    # Stream only the runtime archive. Never install the RPM or unpack the
+    # kernel sources. Check the archive against its own source header.
+    archive=$work/layer.tar.xz
+    rpm2cpio "$srpm" |cpio --quiet -i --to-stdout "$name.tar.xz" "./$name.tar.xz" >"$archive"
+    [[ $(sha256sum <"$archive" |cut -d' ' -f1) == "$expected" ]]
+    tar -tJvf "$archive" --numeric-owner |awk -v dir="$name/" '
+        $6==dir && /^d/ && NF==6 {dirs++; next}
+        NF!=6 || !/^-/{exit 1}
+        index($6,dir)!=1 || substr($6,length(dir)+1)!~/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/ {exit 1}
+        seen[$6]++ {exit 1}
+        END {if (dirs!=1) exit 1}'
+    tar -xJf "$archive" --no-same-owner --no-same-permissions -C "$work"
+    assets=$work/$name
+    printf 'Verified source RPM %s and OSS archive %s\n' "$3" "$expected"
+fi
+(
+    cd "$assets"
+    sha256sum --quiet --strict -c SHA256SUMS
+    { echo SHA256SUMS; cut -c67- SHA256SUMS; } |sort >"$work/expected"
+    find . -mindepth 1 -type f -printf '%P\n' |sort |cmp - "$work/expected"
+    [[ -z $(find . -mindepth 1 ! -type f -print -quit) ]]
+)
 # Read only files that contribute to this fixture, including the unmodified
 # DRM helper and EVA reply layouts used by the function extractors.
 cat "$assets"/{before,fixture}.sha256 >"$work/inputs"

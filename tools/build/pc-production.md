@@ -135,6 +135,13 @@ A reduced tree containing the required inputs also works. Include the
 generated touch fixture, native-profile tests, DRM helpers and EVA header.
 The checks reject stale inputs and work on temporary copies.
 
+Use `./senemos-derle.sh --test-oss-arm64 TREE SRPM SHA256` to run the
+same tests directly from a trusted source RPM. Supply the full independent
+SHA-256 digest of the package. The runner checks the source package identity
+and the runtime archive digest, then extracts only the flat OSS layer.
+The tree must still match the inputs before that layer is applied.
+Both forms run code from the specified source. Use reviewed sources only.
+
 This mode uses the existing local ARM64 root, Clang, GCC, Rust and the
 pinned user-mode QEMU binary from the private build settings. It runs the
 native tests with their sanitizer and Rust warning checks, and repeats the
