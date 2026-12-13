@@ -125,3 +125,18 @@ with and without the required matching deploy-control package. It rejects
 unexpected removals, downgrades and replacements and checks for an unchanged
 installed package list. A real device has its own package set, trust and retention
 policy. This test performs no system installation, slot change or reboot.
+
+## Local ARM64 driver tests
+
+Use `./senemos-derle.sh --test-oss-arm64 TREE ASSETS` on the development PC.
+Supply the prepared Linux tree at the entry to the OSS runtime layer and
+the trusted, unpacked `uke-oss-runtime-738` directory from the same build.
+A reduced tree containing the required inputs also works. Include the
+generated touch fixture, native-profile tests, DRM helpers and EVA header.
+The checks reject stale inputs and work on temporary copies.
+
+This mode uses the existing local ARM64 root, Clang, GCC, Rust and the
+pinned user-mode QEMU binary from the private build settings. It runs the
+native tests with their sanitizer and Rust warning checks, and repeats the
+C fixtures on ARM64 with static linking. The tests use simulated devices.
+They do not produce packages, modify the build output or access the tablet.

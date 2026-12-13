@@ -1,0 +1,84 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Replay an unpacked, trusted runtime layer without changing the supplied tree.
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C
+[[ $# == 2 && $EUID != 0 && $(uname -m) == x86_64 ]]
+root=$(realpath -e -- "$1")
+assets=$(realpath -e -- "$2")
+here=$(dirname "$(realpath -e -- "$0")")
+[[ -d $root && -d $assets && -s $assets/SHA256SUMS ]]
+[[ -x $SENEMOS_QEMU && $SENEMOS_QEMU_SHA256 =~ ^[a-f0-9]{64}$ ]]
+[[ $(sha256sum <"$SENEMOS_QEMU" |cut -d' ' -f1) == "$SENEMOS_QEMU_SHA256" ]]
+[[ -s $SENEMOS_ARM64_ROOT/usr/lib64/libc.a ]]
+[[ $(<"$SENEMOS_ARM64_ROOT/.senemos-ready") == "$(sha256sum <"$SENEMOS_ARM64_ROOT/usr/lib/sysimage/rpm/rpmdb.sqlite" |cut -d' ' -f1)" ]]
+bash "$here/pc-cache.sh" before
+work=$(mktemp -d -- "${TMPDIR:-/tmp}/senemos-oss.XXXXXXXX")
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    cd / || exit 1
+    find "$work" -xdev -depth -delete || rc=1
+    bash "$here/pc-cache.sh" after || rc=1
+    exit "$rc"
+}
+work=$(realpath -e "$work")
+trap cleanup EXIT
+df -Pk "$work" |awk 'NR==2 {exit $4 < 256*1024}'
+df -Pi "$work" |awk 'NR==2 && $2 {exit $4 < 1024}'
+(cd "$assets";sha256sum --quiet --strict -c SHA256SUMS)
+# Read only files that contribute to this fixture, including the unmodified
+# DRM helper and EVA reply layouts used by the function extractors.
+cat "$assets"/{before,fixture}.sha256 >"$work/inputs"
+cat >>"$work/inputs" <<'INPUTS'
+ed20408517091c3814b6d503c2d96ab16c19a1c5adc855d0e7810d46d0927615  drivers/media/platform/qcom/uke-eva-vpu5.h
+0bf7aabed0c60e30bd965f3aa74b782f1571a57049a42d80a1a5d62d68322757  drivers/gpu/drm/display/drm_dp_helper.c
+7f7958ee96e2dcd2329ef53422b1801eb2ba0a2f47febdc42cfb808a45754c5f  include/drm/display/drm_dp.h
+fa49d29e5510ccf4516724dd9d34666c23873467ee0d7e0c02bca870eeb0c132  include/drm/display/drm_dp_helper.h
+INPUTS
+mkdir "$work/tree"
+cd "$root"
+while read -r hash file;do
+    [[ $hash =~ ^[a-f0-9]{64}$ && $file =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_./-]*$ ]]
+    [[ $file != *..* && -f $file && $(realpath -e -- "$file") == "$root/$file" ]]
+    cp --parents -- "$file" "$work/tree/"
+done <"$work/inputs"
+cd "$work/tree"
+sha256sum --quiet --strict -c "$work/inputs"
+export GIT_CEILING_DIRECTORIES=$work
+git apply --whitespace=error-all "$assets"/[0-9]*.patch
+sha256sum --quiet --strict -c "$assets/after.sha256"
+# Keep the sanitized host run. Also link each C fixture statically for
+# AArch64 and run it with the pinned user-mode emulator, outside binfmt.
+export UKE_FIXTURE_WORK=$work
+cat >"$work/cc" <<'COMPILER'
+#!/usr/bin/bash
+set -Eeuo pipefail
+gcc "$@"
+args=()
+while (( $# ));do
+    case $1 in
+        -o) shift; output=$1 ;;
+        -fsanitize=*|-fno-sanitize-recover=*) ;;
+        *) args+=("$1") ;;
+    esac
+    shift
+done
+name=${output##*/}
+arm=$UKE_FIXTURE_WORK/test-arm64
+clang --target=aarch64-redhat-linux --sysroot="$SENEMOS_ARM64_ROOT" \
+    --gcc-install-dir="$SENEMOS_ARM64_ROOT/usr/lib/gcc/aarch64-redhat-linux/16" \
+    -L"$SENEMOS_ARM64_ROOT/usr/lib64" -fuse-ld=lld -static "${args[@]}" -o "$arm"
+readelf -h "$arm" |grep -Eq 'Machine: +AArch64$'
+if readelf -l "$arm" |grep -w INTERP;then exit 1;fi
+timeout 30 "$SENEMOS_QEMU" "$arm"
+echo "$name" >>"$UKE_FIXTURE_WORK/passed"
+COMPILER
+chmod 700 "$work/cc"
+CC="$work/cc" bash "$assets/check.sh" "$work/tree"
+printf '%s\n' dp dp-jack dp-status gem eva usb usb-link drain check adc touch stats charge pen game test test |
+    cmp - "$work/passed"
+sha256sum --quiet --strict -c "$assets/after.sha256"
+(cd "$root";sha256sum --quiet --strict -c "$work/inputs")
+echo 'Passed 17 ARM64 C runs in QEMU and the native host suite. No device tests.'
