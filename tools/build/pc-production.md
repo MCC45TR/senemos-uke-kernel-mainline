@@ -177,3 +177,26 @@ the extracted development RPM with the expected paths and SHA-256 digests.
 The old development archive used for the signed .35 replay and the initial
 .36 builds is identified by its digest and reported as a legacy recipe.
 This does not certify its headers against the active build layers.
+
+## Encrypted data partitions in a disposable ARM64 guest
+
+Use `./senemos-derle.sh --test-storage-arm64 CORE_SHA256` on the PC with
+the trusted SHA-256 of the signed local core RPM in the production output.
+This argument identifies the binary RPM. The command requires a tmpfs
+at /tmp with 2 GiB free, at least 4 GiB available RAM, the existing Fedora
+ARM64 toolchain and VM inputs, cryptsetup, e2fsprogs and sfdisk with
+4096-byte sector support.
+
+The runner checks the local signing fingerprint and the unified proof
+kernel, then boots that kernel with a small synthetic root on a private
+226 MiB virtual disk. The two data partitions exercise ext4 fscrypt v2
+and LUKS2 with dm-crypt and ext4. Credentials are generated per run.
+The test covers key removal while a file is open, remounting, refusal
+of an unrelated key, reading after unlocking, reopening with a recovery
+slot, a backup header and searches for four known strings. The VM has no
+network or host block device. The guest executable and keys exist only in
+temporary test files. Keep them out of RPMs and boot images.
+
+This mode exercises software fallback. Encrypted root boot, hardware-wrapped
+keys, secure firmware, physical UFS and recovery on the tablet require
+separate validation.

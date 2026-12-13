@@ -15,6 +15,8 @@ Usage: ./senemos-derle.sh [MODE]
   --check-production [SRPM SHA256]   verify source and build environment only
   --verify-production [SRPM SHA256]  verify the last full output and boot tests
   --test-transaction RPMDB    test local RPMs on disposable offline databases
+  --test-storage-arm64 CORE_SHA256
+                              test ext4 fscrypt and LUKS2 on a disposable ARM64 guest disk
   --test-oss-arm64 TREE ASSETS  replay OSS driver tests on the host and ARM64 QEMU
   --test-oss-arm64 TREE SRPM SHA256 [--extended]
                               replay the OSS layer, optionally with Wi-Fi, FastRPC and audio
@@ -40,7 +42,7 @@ case $mode in
         if [[ $mode != --development ]];then args+=("$mode");fi
         exec "$here/pc-arm64.sh" "${SENEMOS_SOURCE:-$parent/linux-7.3.8-uke}" \
             "${SENEMOS_CONFIG:-$parent/local-seed.config}" "$parent" "${args[@]}" ;;
-    --production|--prepare-production|--check-production|--verify-production|--test-transaction|--test-oss-arm64|--status) ;;
+    --production|--prepare-production|--check-production|--verify-production|--test-transaction|--test-oss-arm64|--test-storage-arm64|--status) ;;
     *) usage >&2;exit 2 ;;
 esac
 settings=$parent/pc-production.env
@@ -52,6 +54,10 @@ if [[ $mode == --test-oss-arm64 ]];then
     exec bash "$here/pc-oss-arm64.sh" "$@"
 fi
 state=$parent/.senemos-arm64
+if [[ $mode == --test-storage-arm64 ]];then
+    [[ $# == 1 && $1 =~ ^[0-9a-f]{64}$ ]] || { usage >&2; exit 2; }
+    exec bash "$here/pc-storage-arm64.sh" "$state" "$1"
+fi
 if mkdir -m700 -- "$state" 2>/dev/null; then printf "%s\n" senemos-private-arm64-v1 >"$state/.owner"; fi
 [[ -O $state && ! -L $state && -d $state && $(stat -c %a "$state") == 700 && -O $state/.owner && ! -L $state/.owner && $(<"$state/.owner") == senemos-private-arm64-v1 ]]
 if [[ $mode == --status ]]; then
