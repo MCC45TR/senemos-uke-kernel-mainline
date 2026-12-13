@@ -59,6 +59,23 @@ done <<'CASES'
 11 drivers/media/v4l2-core/v4l2-flash-led-class
 12 drivers/soc/qcom/qcom_imem_boot_stats
 CASES
+# Perturb just one ELF symbol on a disposable copy. The display and GPU
+# checks use the same MSM module, so replacing it would fail too early.
+while read -r id path symbol;do
+    file=copy/kernel/$path.ko.zst
+    mv "$file" withheld
+    zstd -qdc -- withheld >original.ko
+    llvm-objcopy --redefine-sym "$symbol=missing_$symbol" original.ko changed.ko
+    zstd -q -c changed.ko >"$file"
+    refuse "$id" "$symbol"
+    mv withheld "$file"
+done <<'SYMBOLS'
+07 drivers/gpu/drm/msm/msm msm_gem_prime_export
+07 drivers/gpu/drm/msm/msm msm_gem_prime_import
+07 drivers/gpu/drm/msm/msm msm_gem_dmabuf_release
+08 drivers/soc/qcom/uke-cpucp-log uke_cpucp_log_receive
+08 drivers/soc/qcom/uke-cpucp-log uke_cpucp_log_publish
+SYMBOLS
 for entry in '04 drivers/usb/dwc3/dwc3 __dwc3_set_mode' \
              '06 drivers/media/platform/qcom/iris/qcom-iris iris_vb2_buf_queue' \
              '05 sound/soc/qcom/qdsp6/q6apm-dai event_handler_compr';do
@@ -77,5 +94,5 @@ mv "$file" original
 refuse 13 "$work/$file"
 cp copy/kernel/drivers/misc/fastrpc.ko.zst "$file"
 refuse 13 uke_oem_charge_pump_snapshot_show
-[[ $negative_count == 37 ]]
+[[ $negative_count == 42 ]]
 printf 'PASS 14 package groups and %d negative checks on isolated copies\n' "$negative_count"

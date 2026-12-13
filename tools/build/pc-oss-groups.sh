@@ -79,7 +79,8 @@ module drivers/media/platform/qcom/iris/qcom-iris iris_vb2_buf_queue iris_vdec_q
 module drivers/gpu/drm/msm/msm msm_dp_link_process_request uke_dp_stream_state_show
 passed
 begin '07 GPU' DRM_MSM=m
-module drivers/gpu/drm/msm/msm adreno_gpu_init a6xx_gpu_busy msm_gem_free_object
+module drivers/gpu/drm/msm/msm adreno_gpu_init a6xx_gpu_busy msm_gem_free_object \
+    msm_gem_prime_export msm_gem_prime_import msm_gem_dmabuf_release
 modinfo -F parm "$root/kernel/drivers/gpu/drm/msm/msm.ko.zst" >"$scratch/params"
 for param in uke_gem_large_folios uke_gem_wc_folios;do
     grep -q "^$param:" "$scratch/params" || fail "$param"
@@ -88,7 +89,7 @@ passed
 begin '08 memory' QCOM_UKE_MEMLAT=y
 builtin_functions uke_memlat_online uke_memlat_suspend uke_memlat_resume
 module drivers/hwtracing/coresight/coresight-etm4x
-module drivers/soc/qcom/uke-cpucp-log
+module drivers/soc/qcom/uke-cpucp-log uke_cpucp_log_receive uke_cpucp_log_publish
 passed
 begin '09 thermal' QCOM_SPMI_ADC5_GEN3=m QCOM_SPMI_TEMP_ALARM=m
 module drivers/iio/adc/qcom-spmi-adc5-gen3 adc5_gen3_do_conversion
