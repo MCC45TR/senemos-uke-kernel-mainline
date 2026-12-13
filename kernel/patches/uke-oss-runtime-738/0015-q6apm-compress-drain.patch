@@ -1,0 +1,295 @@
+diff --git a/sound/soc/qcom/qdsp6/q6apm-dai.c b/sound/soc/qcom/qdsp6/q6apm-dai.c
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -60,6 +60,14 @@
+ 	Q6APM_STREAM_RUNNING,
+ };
+ 
++enum q6apm_drain_state {
++	Q6APM_DRAIN_IDLE,
++	Q6APM_DRAIN_QUEUED,
++	Q6APM_DRAIN_SENT,
++	Q6APM_DRAIN_DONE,
++	Q6APM_DRAIN_FAILED,
++};
++
+ struct q6apm_dai_rtd {
+ 	struct snd_pcm_substream *substream;
+ 	struct snd_compr_stream *cstream;
+@@ -83,7 +91,8 @@
+ 	enum stream_state state;
+ 	struct q6apm_graph *graph;
+ 	struct mutex lock;
+-	bool notify_on_drain;
++	enum q6apm_drain_state drain;
++	struct work_struct drain_work;
+ 	spinlock_t pcm_period_lock;
+ 	struct work_struct pcm_period_work;
+ 	bool pcm_period_closed;
+@@ -221,57 +230,102 @@
+ 	}
+ }
+ 
++/*
++ * ALSA enters DRAINING after trigger returns. Serialize the notification
++ * with that transition without blocking the ordered GPR receive worker.
++ */
++static void q6apm_compr_drain_work(struct work_struct *work)
++{
++	struct q6apm_dai_rtd *prtd = container_of(work, struct q6apm_dai_rtd,
++						  drain_work);
++	struct snd_compr_stream *stream = prtd->cstream;
++
++	guard(mutex)(&stream->device->lock);
++	guard(mutex)(&prtd->lock);
++
++	if (prtd->drain == Q6APM_DRAIN_FAILED) {
++		/* Submission already stopped. Wake readers without reporting EOS. */
++		prtd->drain = Q6APM_DRAIN_IDLE;
++		stream->partial_drain = false;
++		stream->runtime->state = SNDRV_PCM_STATE_XRUN;
++		snd_compr_fragment_elapsed(stream);
++	} else if (prtd->drain == Q6APM_DRAIN_DONE) {
++		prtd->drain = Q6APM_DRAIN_IDLE;
++		if (!stream->partial_drain)
++			prtd->state = Q6APM_STREAM_STOPPED;
++		snd_compr_drain_notify(stream);
++	}
++}
++
++/* One outstanding buffer per stream. Called with prtd->lock held. */
++static int q6apm_compr_submit(struct q6apm_dai_rtd *prtd, u32 flags)
++{
++	u64 left;
++	u32 len;
++	int ret;
++
++	if (prtd->drain == Q6APM_DRAIN_FAILED)
++		return -EPIPE;
++	if (prtd->drain == Q6APM_DRAIN_SENT || prtd->drain == Q6APM_DRAIN_DONE)
++		return 0;
++	if (prtd->bytes_sent > prtd->bytes_received || prtd->copied_total > prtd->bytes_sent)
++		return -EIO;
++
++	left = prtd->bytes_received - prtd->bytes_sent;
++	if (left && prtd->copied_total == prtd->bytes_sent) {
++		len = min_t(u64, left, prtd->pcm_count);
++		if (prtd->drain == Q6APM_DRAIN_QUEUED && prtd->cstream->partial_drain &&
++		    len == left)
++			flags |= APM_LAST_BUFFER_FLAG;
++		ret = q6apm_write_async(prtd->graph, len, 0, 0, flags);
++		if (ret < 0)
++			return ret;
++		prtd->bytes_sent += len;
++	}
++
++	/* DRAIN may arrive after the final write or even its completion. */
++	if (prtd->drain == Q6APM_DRAIN_QUEUED && prtd->bytes_sent == prtd->bytes_received) {
++		ret = audioreach_shared_memory_send_eos(prtd->graph);
++		if (ret < 0)
++			return ret;
++		prtd->drain = Q6APM_DRAIN_SENT;
++	}
++	return 0;
++}
++
+ static void event_handler_compr(uint32_t opcode, uint32_t token,
+ 				void *payload, void *priv)
+ {
+ 	struct q6apm_dai_rtd *prtd = priv;
+-	struct snd_compr_stream *substream = prtd->cstream;
+-	uint32_t wflags = 0;
+-	uint64_t avail;
+-	uint32_t bytes_written, bytes_to_write;
+-	bool is_last_buffer = false;
++	u32 bytes;
+ 
+ 	guard(mutex)(&prtd->lock);
+ 	switch (opcode) {
+ 	case APM_CLIENT_EVENT_CMD_EOS_DONE:
+-		if (prtd->notify_on_drain) {
+-			snd_compr_drain_notify(prtd->cstream);
+-			prtd->notify_on_drain = false;
+-		} else {
+-			prtd->state = Q6APM_STREAM_STOPPED;
++		if (prtd->drain == Q6APM_DRAIN_SENT) {
++			prtd->drain = Q6APM_DRAIN_DONE;
++			if (prtd->copied_total == prtd->bytes_sent)
++				queue_work(system_dfl_wq, &prtd->drain_work);
+ 		}
+ 		break;
+ 	case APM_CLIENT_EVENT_DATA_WRITE_DONE:
+-		bytes_written = token >> APM_WRITE_TOKEN_LEN_SHIFT;
+-		prtd->copied_total += bytes_written;
+-		snd_compr_fragment_elapsed(substream);
+-
+-		if (prtd->state != Q6APM_STREAM_RUNNING)
++		bytes = token >> APM_WRITE_TOKEN_LEN_SHIFT;
++		if (!bytes || prtd->copied_total >= prtd->bytes_sent ||
++		    bytes != prtd->bytes_sent - prtd->copied_total)
++			break;
++		prtd->copied_total += bytes;
++		snd_compr_fragment_elapsed(prtd->cstream);
++		if (prtd->drain == Q6APM_DRAIN_DONE) {
++			queue_work(system_dfl_wq, &prtd->drain_work);
+ 			break;
+-
+-		avail = prtd->bytes_received - prtd->bytes_sent;
+-
+-		if (avail > prtd->pcm_count) {
+-			bytes_to_write = prtd->pcm_count;
+-		} else {
+-			if (substream->partial_drain || prtd->notify_on_drain)
+-				is_last_buffer = true;
+-			bytes_to_write = avail;
+ 		}
+-
+-		if (bytes_to_write) {
+-			if (substream->partial_drain && is_last_buffer)
+-				wflags |= APM_LAST_BUFFER_FLAG;
+-
+-			q6apm_write_async(prtd->graph,
+-						bytes_to_write, 0, 0, wflags);
+-
+-			prtd->bytes_sent += bytes_to_write;
+-
+-			if (prtd->notify_on_drain && is_last_buffer)
+-				audioreach_shared_memory_send_eos(prtd->graph);
++		if (prtd->state != Q6APM_STREAM_RUNNING)
++			break;
++		if (q6apm_compr_submit(prtd, 0) < 0) {
++			prtd->state = Q6APM_STREAM_STOPPED;
++			prtd->drain = Q6APM_DRAIN_FAILED;
++			queue_work(system_dfl_wq, &prtd->drain_work);
+ 		}
+-
+ 		break;
+ 	default:
+ 		break;
+@@ -841,6 +895,7 @@
+ 
+ 	prtd->cstream = stream;
+ 	mutex_init(&prtd->lock);
++	INIT_WORK(&prtd->drain_work, q6apm_compr_drain_work);
+ 
+ 	size = COMPR_PLAYBACK_MAX_FRAGMENT_SIZE * COMPR_PLAYBACK_MAX_NUM_FRAGMENTS;
+ 	ret = snd_dma_alloc_pages(SNDRV_DMA_TYPE_DEV, dev, size, &prtd->dma_buffer);
+@@ -886,6 +941,7 @@
+ 	q6apm_free_fragments(prtd->graph, SNDRV_PCM_STREAM_PLAYBACK);
+ 	q6apm_unmap_memory_fixed_region(component->dev, prtd->graph->id);
+ 	q6apm_graph_close(prtd->graph);
++	cancel_work_sync(&prtd->drain_work);
+ 	snd_dma_free_pages(&prtd->dma_buffer);
+ 	prtd->graph = NULL;
+ 	kfree(prtd);
+@@ -944,12 +1000,10 @@
+ }
+ 
+ static int q6apm_dai_compr_trigger(struct snd_soc_component *component,
+-			    struct snd_compr_stream *stream, int cmd)
++				   struct snd_compr_stream *stream, int cmd)
+ {
+ 	struct snd_compr_runtime *runtime = stream->runtime;
+ 	struct q6apm_dai_rtd *prtd = runtime->private_data;
+-	u64 available;
+-	u32 bytes;
+ 	int ret;
+ 
+ 	guard(mutex)(&prtd->lock);
+@@ -958,22 +1012,14 @@
+ 	case SNDRV_PCM_TRIGGER_START:
+ 	case SNDRV_PCM_TRIGGER_RESUME:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
+-		if (prtd->bytes_sent != prtd->copied_total ||
+-		    prtd->bytes_sent >= prtd->bytes_received) {
+-			prtd->state = Q6APM_STREAM_RUNNING;
+-			break;
+-		}
+-
+-		available = prtd->bytes_received - prtd->bytes_sent;
+-		bytes = min_t(u64, available, prtd->pcm_count);
+-		ret = q6apm_write_async(prtd->graph, bytes, 0, 0, NO_TIMESTAMP);
++		ret = q6apm_compr_submit(prtd, NO_TIMESTAMP);
+ 		if (ret < 0)
+ 			return ret;
+-
+-		prtd->bytes_sent += bytes;
+ 		prtd->state = Q6APM_STREAM_RUNNING;
+ 		break;
+ 	case SNDRV_PCM_TRIGGER_STOP:
++		prtd->drain = Q6APM_DRAIN_IDLE;
++		fallthrough;
+ 	case SNDRV_PCM_TRIGGER_SUSPEND:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+ 		prtd->state = Q6APM_STREAM_STOPPED;
+@@ -983,7 +1029,15 @@
+ 		break;
+ 	case SND_COMPR_TRIGGER_DRAIN:
+ 	case SND_COMPR_TRIGGER_PARTIAL_DRAIN:
+-		prtd->notify_on_drain = true;
++		if (prtd->drain != Q6APM_DRAIN_IDLE)
++			return -EBUSY;
++		prtd->drain = Q6APM_DRAIN_QUEUED;
++		ret = q6apm_compr_submit(prtd, 0);
++		if (ret < 0) {
++			prtd->drain = Q6APM_DRAIN_IDLE;
++			stream->partial_drain = false;
++			return ret;
++		}
+ 		break;
+ 	default:
+ 		return -EINVAL;
+@@ -1153,12 +1207,11 @@
+ 	struct q6apm_dai_rtd *prtd = runtime->private_data;
+ 	void *dstn;
+ 	size_t copy;
+-	u32 wflags = 0;
++	int ret;
+ 	u32 app_pointer;
+ 	uint64_t bytes_received;
+ 	uint64_t temp_bytes_received;
+-	uint32_t bytes_to_write;
+-	uint64_t avail, bytes_in_flight = 0;
++	u32 submitted = 0;
+ 
+ 	bytes_received = prtd->bytes_received;
+ 	temp_bytes_received = bytes_received;
+@@ -1187,7 +1240,17 @@
+ 	}
+ 
+ 	guard(mutex)(&prtd->lock);
+-	bytes_in_flight = prtd->bytes_received - prtd->copied_total;
++	if (prtd->drain == Q6APM_DRAIN_FAILED)
++		return -EPIPE;
++
++	/* A failed starvation refill must leave the ring available for retry. */
++	if (count && prtd->state == Q6APM_STREAM_RUNNING &&
++	    prtd->bytes_received == prtd->copied_total) {
++		submitted = min_t(size_t, count, prtd->pcm_count);
++		ret = q6apm_write_async(prtd->graph, submitted, 0, 0, 0);
++		if (ret < 0)
++			return ret;
++	}
+ 
+ 	if (prtd->next_track) {
+ 		prtd->next_track = false;
+@@ -1196,18 +1259,7 @@
+ 	}
+ 
+ 	prtd->bytes_received = bytes_received + count;
+-
+-	/* Kick off the data to dsp if its starving!! */
+-	if (prtd->state == Q6APM_STREAM_RUNNING && (bytes_in_flight == 0)) {
+-		bytes_to_write = prtd->pcm_count;
+-		avail = prtd->bytes_received - prtd->bytes_sent;
+-
+-		if (avail < prtd->pcm_count)
+-			bytes_to_write = avail;
+-
+-		q6apm_write_async(prtd->graph, bytes_to_write, 0, 0, wflags);
+-		prtd->bytes_sent += bytes_to_write;
+-	}
++	prtd->bytes_sent += submitted;
+ 
+ 	return count;
+ }

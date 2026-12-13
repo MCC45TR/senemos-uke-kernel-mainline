@@ -84,6 +84,11 @@ if jq -e '.android_bootstrap | has("native_hardware_loader")' "$manifest" >/dev/
     jq -e '.android_bootstrap.native_hardware_loader == "firmware-readback-v1"' "$manifest" >/dev/null
     strings -- "$helper" | grep -Fx -- '--load-native-hardware' >/dev/null
 fi
+if jq -e '.android_bootstrap | has("turnip_bind_probe")' "$manifest" >/dev/null; then
+    [[ -n $helper_digest ]]
+    jq -e '.android_bootstrap.turnip_bind_probe == "readonly-inode-v1"' "$manifest" >/dev/null
+    strings -- "$helper" | grep -Fx -- '--check-turnip-bind' >/dev/null
+fi
 (
     cd "$proof"
     awk '{print $2}' SHA256SUMS | sort | cmp - <(printf '%s\n' "${proof_files[@]}" | sort)
@@ -171,7 +176,7 @@ jq -e --arg release "$release" --arg source "$source" --slurpfile lock "$lock" '
     .boot.boot_bytes==100663296 and .boot.external_ramdisk_bytes==0 and
     .boot.signature_bytes==0 and .boot.initramfs_sha256==.initramfs_sha256
 ' "$manifest" >/dev/null
-bash "$repo/tools/build/inspect-embedded-initramfs.sh" "$boot" --receipt "$manifest" "$work/embedded"
+sh "$repo/tools/build/inspect-embedded-initramfs.sh" "$boot" --receipt "$manifest" "$work/embedded"
 archive=$work/embedded/initramfs.cpio.gz
 
 gzip -dc -- "$archive" | cpio -i --quiet --to-stdout .uke-dispatch/manifest > "$work/embedded-manifest"

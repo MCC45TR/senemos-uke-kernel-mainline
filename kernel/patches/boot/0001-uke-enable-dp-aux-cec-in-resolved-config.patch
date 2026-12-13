@@ -1,0 +1,33 @@
+Subject: [PATCH] boot: enable DP AUX CEC in the resolved Uke config
+
+Check the single new option against the resolved config and give the
+inherited config comparisons an inverse view without changing their inputs.
+
+diff --git a/boot-recipe/src/boot/build-payload.sh b/boot-recipe/src/boot/build-payload.sh
+--- a/boot-recipe/src/boot/build-payload.sh
++++ b/boot-recipe/src/boot/build-payload.sh
+@@ -98,4 +98,11 @@
+ done
+ grep -F 'root=PARTLABEL=linux ' "$out/.config"
+ grep -Fx 'CONFIG_QCOM_Q6V5_PAS=m' "$out/.config"
++cp "$out/.config" "$out/jh925-cec-base.config"
++bash "$kernel/scripts/config" --file "$out/.config" --enable DRM_DISPLAY_DP_AUX_CEC
++make -C "$kernel" O="$out" "${release_args[@]}" olddefconfig
++bash "$kernel/native-generated/jh925-dock735/project-jh925-cec.sh" \
++    "$out/.config" > "$out/jh925-cec-inverse.config"
++cmp "$out/jh925-cec-base.config" "$out/jh925-cec-inverse.config"
++
+ uke_stage_start=$SECONDS
+diff --git a/native-profile/packaging/native/check-migration-boot-config731.sh b/native-profile/packaging/native/check-migration-boot-config731.sh
+--- a/native-profile/packaging/native/check-migration-boot-config731.sh
++++ b/native-profile/packaging/native/check-migration-boot-config731.sh
+@@ -24,6 +24,9 @@
+  sed 's/^CONFIG_SND_SOC_FS19XX_UKE_VI_DIAGNOSTIC=y$/# CONFIG_SND_SOC_FS19XX_UKE_VI_DIAGNOSTIC is not set/' "$out/.config" > "$stage/vi-inverse.config"
+  effective="$stage/vi-inverse.config"
+ fi
++bash "$kernel/native-generated/jh925-dock735/project-jh925-cec.sh" \
++    "$effective" > "$stage/jh925-cec-inverse.config"
++effective="$stage/jh925-cec-inverse.config"
+ bash "$kernel/native-generated/normal-camss-assets/camss-config735.sh" project "$effective" > "$stage/camss-legacy.config"
+ effective="$stage/camss-legacy.config"
+ bash "$kernel/native-generated/eva-runtime735/project-eva-config735.sh" \

@@ -1,0 +1,105 @@
+From: Uke Linux Maintainers <75160848+MCC45TR@users.noreply.github.com>
+Subject: [PATCH] remoteproc: attempt one ownership-safe Uke ADSP recovery
+
+Give the fitted Cliffs ADSP one automatic recovery attempt per kernel boot.
+Ask PAS to halt the crashed processor before tearing down its transport and
+DMA clients. Publish the outcome of the bounded attempt, retaining the
+original fatal log and crash count. A second crash or a failed attempt
+stays visible to the existing health and rollback handling. Leave manual
+shutdown, CDSP, WPSS and other systems on their existing paths.
+
+diff --git a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
+index 2fda975..215e3d7 100644
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -604,6 +604,10 @@ static int qcom_pas_prepare_stop(struct rproc *rproc)
+ {
+ 	struct qcom_pas *pas = rproc->priv;
+ 
++	/* A crashed Uke ADSP must relinquish DMA before removing its clients. */
++	if (rproc->auto_recovery_once && rproc->state == RPROC_CRASHED)
++		return qcom_pas_halt(pas);
++
+ 	/* Cliffs CDSP must halt before FastRPC clients can lose DMA mappings. */
+ 	if (pas->proxy_regulator_level && pas->proxy_regulator_count == 3 &&
+ 	    pas->pas_id == 18) {
+@@ -1240,7 +1244,7 @@ static int qcom_pas_probe(struct platform_device *pdev)
+ 	if (of_machine_is_compatible("xiaomi,uke") &&
+ 	    of_device_is_compatible(pdev->dev.of_node, "qcom,cliffs-adsp-pas")) {
+ 		rproc->auto_boot = true;
+-		rproc->recovery_disabled = true;
++		rproc->auto_recovery_once = true;
+ 	}
+ 	rproc_coredump_set_elf_info(rproc, ops == &qcom_cliffs_cdsp_ops ?
+ 				    ELFCLASS64 : ELFCLASS32, EM_NONE);
+diff --git a/drivers/remoteproc/remoteproc_core.c b/drivers/remoteproc/remoteproc_core.c
+index 9119b7a..5dee588 100644
+--- a/drivers/remoteproc/remoteproc_core.c
++++ b/drivers/remoteproc/remoteproc_core.c
+@@ -1923,6 +1923,8 @@ static void rproc_crash_handler_work(struct work_struct *work)
+ 	struct rproc *rproc = container_of(work, struct rproc, crash_handler);
+ 	struct device *dev = &rproc->dev;
+ 	char *crash_env[] = { "RPROC_EVENT=crash", NULL };
++	bool recover_once = false;
++	int ret;
+ 
+ 	dev_dbg(dev, "enter %s\n", __func__);
+ 
+@@ -1946,18 +1948,33 @@ static void rproc_crash_handler_work(struct work_struct *work)
+ 	}
+ 
+ 	rproc->state = RPROC_CRASHED;
+-	dev_err(dev, "handling crash #%u in %s\n", ++rproc->crash_cnt,
++	++rproc->crash_cnt;
++
++	dev_err(dev, "handling crash #%u in %s\n", rproc->crash_cnt,
+ 		rproc->name);
+ 
++	recover_once = rproc->auto_recovery_once && rproc->crash_cnt == 1 &&
++		       !READ_ONCE(rproc->recovery_disabled);
+ 	mutex_unlock(&rproc->lock);
+ 
+-	/* Process context: publish the final crash state before recovery. This
+-	 * also reaches event consumers when automatic recovery is disabled. */
++	/*
++	 * Give a single recoverable processor one attempt before notifying
++	 * health monitors of the outcome. Keep its crash count and fatal log.
++	 */
++	if (recover_once) {
++		ret = rproc_trigger_recovery(rproc);
++		if (!ret && READ_ONCE(rproc->state) == RPROC_RUNNING)
++			crash_env[0] = "RPROC_EVENT=recovered";
++		else
++			dev_err(dev, "one-shot recovery did not restore %s: %d\n",
++				rproc->name, ret);
++	}
++
+ 	sysfs_notify(&dev->kobj, NULL, "state");
+ 	if (kobject_uevent_env(&dev->kobj, KOBJ_CHANGE, crash_env))
+ 		dev_warn(dev, "Failed to publish remote processor crash event\n");
+ 
+-	if (!rproc->recovery_disabled)
++	if (!rproc->auto_recovery_once && !READ_ONCE(rproc->recovery_disabled))
+ 		rproc_trigger_recovery(rproc);
+ 
+ out:
+diff --git a/include/linux/remoteproc.h b/include/linux/remoteproc.h
+index 302d77d..450ed8e 100644
+--- a/include/linux/remoteproc.h
++++ b/include/linux/remoteproc.h
+@@ -242,6 +242,7 @@ enum rproc_features {
+  * @deleting: remoteproc deletion has begun
+  * @crash_cnt: crash counter
+  * @recovery_disabled: flag that state if recovery was disabled
++ * @auto_recovery_once: allow one automatic attempt in this processor's lifetime
+  * @max_notifyid: largest allocated notify id.
+  * @table_ptr: pointer to the resource table in effect
+  * @clean_table: copy of the resource table without modifications.  Used
+@@ -290,6 +291,7 @@ struct rproc {
+ 	bool deleting;
+ 	unsigned int crash_cnt;
+ 	bool recovery_disabled;
++	bool auto_recovery_once;
+ 	int max_notifyid;
+ 	struct resource_table *table_ptr;
+ 	struct resource_table *clean_table;

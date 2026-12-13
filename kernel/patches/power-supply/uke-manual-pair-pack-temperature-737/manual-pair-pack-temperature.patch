@@ -1,0 +1,17 @@
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -3753,6 +3753,14 @@
+ 	if (ret || value != 1)
+ 		return ret ? ret : -EACCES;
+ 
++	/* A less restrictive SOC window needs a fresh, valid pack reading. */
++	if (start > before.start || end > before.end) {
++		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
++						  BATT_TEMP, 0);
++		if (ret)
++			return ret;
++	}
++
+ 	spin_lock_irqsave(&tx->lock, flags);
+ 	if (!battmgr->service_up || tx->desynced || tx->suspended || tx->removing ||
+ 	    before.instance != tx->instance_ns || before.generation != tx->generation ||

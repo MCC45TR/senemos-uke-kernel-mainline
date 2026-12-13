@@ -1,0 +1,101 @@
+--- a/boot/initramfs/uke-boot-dispatch.cpp
++++ b/boot/initramfs/uke-boot-dispatch.cpp
+@@ -456,7 +456,7 @@
+                                  const char* parameters)
+ {
+     const File file{open((directory + module).c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+-    require(file.fd >= 0, "open verified early UFS module");
++    require(file.fd >= 0, "open verified early Android module");
+     if (syscall(SYS_finit_module, file.fd, parameters, 0) != 0 && errno != EEXIST)
+         throw std::system_error(errno, std::generic_category(), module);
+ }
+@@ -719,7 +719,14 @@
+     return entries;
+ }
+ 
+-void stage_android_root(std::vector<Entry> entries, const char* root, const Partition* persist = nullptr)
++#ifdef UKE_AXION_GMS
++constexpr bool gms = true;
++#else
++constexpr bool gms = false;
++#endif
++
++void stage_android_root(std::vector<Entry> entries, const char* root, const Partition* persist = nullptr,
++                        const std::string& modules = {})
+ {
+     require(mkdir(root, 0755) == 0, "create Android switch-root directory");
+     if (mount("tmpfs", root, "tmpfs", MS_NOSUID, "mode=0755,size=160m") != 0) {
+@@ -742,6 +749,12 @@
+         const auto mode = info.st_mode & 07777;
+         if (!S_ISREG(info.st_mode) || info.st_uid != 0 || info.st_gid != 0 || (mode != 0750 && mode != 0755))
+             throw std::runtime_error("Android switch-root requires a root-owned executable /init");
++        if (persist && gms) {
++            load_android_storage_module(modules, "kernel/drivers/tee/qcomtee/qcomtee.ko", "");
++            axion::require_qtee([](const std::string& path) {
++                return read_boot_parameter_file(path.c_str(), true);
++            });
++        }
+         if (persist)
+             protect_android_persist(*persist, "/dev");
+     } catch (...) {
+@@ -803,7 +816,8 @@
+         return;
+     }
+     const auto archive = uke::boot::load_payload(artifact, manifest.payload);
+-    stage_android_root(systemd_android_entries(archive), root, &partitions[4]);
++    const std::string modules = std::string(root) + "/lib/modules/" + running.release + "/";
++    stage_android_root(systemd_android_entries(archive), root, &partitions[4], modules);
+     axion::select_policy(
+         [](const char* path) { return read_boot_parameter_file(path); },
+         [](const char* path, std::string_view value) {
+@@ -813,9 +827,8 @@
+                     "apply Android boot policy");
+         },
+         [&] {
+-            const std::string modules = std::string(root) + "/lib/modules/" + running.release + "/";
+             load_android_storage_module(modules, "kernel/net/ipv4/tcp_bbr.ko", "");
+-        });
++        }, gms);
+ }
+ 
+ void write_boot_file(const char* path, std::string_view contents)
+--- a/boot/initramfs/android/build-systemd-first-stage.sh
++++ b/boot/initramfs/android/build-systemd-first-stage.sh
+@@ -44,7 +44,11 @@
+ work=$(mktemp -d -- "${output}.work.XXXXXXXX")
+ trap 'find "$work" -depth -delete' EXIT
+ install -m400 -- "$child" "$work/vbmeta_system.img"
+-g++ -std=c++20 -O2 -Wall -Wextra -Werror -static -s -ffunction-sections -fdata-sections \
++flags=()
++if [[ $reference_pin == 599addde0f0edd5b42a998094780975201443e8b63c6f580129620985ec624be ]]; then
++    flags=(-DUKE_AXION_GMS)
++fi
++g++ "${flags[@]}" -std=c++20 -O2 -Wall -Wextra -Werror -static -s -ffunction-sections -fdata-sections \
+     -Wl,--gc-sections "$here/../uke-boot-dispatch.cpp" "$here/../unified-payload.cpp" \
+     -lsodium -lz -o "$work/adapter"
+ (
+--- a/boot/image/package-systemd-shared.sh
++++ b/boot/image/package-systemd-shared.sh
+@@ -28,7 +28,9 @@
+ grep -Fxq 'CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"' "$out/.config"
+ grep -Fxq 'CONFIG_UCLAMP_BUCKETS_COUNT=20' "$out/.config"
+ for flag in FS_ENCRYPTION_INLINE_CRYPT F2FS_FS_COMPRESSION UNICODE FS_VERITY \
+-            FS_VERITY_BUILTIN_SIGNATURES QFMT_V2 DAMON_RECLAIM DAMON_LRU_SORT LRU_GEN; do
++            FS_VERITY_BUILTIN_SIGNATURES QFMT_V2 DAMON_RECLAIM DAMON_LRU_SORT LRU_GEN \
++            USERFAULTFD WIREGUARD USB_CONFIGFS_F_MIDI FUSE_PASSTHROUGH UCLAMP_TASK \
++            ARM_PSCI_CPUIDLE CPU_IDLE_GOV_TEO QCOM_RPMH QCOM_TZMEM_MODE_SHMBRIDGE TEE; do
+     grep -Fxq "CONFIG_$flag=y" "$out/.config"
+ done
+ grep -Fxq 'CONFIG_TCP_CONG_BBR=m' "$out/.config"
+@@ -36,7 +38,10 @@
+ for flag in ARM64_4K_PAGES CMDLINE_FORCE BOOT_CONFIG INITRAMFS_FORCE MODULE_SIG_FORCE DM_VERITY_FEC; do
+     grep -Fxq "CONFIG_$flag=y" "$out/.config"
+ done
+-for flag in DM_SNAPSHOT DM_DEFAULT_KEY QCOMTEE; do grep -Fxq "CONFIG_$flag=m" "$out/.config"; done
++for flag in DM_SNAPSHOT DM_DEFAULT_KEY QCOMTEE FUSE_FS USB_F_MIDI SND_RAWMIDI QCOM_STATS; do grep -Fxq "CONFIG_$flag=m" "$out/.config"; done
++for obj in mm/userfaultfd.o drivers/net/wireguard/device.o drivers/usb/gadget/function/usb_f_midi.ko; do
++    test -s "$build/$obj"
++done
+ install -m644 "$build/modules.sha256" "$out/modules.sha256"
+ 
+ boot=$out/senemos-uke-unified.boot.img

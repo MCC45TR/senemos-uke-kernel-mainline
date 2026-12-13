@@ -1,0 +1,39 @@
+--- a/drivers/gpu/drm/msm/dsi/dsi_manager.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+@@ -19,6 +19,7 @@
+ 
+ #include "msm_kms.h"
+ #include "dsi.h"
++#include "uke_panel.h"
+ 
+ #define DSI_CLOCK_MASTER	DSI_0
+ #define DSI_CLOCK_SLAVE		DSI_1
+@@ -1245,6 +1246,7 @@
+ 		ret = drm_connector_attach_abm_property(connector);
+ 		if (ret)
+ 			return ret;
++		uke_panel_register(connector);
+ 	}
+ 
+ 	return 0;
+--- a/drivers/gpu/drm/panel/panel-xiaomi-o82.c
++++ b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+@@ -1393,7 +1393,17 @@
+ 	edid = drm_edid_alloc(bytes, sizeof(bytes));
+ 	if (!edid)
+ 		goto out;
+-	ret = drm_edid_connector_update(connector, edid);
++	{
++		/* A synthesized EDID knows nothing about the temporary DSI lease. */
++		bool reserved = connector->display_info.non_desktop;
++
++		ret = drm_edid_connector_update(connector, edid);
++		if (reserved) {
++			connector->display_info.non_desktop = true;
++			drm_object_property_set_value(&connector->base,
++				connector->dev->mode_config.non_desktop_property, 1);
++		}
++	}
+ 	drm_edid_free(edid);
+ 	if (ret)
+ 		goto out;

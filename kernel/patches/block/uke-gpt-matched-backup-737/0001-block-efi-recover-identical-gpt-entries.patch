@@ -1,0 +1,244 @@
+diff --git a/block/partitions/efi.c b/block/partitions/efi.c
+index dad4386..cde7e02 100644
+--- a/block/partitions/efi.c
++++ b/block/partitions/efi.c
+@@ -86,8 +86,10 @@
+ #include <linux/crc32.h>
+ #include <linux/ctype.h>
+ #include <linux/dev_printk.h>
++#include <linux/math.h>
+ #include <linux/math64.h>
+ #include <linux/slab.h>
++#include <linux/string.h>
+ #include "check.h"
+ #include "efi.h"
+ 
+@@ -322,18 +324,52 @@ static gpt_header *alloc_read_gpt_header(struct parsed_partitions *state,
+ 	return gpt;
+ }
+ 
++/* Check geometry before reading any alternate entries for matched recovery. */
++static bool gpt_headers_match(struct parsed_partitions *state,
++			      const gpt_header *primary,
++			      const gpt_header *alternate, u64 lastlba,
++			      u64 bytes)
++{
++	u64 first = le64_to_cpu(primary->first_usable_lba);
++	u64 last = le64_to_cpu(primary->last_usable_lba);
++	u64 primary_lba = le64_to_cpu(primary->partition_entry_lba);
++	u64 alternate_lba = le64_to_cpu(alternate->partition_entry_lba);
++	u64 sectors = DIV_ROUND_UP_ULL(bytes,
++				      queue_logical_block_size(state->disk->queue));
++
++	if (!bytes || primary->alternate_lba != alternate->my_lba ||
++	    primary->my_lba != alternate->alternate_lba ||
++	    primary->first_usable_lba != alternate->first_usable_lba ||
++	    primary->last_usable_lba != alternate->last_usable_lba ||
++	    primary->revision != alternate->revision ||
++	    primary->header_size != alternate->header_size ||
++	    primary->num_partition_entries != alternate->num_partition_entries ||
++	    efi_guidcmp(primary->disk_guid, alternate->disk_guid))
++		return false;
++
++	return primary_lba > GPT_PRIMARY_PARTITION_TABLE_LBA &&
++	       primary_lba < first && sectors <= first - primary_lba &&
++	       alternate_lba > last && alternate_lba < lastlba &&
++	       sectors <= lastlba - alternate_lba;
++}
++
+ /**
+  * is_gpt_valid() - tests one GPT header and PTEs for validity
+  * @state: disk parsed partitions
+  * @lba: logical block address of the GPT header to test
+  * @gpt: GPT header ptr, filled on return.
+  * @ptes: PTEs ptr, filled on return.
++ * @keep_bad_entries: retain evidence on entry-array CRC mismatch
++ * @matching_primary: require matching geometry before reading entries
+  *
+- * Description: returns 1 if valid,  0 on error.
+- * If valid, returns pointers to newly allocated GPT header and PTEs.
++ * Description: returns 1 if valid, 0 on error. If valid, returns pointers
++ * to newly allocated GPT header and PTEs. When @keep_bad_entries is set,
++ * a verified header and a readable array with a mismatched CRC are also
++ * returned for comparison, without marking the table valid.
+  */
+ static int is_gpt_valid(struct parsed_partitions *state, u64 lba,
+-			gpt_header **gpt, gpt_entry **ptes)
++			gpt_header **gpt, gpt_entry **ptes, bool keep_bad_entries,
++			const gpt_header *matching_primary)
+ {
+ 	u32 crc, origcrc;
+ 	u64 lastlba, pt_size;
+@@ -427,6 +463,10 @@ static int is_gpt_valid(struct parsed_partitions *state, u64 lba,
+ 		goto fail;
+ 	}
+ 
++	if (matching_primary &&
++	    !gpt_headers_match(state, matching_primary, *gpt, lastlba, pt_size))
++		goto fail;
++
+ 	if (!(*ptes = alloc_read_gpt_entries(state, *gpt)))
+ 		goto fail;
+ 
+@@ -435,6 +475,8 @@ static int is_gpt_valid(struct parsed_partitions *state, u64 lba,
+ 
+ 	if (crc != le32_to_cpu((*gpt)->partition_entry_array_crc32)) {
+ 		pr_debug("GUID Partition Entry Array CRC check failed.\n");
++		if (keep_bad_entries)
++			return 0;
+ 		goto fail_ptes;
+ 	}
+ 
+@@ -563,6 +605,55 @@ compare_gpts(gpt_header *pgpt, gpt_header *agpt, u64 lastlba)
+ 	return;
+ }
+ 
++/* Keep the normal PMBR acceptance rules separate from matched recovery. */
++static bool pmbr_allows_matching_backup(const legacy_mbr *mbr, u64 lastlba)
++{
++	bool protective = false;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(mbr->partition_record); i++) {
++		const gpt_mbr_record *part = &mbr->partition_record[i];
++		u32 size;
++
++		if (!memchr_inv(part, 0, sizeof(*part)))
++			continue;
++
++		size = le32_to_cpu(part->size_in_lba);
++		if (protective || part->os_type != EFI_PMBR_OSTYPE_EFI_GPT ||
++		    part->boot_indicator ||
++		    le32_to_cpu(part->starting_lba) != GPT_PRIMARY_PARTITION_TABLE_LBA ||
++		    (size != lastlba && size != U32_MAX))
++			return false;
++		protective = true;
++	}
++
++	return protective;
++}
++
++/* A table writer can publish identical arrays before updating the primary CRC. */
++static bool gpt_entries_match(const gpt_header *primary,
++			      const gpt_entry *pptes, const gpt_entry *aptes)
++{
++	u64 first = le64_to_cpu(primary->first_usable_lba);
++	u64 last = le64_to_cpu(primary->last_usable_lba);
++	u32 count = le32_to_cpu(primary->num_partition_entries);
++	size_t bytes = (size_t)count * sizeof(*pptes);
++	u32 i;
++
++	if (memcmp(pptes, aptes, bytes))
++		return false;
++
++	for (i = 0; i < count; i++) {
++		if (!efi_guidcmp(aptes[i].partition_type_guid, NULL_GUID))
++			continue;
++		if (le64_to_cpu(aptes[i].starting_lba) < first ||
++		    !is_pte_valid(&aptes[i], last))
++			return false;
++	}
++
++	return true;
++}
++
+ /**
+  * find_valid_gpt() - Search disk for valid GPT headers and PTEs
+  * @state: disk parsed partitions
+@@ -574,10 +665,11 @@ compare_gpts(gpt_header *pgpt, gpt_header *agpt, u64 lastlba)
+  * Validity depends on PMBR being valid (or being overridden by the
+  * 'gpt' kernel command line option) and finding either the Primary
+  * GPT header and PTEs valid, or the Alternate GPT header and PTEs
+- * valid.  If the Primary GPT header is not valid, the Alternate GPT header
+- * is not checked unless the 'gpt' kernel command line option is passed.
+- * This protects against devices which misreport their size, and forces
+- * the user to decide to use the Alternate GPT.
++ * valid. A CRC-verified primary header can locate a backup at the end
++ * of a protective-MBR disk if only the primary entry CRC fails and both
++ * arrays contain identical bytes. In other cases with an invalid primary
++ * table, probing the end of the disk requires the 'gpt' command line
++ * option, which protects against misreported device sizes.
+  */
+ static int find_valid_gpt(struct parsed_partitions *state, gpt_header **gpt,
+ 			  gpt_entry **ptes)
+@@ -589,6 +681,7 @@ static int find_valid_gpt(struct parsed_partitions *state, gpt_header **gpt,
+ 	struct gendisk *disk = state->disk;
+ 	const struct block_device_operations *fops = disk->fops;
+ 	sector_t total_sectors = get_capacity(state->disk);
++	bool match_backup = false;
+ 	u64 lastlba;
+ 
+ 	if (!ptes)
+@@ -601,8 +694,11 @@ static int find_valid_gpt(struct parsed_partitions *state, gpt_header **gpt,
+ 		if (!legacymbr)
+ 			goto fail;
+ 
+-		read_lba(state, 0, (u8 *)legacymbr, sizeof(*legacymbr));
++		match_backup = read_lba(state, 0, (u8 *)legacymbr,
++					sizeof(*legacymbr)) == sizeof(*legacymbr);
+ 		good_pmbr = is_pmbr_valid(legacymbr, total_sectors);
++		match_backup = match_backup && good_pmbr == GPT_MBR_PROTECTIVE &&
++			       pmbr_allows_matching_backup(legacymbr, lastlba);
+ 		kfree(legacymbr);
+ 
+ 		if (!good_pmbr)
+@@ -614,13 +710,17 @@ static int find_valid_gpt(struct parsed_partitions *state, gpt_header **gpt,
+ 	}
+ 
+ 	good_pgpt = is_gpt_valid(state, GPT_PRIMARY_PARTITION_TABLE_LBA,
+-				 &pgpt, &pptes);
+-        if (good_pgpt)
+-		good_agpt = is_gpt_valid(state,
+-					 le64_to_cpu(pgpt->alternate_lba),
+-					 &agpt, &aptes);
+-        if (!good_agpt && force_gpt)
+-                good_agpt = is_gpt_valid(state, lastlba, &agpt, &aptes);
++				 &pgpt, &pptes, match_backup, NULL);
++	if (good_pgpt) {
++		good_agpt = is_gpt_valid(state, le64_to_cpu(pgpt->alternate_lba),
++					 &agpt, &aptes, false, NULL);
++	} else if (pgpt && le64_to_cpu(pgpt->alternate_lba) == lastlba) {
++		good_agpt = is_gpt_valid(state, lastlba, &agpt, &aptes, false, pgpt);
++		if (good_agpt && !gpt_entries_match(pgpt, pptes, aptes))
++			goto fail;
++	}
++	if (!good_agpt && force_gpt)
++		good_agpt = is_gpt_valid(state, lastlba, &agpt, &aptes, false, NULL);
+ 
+ 	if (!good_agpt && force_gpt && fops->alternative_gpt_sector) {
+ 		sector_t agpt_sector;
+@@ -629,14 +729,15 @@ static int find_valid_gpt(struct parsed_partitions *state, gpt_header **gpt,
+ 		err = fops->alternative_gpt_sector(disk, &agpt_sector);
+ 		if (!err)
+ 			good_agpt = is_gpt_valid(state, agpt_sector,
+-						 &agpt, &aptes);
++						 &agpt, &aptes, false, NULL);
+ 	}
+ 
+         /* The obviously unsuccessful case */
+         if (!good_pgpt && !good_agpt)
+                 goto fail;
+ 
+-        compare_gpts(pgpt, agpt, lastlba);
++	if (good_pgpt)
++		compare_gpts(pgpt, agpt, lastlba);
+ 
+         /* The good cases */
+         if (good_pgpt) {
+@@ -652,10 +753,14 @@ static int find_valid_gpt(struct parsed_partitions *state, gpt_header **gpt,
+         else if (good_agpt) {
+                 *gpt  = agpt;
+                 *ptes = aptes;
++		if (pptes)
++			dev_warn(disk_to_dev(disk),
++				 "Primary GPT entry CRC is stale, using identical alternate entries.\n");
++		else
++			dev_warn(disk_to_dev(disk),
++				 "Primary GPT is invalid, using alternate GPT.\n");
+                 kfree(pgpt);
+                 kfree(pptes);
+-		dev_warn(disk_to_dev(disk),
+-			 "Primary GPT is invalid, using alternate GPT.\n");
+                 return 1;
+         }
+ 

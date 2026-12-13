@@ -1,0 +1,172 @@
+diff --git a/drivers/watchdog/gunyah_wdt.c b/drivers/watchdog/gunyah_wdt.c
+index e94e182..c90e936 100644
+--- a/drivers/watchdog/gunyah_wdt.c
++++ b/drivers/watchdog/gunyah_wdt.c
+@@ -4,13 +4,35 @@
+  */
+ 
+ #include <linux/arm-smccc.h>
++#include <linux/compiler.h>
+ #include <linux/delay.h>
+ #include <linux/errno.h>
+ #include <linux/kernel.h>
++#include <linux/ktime.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
++#include <linux/string.h>
++#include <linux/timekeeping.h>
++#include <linux/utsname.h>
+ #include <linux/watchdog.h>
+ 
++/* Set by the opt-in Uke boot-image handoff. */
++static char *boot_trial;
++module_param(boot_trial, charp, 0);
++MODULE_PARM_DESC(boot_trial, "Arm the watchdog for an explicit Uke boot trial");
++static time64_t boot_trial_deadline;
++static bool boot_trial_retired;
++
++static bool gunyah_wdt_trial_pending(void)
++{
++	return boot_trial && !READ_ONCE(boot_trial_retired);
++}
++
++static bool gunyah_wdt_trial_expired(void)
++{
++	return gunyah_wdt_trial_pending() && ktime_get_boottime_seconds() >= boot_trial_deadline;
++}
++
+ #define GUNYAH_WDT_SMCCC_CALL_VAL(func_id) \
+ 	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_32,\
+ 			   ARM_SMCCC_OWNER_VENDOR_HYP, func_id)
+@@ -93,6 +115,9 @@ static int gunyah_wdt_start(struct watchdog_device *wdd)
+ 	struct device *dev = wdd->parent;
+ 	int ret;
+ 
++	if (gunyah_wdt_trial_expired())
++		return -ETIME;
++
+ 	ret = gunyah_wdt_call(GUNYAH_WDT_CONTROL, WDT_CTRL_DISABLE, 0);
+ 	if (ret && watchdog_active(wdd)) {
+ 		dev_err(dev, "%s: Failed to stop gunyah wdt %d\n", __func__, ret);
+@@ -102,13 +127,28 @@ static int gunyah_wdt_start(struct watchdog_device *wdd)
+ 	return gunyah_wdt_enable(wdd, wdd->timeout);
+ }
+ 
+-static int gunyah_wdt_stop(struct watchdog_device *wdd)
++static int gunyah_wdt_disable(void)
+ {
+ 	return gunyah_wdt_call(GUNYAH_WDT_CONTROL, WDT_CTRL_DISABLE, 0);
+ }
+ 
++static int gunyah_wdt_stop(struct watchdog_device *wdd)
++{
++	int ret = gunyah_wdt_disable();
++
++	if (!ret && gunyah_wdt_trial_pending()) {
++		WRITE_ONCE(boot_trial_retired, true);
++		dev_info(wdd->parent, "UKE boot trial: %s %s _%c watchdog-retired\n",
++			 boot_trial + 2, init_utsname()->release, boot_trial[0]);
++	}
++	return ret;
++}
++
+ static int gunyah_wdt_ping(struct watchdog_device *wdd)
+ {
++	if (gunyah_wdt_trial_expired())
++		return -ETIME;
++
+ 	return gunyah_wdt_call(GUNYAH_WDT_PING, 0, 0);
+ }
+ 
+@@ -117,10 +157,14 @@ static int gunyah_wdt_set_timeout(struct watchdog_device *wdd,
+ {
+ 	int ret;
+ 
++	if (gunyah_wdt_trial_expired())
++		return -ETIME;
++
+ 	if (watchdog_active(wdd) &&
+ 	    gunyah_wdt_hardware_timeout(timeout_sec) !=
+ 	    gunyah_wdt_hardware_timeout(wdd->timeout)) {
+-		ret = gunyah_wdt_stop(wdd);
++		/* Changing the timeout does not complete an armed boot trial. */
++		ret = gunyah_wdt_disable();
+ 		if (ret)
+ 			return ret;
+ 
+@@ -196,6 +240,8 @@ static int gunyah_wdt_probe(struct platform_device *pdev)
+ {
+ 	struct watchdog_device *wdd;
+ 	struct device *dev = &pdev->dev;
++	bool ordinary_stopped = false;
++	bool trial = gunyah_wdt_trial_pending();
+ 	int ret;
+ 
+ 	ret = gunyah_wdt_call(GUNYAH_WDT_STATUS, 0, 0);
+@@ -222,25 +268,51 @@ static int gunyah_wdt_probe(struct platform_device *pdev)
+ 	wdd->min_timeout = 1; /* seconds */
+ 	wdd->timeout = GUNYAH_WDT_MAX_TIMEOUT_MS / 1000;
+ 
+-	gunyah_wdt_stop(wdd);
++	if (trial) {
++		if ((boot_trial[0] != 'a' && boot_trial[0] != 'b') ||
++		    boot_trial[1] != '/' || strlen(boot_trial + 2) != 36)
++			return dev_err_probe(dev, -EINVAL, "invalid boot trial\n");
++
++		boot_trial_deadline = ktime_get_boottime_seconds() + 180;
++		ret = gunyah_wdt_start(wdd);
++		if (ret)
++			return dev_err_probe(dev, ret, "boot watchdog start failed\n");
++		set_bit(WDOG_HW_RUNNING, &wdd->status);
++	} else {
++		ordinary_stopped = !gunyah_wdt_disable() && !boot_trial;
++	}
+ 	platform_set_drvdata(pdev, wdd);
+ 	watchdog_set_restart_priority(wdd, 0);
+ 	watchdog_stop_ping_on_suspend(wdd);
+ 
+-	return devm_watchdog_register_device(dev, wdd);
++	ret = devm_watchdog_register_device(dev, wdd);
++	if (trial) {
++		if (ret) {
++			if (gunyah_wdt_disable())
++				dev_err(dev, "boot watchdog could not be stopped after registration failure\n");
++			return ret;
++		}
++		dev_info(dev, "UKE boot trial: %s %s _%c watchdog-armed\n",
++			 boot_trial + 2, init_utsname()->release, boot_trial[0]);
++	} else if (!ret && ordinary_stopped) {
++		dev_info(dev, "UKE ordinary boot: %s trial-watchdog-stopped\n",
++			 init_utsname()->release);
++	}
++	return ret;
+ }
+ 
+ static void gunyah_wdt_remove(struct platform_device *pdev)
+ {
+-	struct watchdog_device *wdd = platform_get_drvdata(pdev);
+-
+-	gunyah_wdt_stop(wdd);
++	gunyah_wdt_disable();
+ }
+ 
+ static int gunyah_wdt_suspend(struct device *dev)
+ {
+ 	struct watchdog_device *wdd = dev_get_drvdata(dev);
+ 
++	if (gunyah_wdt_trial_pending())
++		return -EBUSY;
++
+ 	if (watchdog_active(wdd))
+ 		return gunyah_wdt_stop(wdd);
+ 
+@@ -251,6 +323,9 @@ static int gunyah_wdt_resume(struct device *dev)
+ {
+ 	struct watchdog_device *wdd = dev_get_drvdata(dev);
+ 
++	if (gunyah_wdt_trial_expired())
++		return -ETIME;
++
+ 	if (watchdog_active(wdd))
+ 		return gunyah_wdt_enable(wdd, wdd->timeout);
+ 

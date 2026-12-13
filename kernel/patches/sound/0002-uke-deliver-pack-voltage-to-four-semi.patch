@@ -1,0 +1,470 @@
+From: Uke Linux Maintainers <75160848+MCC45TR@users.noreply.github.com>
+Subject: [PATCH] ASoC: qcom: deliver fitted Uke pack voltage to FourSemi
+
+The fitted DSP requests a battery-voltage input to its low-voltage
+limiter. Drive the existing PMIC provider only while the admitted
+speaker graph runs and only after an exact FourSemi demand reply.
+
+Keep a published command tied to its terminal GPR response. Mute
+before stopping and refuse to reuse the speaker instance while
+disposition is unknown. Isolate the sender's token range from the
+existing dynamic SET_CFG clients. Preserve the 223 hardware limit.
+
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+index a264718..30e73d2 100644
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -1057,6 +1057,9 @@ int q6apm_graph_start(struct q6apm_graph *graph)
+ 	if (ar_graph->start_count == 0) {
+ 		bool protected = q6apm_fs19xx_graph(graph);
+ 
++		if (protected && !q6apm_fs19xx_bsg_reusable())
++			return -EBUSY;
++
+ 		if (protected)
+ 			ret = q6apm_fs19xx_start_feedback(ar_graph);
+ 		else
+diff --git a/sound/soc/qcom/qdsp6/uke-fs19xx-bsg.h b/sound/soc/qcom/qdsp6/uke-fs19xx-bsg.h
+new file mode 100644
+index 0000000..43160a6
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-bsg.h
+@@ -0,0 +1,53 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef UKE_FS19XX_BSG_H
++#define UKE_FS19XX_BSG_H
++
++#include "uke-fs19xx-readback.h"
++
++#define UKE_BSG_SET_CFG 0x01001006
++#define UKE_BSG_APM_PORT 1
++#define UKE_BSG_TOKEN_BASE 0x80000000U
++#define UKE_BSG_PARAM 0x10001fb5
++#define UKE_BSG_REQUEST_BYTES 48
++#define UKE_BSG_INTERVAL_MS 2000
++
++static inline bool uke_bsg_wants_voltage(const struct uke_rb_bsg_info *info)
++{
++	return info->voltage_enabled && info->voltage_mode == 1 &&
++	       info->voltage_interval_ms == UKE_BSG_INTERVAL_MS &&
++	       !info->temperature_enabled;
++}
++
++static inline bool uke_bsg_voltage_changed(int previous, int sample)
++{
++	/* Compare positive int values, so neither subtraction can overflow. */
++	if (sample <= 0)
++		return false;
++	return !previous || sample - previous >= 10000 || previous - sample >= 10000;
++}
++
++static inline void uke_bsg_encode(uke_rb_u8 *payload, int voltage_uv)
++{
++	memset(payload, 0, UKE_BSG_REQUEST_BYTES);
++	uke_rb_put(payload + 12, 32);
++	uke_rb_put(payload + 16, 0x4040);
++	uke_rb_put(payload + 20, UKE_BSG_PARAM);
++	uke_rb_put(payload + 24, 16);
++	uke_rb_put(payload + 32, 1);
++	uke_rb_put(payload + 36, voltage_uv);
++}
++
++/* A terminal status of either sign retires this exact command. */
++static inline bool uke_bsg_terminal(const struct uke_rb_envelope *reply,
++				   unsigned int port, unsigned int token,
++				   const uke_rb_u8 *payload, size_t bytes)
++{
++	return !reply->version && reply->header_words == 6 &&
++	       reply->packet_bytes == 32 && !(reply->reserved & 0xff00U) &&
++	       reply->source_domain == 2 && reply->destination_domain == 3 &&
++	       reply->source_port == UKE_BSG_APM_PORT && reply->destination_port == port &&
++	       reply->token == token && reply->opcode == UKE_RB_BASIC_REPLY &&
++	       payload && bytes == 8 && uke_rb_word(payload) == UKE_BSG_SET_CFG;
++}
++
++#endif
+diff --git a/sound/soc/qcom/qdsp6/uke-fs19xx-oob-backend.c b/sound/soc/qcom/qdsp6/uke-fs19xx-oob-backend.c
+index 0ab1009..3ed5890 100644
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-oob-backend.c
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-oob-backend.c
+@@ -9,6 +9,7 @@
+ #include <linux/soc/qcom/apr.h>
+ #include <linux/soc/qcom/uke-audio-config-memory.h>
+ #include "q6apm.h"
++#include "uke-fs19xx-bsg.h"
+ #include "uke-fs19xx-oob.h"
+ #include "uke-fs19xx-oob-backend.h"
+ 
+@@ -123,7 +124,8 @@ static struct uke_oob_reply uke_oob_command(void *context, u32 command,
+ 	}
+ 	if (bytes != expected || !payload ||
+ 	    client->next_token < client->memory.first_token ||
+-	    client->next_token - client->memory.first_token >= 3)
++	    client->next_token - client->memory.first_token >= 3 ||
++	    client->memory.first_token >= UKE_BSG_TOKEN_BASE - 2)
+ 		return reply;
+ 	packet_bytes = GPR_HDR_SIZE + bytes;
+ 	packet = kzalloc(packet_bytes, GFP_KERNEL);
+diff --git a/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c b/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+index e5465ae..3fdec08 100644
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+@@ -1,13 +1,17 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ // Exact Uke FourSemi ABI. Never log or expose per-unit parameter contents.
+ #include <crypto/hash.h>
++#include <linux/atomic.h>
+ #include <linux/capability.h>
+ #include <linux/cleanup.h>
++#include <linux/completion.h>
+ #include <linux/hex.h>
+ #include <linux/jiffies.h>
++#include <linux/module.h>
+ #include <linux/wait.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
++#include <linux/power/uke-pack-voltage.h>
+ #include <linux/spinlock.h>
+ #include <linux/workqueue.h>
+ #include <sound/control.h>
+@@ -19,11 +23,17 @@
+ #include "uke-fs19xx-runtime.h"
+ #include "uke-fs19xx-safety.h"
+ #include "uke-fs19xx-oob-backend.h"
++#include "uke-fs19xx-bsg.h"
+ 
+ #define UKE_FS19XX_DEVICE_SCENARIO 0xffffffffU /* APM_PROP_ID_DONT_CARE */
+ 
+ struct q6apm_fs19xx {
+ 	struct mutex lock;
++	struct q6apm *apm;
++	struct delayed_work bsg_work;
++	u64 bsg_epoch;
++	bool bsg_demand;
++	int bsg_voltage_uv;
+ 	wait_queue_head_t ready_wait;
+ 	unsigned long ready_deadline;
+ 	bool ready_wait_started;
+@@ -44,6 +54,201 @@ static unsigned int fs19xx_positions;
+ static DEFINE_SPINLOCK(fs19xx_guard_lock);
+ static struct uke_fs_guard fs19xx_guard;
+ 
++/*
++ * The fitted DSP uses a fixed RX instance across OPENs. Keep its reuse
++ * blocked from publication until a matching terminal response. Neither
++ * GRAPH_CLOSE nor AP endpoint removal attests that disposition. A timeout
++ * leaves the module reference and latch intact for the rest of the boot.
++ */
++static bool fs19xx_bsg_pending;
++static atomic64_t fs19xx_bsg_tokens = ATOMIC64_INIT(0);
++
++bool q6apm_fs19xx_bsg_reusable(void)
++{
++	return !READ_ONCE(fs19xx_bsg_pending);
++}
++
++struct fs19xx_bsg_reply {
++	struct completion terminal;
++	u32 port;
++	u32 token;
++	u32 status;
++	bool received;
++};
++
++static int fs19xx_bsg_reply(const struct gpr_resp_pkt *packet, void *data, int op)
++{
++	struct fs19xx_bsg_reply *reply = data;
++	struct uke_rb_envelope h;
++
++	if (op || !packet || packet->payload_size != 8 ||
++	    packet->hdr.token != reply->token || reply->received)
++		return 0;
++	h = (struct uke_rb_envelope) {
++		.version = packet->hdr.version,
++		.header_words = packet->hdr.hdr_size,
++		.packet_bytes = packet->hdr.pkt_size,
++		.reserved = packet->hdr.reserved,
++		.source_domain = packet->hdr.src_domain,
++		.destination_domain = packet->hdr.dest_domain,
++		.source_port = packet->hdr.src_port,
++		.destination_port = packet->hdr.dest_port,
++		.token = packet->hdr.token,
++		.opcode = packet->hdr.opcode,
++	};
++	if (uke_bsg_terminal(&h, READ_ONCE(reply->port), reply->token, packet->payload, 8)) {
++		reply->status = uke_rb_word((u8 *)packet->payload + 4);
++		reply->received = true;
++		complete(&reply->terminal);
++	}
++	return 0;
++}
++
++static bool fs19xx_bsg_active(struct q6apm_fs19xx *fs, u64 epoch)
++{
++	lockdep_assert_held(&fs->lock);
++	return !fs->removing && fs->owner && fs->bsg_epoch == epoch &&
++	       fs->data.status == UKE_FS_RUNNING;
++}
++
++static int fs19xx_bsg_publish(struct q6apm_fs19xx *fs, u64 epoch,
++			     uke_fs_generation generation, int voltage,
++			     unsigned long sampled)
++{
++	const size_t bytes = GPR_HDR_SIZE + UKE_BSG_REQUEST_BYTES;
++	struct fs19xx_bsg_reply reply = {};
++	struct gpr_pkt *packet;
++	gpr_port_t *port;
++	unsigned long flags;
++	u64 token;
++	int sent = -ESTALE;
++
++	token = atomic64_inc_return(&fs19xx_bsg_tokens);
++	if (token >= UKE_BSG_TOKEN_BASE)
++		return -EOVERFLOW;
++	token += UKE_BSG_TOKEN_BASE;
++	reply.token = token;
++	init_completion(&reply.terminal);
++	packet = kzalloc(bytes, GFP_KERNEL);
++	if (!packet)
++		return -ENOMEM;
++	port = gpr_alloc_port(fs->apm->gdev, fs->apm->dev, fs19xx_bsg_reply, &reply);
++	if (IS_ERR(port)) {
++		sent = PTR_ERR(port);
++		goto free_packet;
++	}
++	WRITE_ONCE(reply.port, port->id);
++	packet->hdr.version = GPR_PKT_VER;
++	packet->hdr.hdr_size = GPR_PKT_HEADER_WORD_SIZE;
++	packet->hdr.pkt_size = bytes;
++	packet->hdr.src_domain = GPR_DOMAIN_ID_APPS;
++	packet->hdr.dest_domain = GPR_DOMAIN_ID_ADSP;
++	packet->hdr.src_port = port->id;
++	packet->hdr.dest_port = UKE_BSG_APM_PORT;
++	packet->hdr.token = token;
++	packet->hdr.opcode = UKE_BSG_SET_CFG;
++	uke_bsg_encode((u8 *)packet->payload, voltage);
++
++	mutex_lock(&fs->lock);
++	spin_lock_irqsave(&fs19xx_guard_lock, flags);
++	if (!fs19xx_bsg_pending && fs19xx_bsg_active(fs, epoch) &&
++	    uke_fs_guard_running(&fs19xx_guard) && fs19xx_guard.generation == generation &&
++	    time_before(jiffies, sampled + msecs_to_jiffies(UKE_BSG_INTERVAL_MS)) &&
++	    try_module_get(THIS_MODULE)) {
++		WRITE_ONCE(fs19xx_bsg_pending, true);
++		sent = gpr_send_port_pkt(port, packet);
++		/* A negative trysend result precedes publication on fitted GLINK. */
++		if (sent < 0) {
++			WRITE_ONCE(fs19xx_bsg_pending, false);
++			module_put(THIS_MODULE);
++		}
++	}
++	spin_unlock_irqrestore(&fs19xx_guard_lock, flags);
++	mutex_unlock(&fs->lock);
++
++	if (sent >= 0)
++		wait_for_completion_timeout(&reply.terminal, msecs_to_jiffies(250));
++	/* The router drains callbacks under its dispatch mutex before returning. */
++	gpr_free_port(port);
++	if (sent >= 0 && reply.received) {
++		spin_lock_irqsave(&fs19xx_guard_lock, flags);
++		WRITE_ONCE(fs19xx_bsg_pending, false);
++		spin_unlock_irqrestore(&fs19xx_guard_lock, flags);
++		module_put(THIS_MODULE);
++		sent = reply.status ? -EREMOTEIO : 0;
++	} else if (sent >= 0) {
++		dev_err(fs->apm->dev, "FourSemi battery update disposition unknown; speaker graph quarantined\n");
++		q6apm_fs19xx_fault();
++		sent = -ETIMEDOUT;
++	}
++free_packet:
++	kfree(packet);
++	return sent;
++}
++
++static void fs19xx_bsg_schedule(struct q6apm_fs19xx *fs, unsigned long delay)
++{
++	lockdep_assert_held(&fs->lock);
++	mod_delayed_work(system_freezable_wq, &fs->bsg_work, delay);
++}
++
++static void fs19xx_bsg_disarm(struct q6apm_fs19xx *fs)
++{
++	lockdep_assert_held(&fs->lock);
++	fs->bsg_epoch++;
++	fs->bsg_demand = false;
++	fs->bsg_voltage_uv = 0;
++	cancel_delayed_work(&fs->bsg_work);
++}
++
++static void fs19xx_bsg_work(struct work_struct *work)
++{
++	struct q6apm_fs19xx *fs = container_of(to_delayed_work(work),
++					      struct q6apm_fs19xx, bsg_work);
++	typeof(qcom_battmgr_uke_read_pack_voltage_uv) *read_voltage;
++	struct uke_rb_bsg_info info;
++	uke_fs_generation generation;
++	unsigned long flags, sampled;
++	bool active, demand;
++	int voltage, previous, ret;
++	u64 epoch;
++
++	mutex_lock(&fs->lock);
++	spin_lock_irqsave(&fs19xx_guard_lock, flags);
++	epoch = fs->bsg_epoch;
++	active = fs19xx_bsg_active(fs, epoch) && uke_fs_guard_running(&fs19xx_guard);
++	generation = fs19xx_guard.generation;
++	spin_unlock_irqrestore(&fs19xx_guard_lock, flags);
++	demand = fs->bsg_demand;
++	previous = fs->bsg_voltage_uv;
++	mutex_unlock(&fs->lock);
++	if (!active)
++		return;
++	if (!demand &&
++	    (q6apm_fs19xx_read_bsg_info(fs->apm, &info) || !uke_bsg_wants_voltage(&info)))
++		return;
++
++	read_voltage = symbol_get(qcom_battmgr_uke_read_pack_voltage_uv);
++	if (!read_voltage)
++		return;
++	sampled = jiffies;
++	ret = read_voltage(&voltage);
++	symbol_put(qcom_battmgr_uke_read_pack_voltage_uv);
++	if (!ret && uke_bsg_voltage_changed(previous, voltage)) {
++		ret = fs19xx_bsg_publish(fs, epoch, generation, voltage, sampled);
++		if (!ret)
++			previous = voltage;
++		if (ret == -ETIMEDOUT || ret == -EREMOTEIO)
++			return;
++	}
++	guard(mutex)(&fs->lock);
++	if (!fs19xx_bsg_active(fs, epoch) || !q6apm_fs19xx_running())
++		return;
++	fs->bsg_voltage_uv = previous;
++	fs->bsg_demand = true;
++	fs19xx_bsg_schedule(fs, msecs_to_jiffies(UKE_BSG_INTERVAL_MS));
++}
++
+ bool q6apm_fs19xx_configured(void)
+ {
+ 	unsigned long flags;
+@@ -194,6 +399,8 @@ int q6apm_fs19xx_init(struct q6apm *apm)
+ 	if (!fs)
+ 		return admitted ? -ENOMEM : 0;
+ 	mutex_init(&fs->lock);
++	fs->apm = apm;
++	INIT_DELAYED_WORK(&fs->bsg_work, fs19xx_bsg_work);
+ 	init_waitqueue_head(&fs->ready_wait);
+ 	fs->admitted = admitted;
+ 	fs->sha256 = crypto_alloc_shash("sha256", 0, 0);
+@@ -375,6 +582,8 @@ int q6apm_fs19xx_claim(struct audioreach_graph *graph)
+ 	guard(mutex)(&fs->lock);
+ 	if (fs->removing || fs->owner || fs->data.status != UKE_FS_READY)
+ 		return -ENODATA;
++	if (!q6apm_fs19xx_bsg_reusable())
++		return -EBUSY;
+ 	capture = IS_ENABLED(CONFIG_SND_SOC_FS19XX_UKE_VI_DIAGNOSTIC) &&
+ 		  graph->info->num_sub_graphs == 3;
+ 	list_for_each_entry(sg, &graph->info->sg_list, node) {
+@@ -536,6 +745,8 @@ int q6apm_fs19xx_prepare(struct q6apm_graph *graph)
+ 	if (!q6apm_fs19xx_graph(graph)) return 0;
+ 	guard(mutex)(&fs->lock);
+ 	if (fs->removing || fs->owner != graph->ar_graph) return -ENODEV;
++	if (!q6apm_fs19xx_bsg_reusable())
++		return -EBUSY;
+ 	fs19xx_gate(0);
+ 	ret = fs19xx_send(graph, 0x4960, 0x0800108a, vi_map, sizeof(vi_map));
+ 	if (fs->data.status == UKE_FS_PREPARED)
+@@ -563,8 +774,14 @@ int q6apm_fs19xx_started(struct q6apm_graph *graph)
+ 	if (!q6apm_fs19xx_graph(graph)) return 0;
+ 	guard(mutex)(&fs->lock);
+ 	if (fs->removing || fs->data.status != UKE_FS_PREPARED) return -ENODATA;
++	if (!q6apm_fs19xx_bsg_reusable())
++		return -EBUSY;
+ 	ret = fs19xx_gate(2);
+-	if (!ret) fs->data.status = UKE_FS_RUNNING;
++	if (!ret) {
++		fs->data.status = UKE_FS_RUNNING;
++		fs19xx_bsg_disarm(fs);
++		fs19xx_bsg_schedule(fs, 0);
++	}
+ 	return ret;
+ }
+ int q6apm_fs19xx_stopping(struct q6apm_graph *graph)
+@@ -577,6 +794,7 @@ int q6apm_fs19xx_stopping(struct q6apm_graph *graph)
+ 	if (fs->removing || fs->owner != graph->ar_graph ||
+ 	    (fs->data.status != UKE_FS_RUNNING && fs->data.status != UKE_FS_PREPARED))
+ 		return -ENODATA;
++	fs19xx_bsg_disarm(fs);
+ 	/* Read-back DAC mute on every amplifier; retain VI until DSP STOP replies. */
+ 	ret = fs19xx_gate(1);
+ 	if (ret) {
+@@ -593,6 +811,7 @@ void q6apm_fs19xx_stopped(struct q6apm_graph *graph, bool failed)
+ 	struct q6apm_fs19xx *fs = graph->apm->fs19xx;
+ 	if (!q6apm_fs19xx_graph(graph)) return;
+ 	guard(mutex)(&fs->lock);
++	fs19xx_bsg_disarm(fs);
+ 	fs19xx_gate(0);
+ 	if (failed) {
+ 		uke_fs19xx_erase(&fs->data);
+@@ -606,6 +825,7 @@ void q6apm_fs19xx_quiesce(struct audioreach_graph *graph)
+ 	struct q6apm_fs19xx *fs = graph->apm->fs19xx;
+ 	if (!fs || !fs->admitted || graph->id != 40) return;
+ 	guard(mutex)(&fs->lock);
++	fs19xx_bsg_disarm(fs);
+ 	fs19xx_gate(0);
+ }
+ void q6apm_fs19xx_release(struct audioreach_graph *graph)
+@@ -613,6 +833,7 @@ void q6apm_fs19xx_release(struct audioreach_graph *graph)
+ 	struct q6apm_fs19xx *fs = graph->apm->fs19xx;
+ 	if (!fs || !fs->admitted || graph->id != 40) return;
+ 	guard(mutex)(&fs->lock);
++	fs19xx_bsg_disarm(fs);
+ 	fs19xx_gate(0);
+ 	if (fs->owner == graph) fs->owner = NULL;
+ 	if (graph->state < 0) {
+@@ -625,9 +846,11 @@ void q6apm_fs19xx_shutdown(struct q6apm *apm)
+ {
+ 	struct q6apm_fs19xx *fs = apm->fs19xx;
+ 	if (!fs) return;
+-	guard(mutex)(&fs->lock);
++	mutex_lock(&fs->lock);
+ 	fs->removing = true;
+ 	wake_up_all(&fs->ready_wait);
+ 	fs19xx_gate(0);
+ 	uke_fs19xx_erase(&fs->data);
++	mutex_unlock(&fs->lock);
++	cancel_delayed_work_sync(&fs->bsg_work);
+ }
+diff --git a/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.h b/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.h
+index 7184395..f0ad659 100644
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.h
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.h
+@@ -19,6 +19,7 @@ void q6apm_fs19xx_quiesce(struct audioreach_graph *graph);
+ void q6apm_fs19xx_release(struct audioreach_graph *graph);
+ int q6apm_fs19xx_prepare(struct q6apm_graph *graph);
+ int q6apm_fs19xx_prepared(struct q6apm_graph *graph);
++bool q6apm_fs19xx_bsg_reusable(void);
+ int q6apm_fs19xx_started(struct q6apm_graph *graph);
+ int q6apm_fs19xx_stopping(struct q6apm_graph *graph);
+ void q6apm_fs19xx_stopped(struct q6apm_graph *graph, bool failed);
+diff --git a/sound/soc/qcom/qdsp6/uke-fs19xx-vi-port.c b/sound/soc/qcom/qdsp6/uke-fs19xx-vi-port.c
+index 39f1aa8..475f2e2 100644
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-vi-port.c
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-vi-port.c
+@@ -7,6 +7,7 @@
+ #include <linux/spinlock.h>
+ 
+ #include "audioreach.h"
++#include "uke-fs19xx-bsg.h"
+ #include "uke-fs19xx-vi-apm.h"
+ #include "uke-fs19xx-vi-port.h"
+ 
+@@ -178,7 +179,7 @@ struct uke_vi_port *uke_vi_port_open(gpr_device_t *gdev, struct device *dev)
+ 	if (!vi)
+ 		return ERR_PTR(-ENOMEM);
+ 	epoch = atomic64_inc_return(&uke_vi_port_epoch);
+-	if (epoch > U32_MAX / UKE_VI_TOKEN_RANGE)
++	if (epoch > (UKE_BSG_TOKEN_BASE - 1) / UKE_VI_TOKEN_RANGE)
+ 		return ERR_PTR(-EOVERFLOW);
+ 	mutex_init(&vi->operation);
+ 	spin_lock_init(&vi->reply_lock);

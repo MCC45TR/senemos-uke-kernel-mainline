@@ -1,0 +1,205 @@
+diff --git a/drivers/firmware/qcom/Kconfig b/drivers/firmware/qcom/Kconfig
+index c7f8413..1facd6f 100644
+--- a/drivers/firmware/qcom/Kconfig
++++ b/drivers/firmware/qcom/Kconfig
+@@ -30,6 +30,14 @@ config QCOM_SCM
+ 	select QCOM_TZMEM
+ 	default y if ARCH_QCOM
+ 
++config QCOM_SCM_UKE_EL2_QUERY
++	bool "Observe the Uke EL2 service advertisement"
++	depends on ARM64 && ARCH_QCOM && QCOM_SCM=y && SYSFS
++	help
++	  Make one SCM INFO availability query at probe on Xiaomi Uke and
++	  expose its snapshot through a read-only attribute. The target boot
++	  service itself is never called. Enable for a query-only build.
++
+ config QCOM_TZMEM
+ 	tristate
+ 	select GENERIC_ALLOCATOR
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index db23e88..4765165 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -38,6 +38,12 @@
+ #include "qcom_scm.h"
+ #include "qcom_tzmem.h"
+ 
++#ifdef CONFIG_QCOM_SCM_UKE_EL2_QUERY
++#include <linux/sysfs.h>
++#include <asm/sysreg.h>
++#include <asm/virt.h>
++#endif
++
+ static u32 download_mode;
+ 
+ #define GIC_SPI_BASE        32
+@@ -45,7 +51,20 @@ static u32 download_mode;
+ #define GIC_ESPI_BASE     4096
+ #define GIC_MAX_ESPI      5119 // ESPIs in GICv3 spec range from 4096..5119
+ 
++#ifdef CONFIG_QCOM_SCM_UKE_EL2_QUERY
++struct uke_el2_query {
++	struct qcom_scm_res response;
++	const char *convention;
++	int transport;
++	unsigned int current_el;
++	bool boot_hyp_available;
++};
++#endif
++
+ struct qcom_scm {
++#ifdef CONFIG_QCOM_SCM_UKE_EL2_QUERY
++	struct uke_el2_query uke_el2_query;
++#endif
+ 	struct device *dev;
+ 	struct clk *core_clk;
+ 	struct clk *iface_clk;
+@@ -369,19 +388,18 @@ static int qcom_scm_call_atomic(struct device *dev,
+ 	}
+ }
+ 
+-static bool __qcom_scm_is_call_available(struct device *dev, u32 svc_id,
+-					 u32 cmd_id)
++static int qcom_scm_query_availability(struct device *dev, u32 svc_id, u32 cmd_id,
++				       enum qcom_scm_convention convention,
++				       struct qcom_scm_res *res)
+ {
+-	int ret;
+ 	struct qcom_scm_desc desc = {
+ 		.svc = QCOM_SCM_SVC_INFO,
+ 		.cmd = QCOM_SCM_INFO_IS_CALL_AVAIL,
+ 		.owner = ARM_SMCCC_OWNER_SIP,
+ 	};
+-	struct qcom_scm_res res;
+ 
+ 	desc.arginfo = QCOM_SCM_ARGS(1);
+-	switch (__get_convention()) {
++	switch (convention) {
+ 	case SMC_CONVENTION_ARM_32:
+ 	case SMC_CONVENTION_ARM_64:
+ 		desc.args[0] = SCM_SMC_FNID(svc_id, cmd_id) |
+@@ -392,12 +410,21 @@ static bool __qcom_scm_is_call_available(struct device *dev, u32 svc_id,
+ 		break;
+ 	default:
+ 		pr_err("Unknown SMC convention being used\n");
+-		return false;
++		return -EOPNOTSUPP;
+ 	}
+ 
+-	ret = qcom_scm_call(dev, &desc, &res);
++	return qcom_scm_call(dev, &desc, res);
++}
+ 
+-	return ret ? false : !!res.result[0];
++static bool __qcom_scm_is_call_available(struct device *dev, u32 svc_id,
++					 u32 cmd_id)
++{
++	struct qcom_scm_res res;
++	int ret;
++
++	ret = qcom_scm_query_availability(dev, svc_id, cmd_id, __get_convention(),
++					  &res);
++	return !ret && res.result[0];
+ }
+ 
+ static int qcom_scm_set_boot_addr(void *entry, const u8 *cpu_bits)
+@@ -2800,6 +2827,88 @@ static const struct kernel_param_ops minidump_dest_param_ops = {
+ module_param_cb(minidump_dest, &minidump_dest_param_ops, NULL, 0644);
+ MODULE_PARM_DESC(minidump_dest, "Minidump SRAM destination: usb (default) or storage");
+ 
++#ifdef CONFIG_QCOM_SCM_UKE_EL2_QUERY
++static const char *uke_el2_availability(const struct uke_el2_query *query)
++{
++	if (query->transport)
++		return "unknown";
++	return query->response.result[0] ? "advertised" : "not-advertised";
++}
++
++static ssize_t uke_el2_query_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	struct qcom_scm *scm = dev_get_drvdata(dev);
++	const struct uke_el2_query *q = &scm->uke_el2_query;
++	ssize_t len;
++
++	len = sysfs_emit(buf, "mode=query-only\nphase=qcom-scm-probe\n"
++			 "target=0x02000121\nconvention=%s\ntransport=%d\n"
++			 "availability=%s\ncurrent_el=%u\nboot_hyp_available=%u\n"
++			 "exit_requested=0\n",
++			 q->convention, q->transport, uke_el2_availability(q),
++			 q->current_el, q->boot_hyp_available);
++
++	/* The SCM return alone cannot establish result validity on errors. */
++	if (q->transport)
++		return len + sysfs_emit_at(buf, len,
++					   "result0=null\nresult1=null\nresult2=null\n");
++
++	return len + sysfs_emit_at(buf, len, "result0=0x%llx\nresult1=0x%llx\n"
++				   "result2=0x%llx\n", q->response.result[0],
++				   q->response.result[1], q->response.result[2]);
++}
++static DEVICE_ATTR_RO(uke_el2_query);
++
++static struct attribute *uke_el2_query_attrs[] = {
++	&dev_attr_uke_el2_query.attr,
++	NULL,
++};
++static const struct attribute_group uke_el2_query_group = {
++	.attrs = uke_el2_query_attrs,
++};
++
++static void uke_el2_query_run(struct qcom_scm *scm)
++{
++	struct uke_el2_query *q = &scm->uke_el2_query;
++	enum qcom_scm_convention convention;
++	int ret;
++
++	if (!of_machine_is_compatible("xiaomi,uke"))
++		return;
++
++	convention = __get_convention();
++	switch (convention) {
++	case SMC_CONVENTION_ARM_64:
++		q->convention = "smc64";
++		break;
++	case SMC_CONVENTION_ARM_32:
++		q->convention = "smc32";
++		break;
++	case SMC_CONVENTION_LEGACY:
++		q->convention = "legacy";
++		break;
++	default:
++		q->convention = "unknown";
++		break;
++	}
++
++	q->current_el = read_sysreg(CurrentEL) >> 2;
++	q->boot_hyp_available = is_hyp_mode_available();
++	q->transport = qcom_scm_query_availability(scm->dev, QCOM_SCM_SVC_BOOT,
++						     0x21, convention, &q->response);
++	dev_info(scm->dev,
++		 "UKE_EL2_QUERY: mode=query-only phase=qcom-scm-probe target=0x02000121 "
++		 "convention=%s transport=%d availability=%s current_el=%u "
++		 "boot_hyp_available=%u exit_requested=0\n",
++		 q->convention, q->transport, uke_el2_availability(q),
++		 q->current_el, q->boot_hyp_available);
++	ret = devm_device_add_group(scm->dev, &uke_el2_query_group);
++	if (ret)
++		dev_warn(scm->dev, "Uke EL2 query sysfs snapshot unavailable: %d\n", ret);
++}
++#endif
++
+ static int qcom_scm_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_tzmem_pool_config pool_config;
+@@ -2913,6 +3022,9 @@ static int qcom_scm_probe(struct platform_device *pdev)
+ 	smp_store_release(&__scm, scm);
+ 
+ 	__get_convention();
++#ifdef CONFIG_QCOM_SCM_UKE_EL2_QUERY
++	uke_el2_query_run(scm);
++#endif
+ 
+ 	if (qcom_scm_is_pas_available()) {
+ 		qcom_pas_ops_scm.dev = scm->dev;

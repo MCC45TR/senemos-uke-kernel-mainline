@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -efu
+
+case "${1:-}" in
+    initramfs|root-ready) stage=$1 ;;
+    *) exit 2 ;;
+esac
+
+IFS= read -r cmdline < /proc/cmdline
+trial=
+for argument in $cmdline; do
+    case "$argument" in
+        gunyah_wdt.boot_trial=*)
+            [ -z "$trial" ] || exit 2
+            trial=${argument#*=}
+            ;;
+    esac
+done
+[ -n "$trial" ] || exit 0
+slot=${trial%/*}
+id=${trial#*/}
+case "$slot" in
+    a|b) ;;
+    *) exit 2 ;;
+esac
+case "$id" in
+    ????????-????-????-????-????????????) ;;
+    *) exit 2 ;;
+esac
+case "$id" in
+    *[!0-9a-f-]*) exit 2 ;;
+esac
+IFS= read -r release < /proc/sys/kernel/osrelease
+printf '<6>UKE boot trial: %s %s _%s %s\n' "$id" "$release" "$slot" "$stage" > /dev/kmsg

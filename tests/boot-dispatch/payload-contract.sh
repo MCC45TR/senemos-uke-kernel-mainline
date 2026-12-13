@@ -56,7 +56,7 @@ EOF
     fi
 done
 
-bash "$repo/boot/initramfs/build-unified-initramfs.sh" "$generator" "$dispatcher" \
+sh "$repo/boot/initramfs/build-unified-initramfs.sh" "$generator" "$dispatcher" \
     linux.cpio.gz android.cpio.gz "$release" fixture 0 composed
 image=$work/composed/unified-initramfs.cpio.gz
 sha256sum "$image" > image.sha256

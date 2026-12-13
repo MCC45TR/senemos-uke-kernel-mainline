@@ -1,0 +1,98 @@
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -429,6 +429,7 @@
+ 	bool initial_service_done;
+ 	struct work_struct publish_battery_work;
+ 	struct delayed_work battery_status_work;
++	struct work_struct protection_event_work;
+ 	/* Protected by transaction.lock. */
+ 	u64 battery_status_deadline;
+ 	bool battery_status_pending;
+@@ -2119,6 +2120,42 @@
+ 		power_supply_changed(battery);
+ }
+ 
++/* The protection cache follows transport events; this worker never sends a SET. */
++static void qcom_battmgr_uke_protection_event_worker(struct work_struct *work)
++{
++	struct qcom_battmgr *battmgr = container_of(work, struct qcom_battmgr,
++						  protection_event_work);
++	struct qcom_battmgr_uke_transaction *tx = &battmgr->transaction;
++	struct qcom_battmgr_uke_protection observation;
++	unsigned long flags;
++	bool active;
++	int ret = -ENOTCONN;
++
++	mutex_lock(&battmgr->lock);
++	spin_lock_irqsave(&tx->lock, flags);
++	active = battmgr->service_up && !tx->desynced && !tx->suspended &&
++		 !tx->removing;
++	spin_unlock_irqrestore(&tx->lock, flags);
++	if (active)
++		ret = qcom_battmgr_uke_protection_read(battmgr, &observation);
++	mutex_unlock(&battmgr->lock);
++	if (!ret)
++		sysfs_notify(&battmgr->dev->kobj, NULL, "uke_charge_protection_state");
++}
++
++static void qcom_battmgr_uke_queue_protection_event(struct qcom_battmgr *battmgr)
++{
++	struct qcom_battmgr_uke_transaction *tx = &battmgr->transaction;
++	unsigned long flags;
++
++	if (battmgr->variant != QCOM_BATTMGR_UKE)
++		return;
++	spin_lock_irqsave(&tx->lock, flags);
++	if (battmgr->service_up && !tx->desynced && !tx->suspended && !tx->removing)
++		schedule_work(&battmgr->protection_event_work);
++	spin_unlock_irqrestore(&tx->lock, flags);
++}
++
+ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
+ 				      const struct qcom_battmgr_message *msg,
+ 				      int len)
+@@ -2157,6 +2194,7 @@
+ 			qcom_battmgr_uke_queue_battery(battmgr);
+ 		break;
+ 	case NOTIF_USB_PROPERTY:
++		qcom_battmgr_uke_queue_protection_event(battmgr);
+ 		power_supply_changed(battmgr->usb_psy);
+ 		break;
+ 	case NOTIF_WLS_PROPERTY:
+@@ -2885,8 +2923,10 @@
+ 	mutex_unlock(&battmgr->lock);
+ 	if (ret)
+ 		dev_err(battmgr->dev, "failed to request power notifications\n");
+-	else
++	else {
+ 		qcom_battmgr_uke_queue_battery(battmgr);
++		qcom_battmgr_uke_queue_protection_event(battmgr);
++	}
+ }
+ 
+ static void qcom_battmgr_pdr_notify(void *priv, int state)
+@@ -3204,6 +3244,7 @@
+ 	wake_up_all(&battmgr->initial_service_wait);
+ 	cancel_delayed_work_sync(&battmgr->battery_status_work);
+ 	cancel_work_sync(&battmgr->enable_work);
++	cancel_work_sync(&battmgr->protection_event_work);
+ 	if (qcom_battmgr_uke_publish_late(battmgr))
+ 		cancel_work_sync(&battmgr->publish_battery_work);
+ 	mutex_lock(&battmgr->lock);
+@@ -3237,6 +3278,7 @@
+ 	spin_unlock_irqrestore(&tx->lock, flags);
+ 	mutex_unlock(&battmgr->lock);
+ 	cancel_delayed_work_sync(&battmgr->battery_status_work);
++	cancel_work_sync(&battmgr->protection_event_work);
+ 	return 0;
+ }
+ 
+@@ -3324,6 +3366,8 @@
+ 		battmgr->variant = QCOM_BATTMGR_UKE;
+ 		battmgr->unit = QCOM_BATTMGR_UNIT_mAh;
+ 		INIT_DELAYED_WORK(&battmgr->battery_status_work, qcom_battmgr_uke_battery_status_worker);
++		INIT_WORK(&battmgr->protection_event_work,
++			  qcom_battmgr_uke_protection_event_worker);
+ 		init_waitqueue_head(&battmgr->initial_service_wait);
+ 		battmgr->initial_service_deadline = jiffies +
+ 			msecs_to_jiffies(BATTMGR_UKE_INITIAL_SERVICE_MS);

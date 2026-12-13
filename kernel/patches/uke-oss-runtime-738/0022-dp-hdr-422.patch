@@ -1,0 +1,64 @@
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -328,6 +328,9 @@
+ 	if (drm_mode_is_420_only(info, mode))
+ 		return DRM_FORMAT_YUV420;
+ 	chroma_format = dpu_encoder_dp_chroma_format(dpu_enc, NULL);
++	/* CDM uses the YUYV sampling layout for both depths. */
++	if (chroma_format == DRM_FORMAT_Y210)
++		return DRM_FORMAT_YUYV;
+ 	if (chroma_format)
+ 		return chroma_format;
+ 	if (phys_enc->hw_intf->cap->type == INTF_DP &&
+@@ -3010,6 +3013,22 @@
+ 	}
+ }
+ 
++/*
++ * BT.2020 non-constant luminance (Kr = 0.2627, Kb = 0.0593).
++ * Full-range 10-bit RGB to CTA limited YCC. Quantize to signed Q9,
++ * keeping neutral chroma exact, then store as S15.16 for the CDM.
++ */
++static const struct dpu_csc_cfg dpu_csc10_rgb2yuv_2020l = {
++	.csc_mv = {
++		115 * 128, 297 * 128, 26 * 128,
++		-62 * 128, -162 * 128, 224 * 128,
++		224 * 128, -206 * 128, -18 * 128,
++	},
++	.csc_post_bv = { 64, 512, 512 },
++	.csc_pre_lv = { 0, 1023, 0, 1023, 0, 1023 },
++	.csc_post_lv = { 64, 940, 64, 960, 64, 960 },
++};
++
+ /**
+  * dpu_encoder_helper_phys_setup_cdm - setup chroma down sampling block
+  * @phys_enc: Pointer to physical encoder
+@@ -3053,6 +3072,12 @@
+ 	cdm_cfg->output_bit_depth = MSM_FORMAT_IS_DX(dpu_fmt) ?
+ 			CDM_CDWN_OUTPUT_10BIT : CDM_CDWN_OUTPUT_8BIT;
+ 	cdm_cfg->csc_cfg = &dpu_csc10_rgb2yuv_601l;
++	if (output_type == CDM_CDWN_OUTPUT_HDMI && dpu_fmt->pixel_format == DRM_FORMAT_YUYV &&
++	    dpu_encoder_dp_chroma_format(to_dpu_encoder_virt(phys_enc->parent), NULL) ==
++	    DRM_FORMAT_Y210) {
++		cdm_cfg->output_bit_depth = CDM_CDWN_OUTPUT_10BIT;
++		cdm_cfg->csc_cfg = &dpu_csc10_rgb2yuv_2020l;
++	}
+ 
+ 	/* enable 10 bit logic */
+ 	switch (cdm_cfg->output_fmt->chroma_sample) {
+diff --git a/drivers/gpu/drm/msm/dp/dp_utils.c b/drivers/gpu/drm/msm/dp/dp_utils.c
+--- a/drivers/gpu/drm/msm/dp/dp_utils.c
++++ b/drivers/gpu/drm/msm/dp/dp_utils.c
+@@ -149,6 +149,11 @@
+ 	case DRM_MODE_COLORIMETRY_DEFAULT:
+ 		vsc.colorimetry = DP_COLORIMETRY_DEFAULT;
+ 		break;
++	case DRM_MODE_COLORIMETRY_BT2020_YCC:
++		if (pixel_format != DP_PIXELFORMAT_YUV422 || bpc != 10)
++			return -EINVAL;
++		vsc.colorimetry = DP_COLORIMETRY_BT2020_YCC;
++		break;
+ 	case DRM_MODE_COLORIMETRY_BT2020_RGB:
+ 		if (pixel_format != DP_PIXELFORMAT_RGB)
+ 			return -EINVAL;

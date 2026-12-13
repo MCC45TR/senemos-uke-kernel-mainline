@@ -1,0 +1,51 @@
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -28,6 +28,7 @@
+ #include "msm_kms.h"
+ 
+ static bool uke_gem_large_folios = true;
++static bool uke_gem_wc_folios = true;
+ 
+ static int msm_gem_set_large_folios(const char *val, const struct kernel_param *kp)
+ {
+@@ -53,7 +54,12 @@
+ module_param_cb(uke_gem_large_folios, &msm_gem_large_folios_ops,
+ 		&uke_gem_large_folios, 0644);
+ MODULE_PARM_DESC(uke_gem_large_folios,
+-	"Use large folios for new 2-32 MiB shareable GEM buffers on Xiaomi Uke");
++	"Use the dedicated large folio mount for eligible new GEM buffers on Xiaomi Uke");
++
++module_param_cb(uke_gem_wc_folios, &msm_gem_large_folios_ops,
++		&uke_gem_wc_folios, 0644);
++MODULE_PARM_DESC(uke_gem_wc_folios,
++	"Extend large folios to aligned write-combined Uke GEM buffers over 32 through 112 MiB");
+ 
+ static void update_device_mem(struct msm_drm_private *priv, ssize_t size)
+ {
+@@ -1307,11 +1313,21 @@
+ 	 * The mount is available only on Uke and is fixed for the DRM device
+ 	 * lifetime. A policy change affects future objects only.
+ 	 */
+-	if (READ_ONCE(uke_gem_large_folios) && !(flags & MSM_BO_NO_SHARE) &&
+-	    size >= SZ_2M && size <= SZ_32M)
+-		return drm_gem_get_huge_mnt(dev);
++	if (!READ_ONCE(uke_gem_large_folios) || (flags & MSM_BO_NO_SHARE) ||
++	    size < SZ_2M)
++		return NULL;
+ 
+-	return NULL;
++	/*
++	 * Large write-combined render targets can be faulted in while
++	 * pinning a submit. Keep the extension to whole 2 MiB units on
++	 * the within_size mount, with no change to scanout or caching.
++	 */
++	if (size > SZ_32M &&
++	    (flags != MSM_BO_WC || size > SZ_128M - SZ_16M ||
++	     !IS_ALIGNED(size, SZ_2M) || !READ_ONCE(uke_gem_wc_folios)))
++		return NULL;
++
++	return drm_gem_get_huge_mnt(dev);
+ }
+ 
+ struct drm_gem_object *

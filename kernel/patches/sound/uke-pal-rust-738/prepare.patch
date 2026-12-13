@@ -1,0 +1,95 @@
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+@@ -42,6 +42,7 @@
+ 	struct crypto_shash *sha256;
+ 	bool removing;
+ 	bool admitted;
++	u8 pal_attempted; /* Lifetime of this APM, never a proof of DSP freshness. */
+ 	uke_fs_generation provision_generation;
+ };
+ 
+@@ -710,18 +711,49 @@
+ 	return ret;
+ }
+ 
++/* Build-only composite. Only the synthetic transport defines the final call. */
++extern bool uke_fs19xx_pal_encode(const u32 *positions, const u8 *records, const u8 *tuning,
++				 u8 *body, u8 *attempted);
++extern typeof(q6apm_send_cmd_sync) uke_fs19xx_pal_check_send;
++
++#define UKE_PAL_BODY_BYTES 36U
++#define UKE_PAL_STORAGE_BYTES 40U
++
+ static int fs19xx_send(void *context, u32 instance, u32 parameter, const u8 *data, size_t bytes)
+ {
+ 	struct q6apm_graph *graph = context;
+ 	struct apm_module_param_data *header;
++	struct q6apm_fs19xx *fs = NULL;
+ 	struct gpr_pkt *pkt;
++	size_t storage;
+ 	int ret;
+ 
++	static_assert(sizeof(*header) == 16);
++	static_assert(ALIGN(UKE_PAL_BODY_BYTES, 8) == UKE_PAL_STORAGE_BYTES);
++	static_assert(sizeof(fs->data.re25) == 96);
++	static_assert(sizeof(fs->data.tuning) == 5360);
++	static_assert(sizeof(fs->data.positions) == 4 * sizeof(u32));
++
+ 	if (!bytes || bytes > 5360)
+ 		return -EINVAL;
++	if (parameter == UKE_FS19XX_RE25_PARAM) {
++		struct uke_fs19xx_state *staged;
++
++		fs = graph->apm->fs19xx;
++
++		if (!fs || instance != UKE_FS19XX_RX_IID || bytes != UKE_FS19XX_RE25_BYTES)
++			return -EINVAL;
++		lockdep_assert_held(&fs->lock);
++		staged = &fs->data;
++		if (fs->removing || !fs->owner || fs->owner != graph->ar_graph ||
++		    staged->status != UKE_FS_READY || !staged->calibrated || data != staged->re25)
++			return -ENODATA;
++		bytes = UKE_PAL_BODY_BYTES;
++	}
+ 	if (bytes == 5360)
+ 		return q6apm_fs19xx_oob_send(graph->apm, instance, parameter, data, bytes);
+-	pkt = audioreach_alloc_apm_cmd_pkt(ALIGN(sizeof(*header) + bytes, 8), APM_CMD_SET_CFG, 0);
++	storage = ALIGN(bytes, 8);
++	pkt = audioreach_alloc_apm_cmd_pkt(sizeof(*header) + storage, APM_CMD_SET_CFG, 0);
+ 	if (IS_ERR(pkt))
+ 		return PTR_ERR(pkt);
+ 	header = (void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE;
+@@ -729,9 +761,18 @@
+ 	header->param_id = parameter;
+ 	header->param_size = bytes;
+ 	header->error_code = 0;
+-	memcpy(header + 1, data, bytes);
+-	ret = q6apm_send_cmd_sync(graph->apm, pkt, 0);
+-	memzero_explicit(header + 1, bytes);
++	if (fs) {
++		if (!uke_fs19xx_pal_encode(fs->data.positions, data, fs->data.tuning, (u8 *)(header + 1),
++					   &fs->pal_attempted)) {
++			ret = -EINVAL;
++			goto wipe;
++		}
++	} else {
++		memcpy(header + 1, data, bytes);
++	}
++	ret = uke_fs19xx_pal_check_send(graph->apm, pkt, 0);
++wipe:
++	memzero_explicit(header + 1, storage);
+ 	kfree(pkt);
+ 	return ret;
+ }
+@@ -748,7 +789,10 @@
+ 	if (!q6apm_fs19xx_bsg_reusable())
+ 		return -EBUSY;
+ 	fs19xx_gate(0);
+-	ret = fs19xx_send(graph, 0x4960, 0x0800108a, vi_map, sizeof(vi_map));
++	if (fs->pal_attempted)
++		ret = -EALREADY;
++	else
++		ret = fs19xx_send(graph, 0x4960, 0x0800108a, vi_map, sizeof(vi_map));
+ 	if (fs->data.status == UKE_FS_PREPARED)
+ 		fs->data.status = UKE_FS_READY;
+ 	if (!ret) ret = uke_fs19xx_prepare(&fs->data, fs19xx_send, graph);

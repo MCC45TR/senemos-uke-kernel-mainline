@@ -1,0 +1,120 @@
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -61,6 +61,10 @@
+ module_param(uke_shutdown_notify, bool, 0444);
+ MODULE_PARM_DESC(uke_shutdown_notify, "Send the fitted Uke PMIC shutdown notification on orderly restart or poweroff");
+ 
++static bool uke_focus_pen_304_observe;
++module_param(uke_focus_pen_304_observe, bool, 0400);
++MODULE_PARM_DESC(uke_focus_pen_304_observe, "Permit fitted Uke OS3.0.304.0 Focus Pen dock telemetry reads");
++
+ #define BATTMGR_NOTIFICATION		0x7
+ #define NOTIF_BAT_PROPERTY		0x30
+ #define NOTIF_USB_PROPERTY		0x32
+@@ -144,6 +148,9 @@
+ 	UKE_XM_NIGHT_CHARGING = 55,
+ 	UKE_XM_APDO_MAX = 60,
+ 	UKE_XM_POWER_CLASS = 61,
++	UKE_XM_PEN_SOC = 99,
++	UKE_XM_PEN_TX_SS = 106,
++	UKE_XM_PEN_PLACE_ERR = 107,
+ 	UKE_XM_SPORT_MODE = 122,
+ 	UKE_XM_CC_SHORT_VBUS = 126,
+ 	UKE_XM_SMART_CHG = 130,
+@@ -566,6 +573,10 @@
+ 		return false;
+ 
+ 	switch (property) {
++	case UKE_XM_PEN_SOC:
++	case UKE_XM_PEN_TX_SS:
++	case UKE_XM_PEN_PLACE_ERR:
++		return READ_ONCE(uke_focus_pen_304_observe);
+ 	case UKE_XM_CONNECTOR_TEMP:
+ 	case UKE_XM_CONNECTOR_TEMP2:
+ 	case UKE_XM_PACK_AUTHENTIC:
+@@ -3250,6 +3261,57 @@
+ 	return ret;
+ }
+ 
++static ssize_t uke_focus_pen_dock_raw_show(struct device *dev,
++					   struct device_attribute *attr, char *buf)
++{
++	static const u32 properties[] = {
++		UKE_XM_PEN_SOC, UKE_XM_PEN_TX_SS, UKE_XM_PEN_PLACE_ERR,
++	};
++	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
++	struct qcom_battmgr_uke_transaction *tx = &battmgr->transaction;
++	u32 values[ARRAY_SIZE(properties)], generation, firmware, source;
++	unsigned long flags;
++	unsigned int i;
++	int ret;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EACCES;
++	if (battmgr->variant != QCOM_BATTMGR_UKE ||
++	    !READ_ONCE(uke_focus_pen_304_observe))
++		return -EOPNOTSUPP;
++	if (!mutex_trylock(&battmgr->lock))
++		return -EBUSY;
++
++	spin_lock_irqsave(&tx->lock, flags);
++	generation = tx->generation;
++	firmware = tx->firmware_generation;
++	source = tx->source_generation;
++	spin_unlock_irqrestore(&tx->lock, flags);
++
++	for (i = 0; i < ARRAY_SIZE(properties); i++) {
++		ret = qcom_battmgr_uke_oem_status_read(battmgr, UKE_INPUT_SUSPEND_GET,
++						     properties[i], &values[i]);
++		if (ret)
++			goto out;
++	}
++
++	spin_lock_irqsave(&tx->lock, flags);
++	if (generation != tx->generation || firmware != tx->firmware_generation ||
++	    source != tx->source_generation || !battmgr->service_up ||
++	    tx->suspended || tx->removing || tx->desynced)
++		ret = -EAGAIN;
++	else
++		ret = sysfs_emit(buf, "1 %u %u %u %u %u %u\n",
++				 generation, firmware, source, values[0],
++				 values[1], values[2]);
++	spin_unlock_irqrestore(&tx->lock, flags);
++out:
++	mutex_unlock(&battmgr->lock);
++	return ret;
++}
++static struct device_attribute dev_attr_uke_focus_pen_dock_raw =
++	__ATTR(uke_focus_pen_dock_raw, 0400, uke_focus_pen_dock_raw_show, NULL);
++
+ /* The vendor SOC setter leaves CV, charge current and port protection
+  * under firmware control. This operation requires an already active cap.
+  */
+@@ -3618,6 +3680,7 @@
+ 
+ static struct attribute *qcom_battmgr_uke_attrs[] = {
+ #if IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_OEM_STATUS)
++	&dev_attr_uke_focus_pen_dock_raw.attr,
+ 	&dev_attr_uke_charge_manual_pair.attr,
+ 	&dev_attr_uke_charge_night_mode.attr,
+ 	&dev_attr_uke_oem_connector_temp_raw.attr.attr,
+--- /dev/null
++++ b/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-focus-pen
+@@ -0,0 +1,17 @@
++What:           /sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_focus_pen_dock_raw
++Date:           December 2026
++Contact:        linux-pm@vger.kernel.org
++Description:
++                Privileged read-only Focus Pen dock telemetry for the
++                Xiaomi POCO Pad X1 fitted Global OS3.0.304.0 firmware map.
++                Loading qcom_battmgr with uke_focus_pen_304_observe=1
++                enables the interface for qualification. With that option
++                disabled a read returns EOPNOTSUPP.
++
++                One read issues three fixed Xiaomi GET 0x50 requests.
++                Fields are the version (1), transaction, firmware and
++                power-source generation, pen SOC, transmitter signal and
++                placement code, in that order, as decimal numbers. A busy
++                transport, firmware transition or failed request produces
++                an error. Each firmware value is reported as received.
++                Transmitter signal does not indicate charging state.

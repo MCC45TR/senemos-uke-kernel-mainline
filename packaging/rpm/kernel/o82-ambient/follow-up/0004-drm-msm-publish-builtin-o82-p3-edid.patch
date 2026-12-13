@@ -1,0 +1,161 @@
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_o82_color.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_o82_color.c
+index 8dd7d94..16c8834 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_o82_color.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_o82_color.c
+@@ -40,6 +40,7 @@ struct dpu_o82_color {
+ 	/* CPU firmware readers precede the power/transport locks; close drains first. */
+ 	struct mutex lock;
+ 	bool failed;
++	bool p3_edid;
+ };
+ 
+ static struct dpu_kms *o82_kms(struct drm_device *drm)
+@@ -273,43 +274,117 @@ out:
+ 	return ret;
+ }
+ 
++static int o82_p3_edid_preflight_error(struct dpu_kms *kms, bool p3_edid,
++				      int error)
++{
++	if (!p3_edid)
++		return error;
++
++	dev_warn(&kms->pdev->dev, "O82 built-in Display P3 unavailable: %d\n", error);
++	return 0;
++}
++
+ int dpu_o82_color_init(struct dpu_kms *kms)
+ {
++	const char *profile = o82_color_profile;
+ 	struct dpu_o82_color *color;
++	struct dpu_o82_color_input input;
+ 	struct device_node *node;
+ 	unsigned int panel = 0, count = 0;
++	bool p3_edid = false;
+ 	int ret;
+ 
+-	if (!o82_color_profile || !*o82_color_profile)
+-		return 0;
+-	if (!kms->o82_regdma || strnlen(o82_color_profile, 64) >= 64)
+-		return -EINVAL;
+ 	for_each_compatible_node(node, NULL, "xiaomi,o82-36-02-0a")
+ 		if (of_device_is_available(node)) {
+ 			panel = 0x36;
+ 			count++;
++			p3_edid |= of_property_read_bool(node, "xiaomi,builtin-p3-edid");
+ 		}
+ 	for_each_compatible_node(node, NULL, "xiaomi,o82-42-02-0b")
+ 		if (of_device_is_available(node)) {
+ 			panel = 0x42;
+ 			count++;
++			p3_edid |= of_property_read_bool(node, "xiaomi,builtin-p3-edid");
+ 		}
++
++	if (profile && *profile) {
++		/* An explicit legacy preset keeps the existing module semantics. */
++		p3_edid = false;
++	} else if (p3_edid) {
++		profile = "standard_P3";
++	} else {
++		return 0;
++	}
++
++	if (!kms->o82_regdma || strnlen(profile, 64) >= 64)
++		return o82_p3_edid_preflight_error(kms, p3_edid, -EINVAL);
+ 	if (count != 1)
+-		return -ENODEV;
++		return o82_p3_edid_preflight_error(kms, p3_edid, -ENODEV);
+ 	color = devm_kzalloc(&kms->pdev->dev, sizeof(*color), GFP_KERNEL);
+ 	if (!color)
+-		return -ENOMEM;
++		return o82_p3_edid_preflight_error(kms, p3_edid, -ENOMEM);
+ 	mutex_init(&color->lock);
+ 	ret = dpu_o82_profiles_load(&color->profiles, &kms->pdev->dev, panel);
+ 	if (ret)
+-		return ret;
+-	ret = dpu_o82_profiles_select(&color->profiles, o82_color_profile);
++		goto free_color;
++	ret = dpu_o82_profiles_select(&color->profiles, profile);
++	if (!ret && p3_edid) {
++		ret = dpu_o82_profiles_input(&color->profiles, 0, 0, &input);
++		if (!ret && input.primaries != O82_COLOR_P3)
++			ret = -EINVAL;
++	}
+ 	if (ret) {
+ 		dpu_o82_profiles_unload(&color->profiles);
+-		return ret;
++		goto free_color;
+ 	}
++	color->p3_edid = p3_edid;
+ 	kms->o82_color = color;
+ 	return 0;
++
++free_color:
++	devm_kfree(&kms->pdev->dev, color);
++	return o82_p3_edid_preflight_error(kms, p3_edid, ret);
++}
++
++static int o82_p3_edid_attach(struct dpu_kms *kms, const struct drm_edid *edid)
++{
++	struct drm_connector_list_iter iter;
++	struct drm_connector *connector, *panel = NULL;
++	bool ambiguous = false;
++	int ret = -ENODEV;
++
++	drm_connector_list_iter_begin(kms->dev, &iter);
++	drm_for_each_connector_iter(connector, &iter) {
++		if (connector->connector_type != DRM_MODE_CONNECTOR_DSI)
++			continue;
++		if (panel) {
++			ambiguous = true;
++			break;
++		}
++		panel = connector;
++		drm_connector_get(panel);
++	}
++	drm_connector_list_iter_end(&iter);
++	if (panel) {
++		if (!ambiguous)
++			ret = drm_edid_connector_update(panel, edid);
++		drm_connector_put(panel);
++	}
++	return ret;
++}
++
++static int o82_color_edid_error(struct dpu_kms *kms, int error)
++{
++	struct dpu_o82_color *color = kms->o82_color;
++
++	if (!color->p3_edid)
++		return error;
++
++	/* Connector setup runs before the first native hardware commit. */
++	kms->o82_color = NULL;
++	dpu_o82_profiles_unload(&color->profiles);
++	devm_kfree(&kms->pdev->dev, color);
++	return o82_p3_edid_preflight_error(kms, true, error);
+ }
+ 
+ int dpu_o82_color_connectors_init(struct dpu_kms *kms)
+@@ -326,10 +401,19 @@ int dpu_o82_color_connectors_init(struct dpu_kms *kms)
+ 		return 0;
+ 	ret = dpu_o82_profiles_input(&kms->o82_color->profiles, 0, 0, &input);
+ 	if (ret || !o82_color_make_edid(bytes, input.primaries, 0))
+-		return ret ? ret : -EINVAL;
++		return o82_color_edid_error(kms, ret ? ret : -EINVAL);
+ 	edid = drm_edid_alloc(bytes, sizeof(bytes));
+ 	if (!edid)
+-		return -ENOMEM;
++		return o82_color_edid_error(kms, -ENOMEM);
++	if (kms->o82_color->p3_edid) {
++		/* The built-in choice is SDR Display P3 D65. */
++		ret = o82_p3_edid_attach(kms, edid);
++		drm_edid_free(edid);
++		if (ret)
++			return o82_color_edid_error(kms, ret);
++		drm_info(kms->dev, "O82 built-in Display P3 D65 EDID available\n");
++		return 0;
++	}
+ 	drm_connector_list_iter_begin(kms->dev, &iter);
+ 	drm_for_each_connector_iter(connector, &iter) {
+ 		if (connector->connector_type != DRM_MODE_CONNECTOR_DSI)

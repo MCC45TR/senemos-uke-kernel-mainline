@@ -1,0 +1,16 @@
+[Unit]
+Description=Select an admitted Android or Fedora boot
+DefaultDependencies=no
+After=systemd-udev-trigger.service
+Before=uke-root-guard.service sysroot.mount
+ConditionKernelCommandLine=root=PARTLABEL=linux
+ConditionPathExists=/etc/uke-shared-boot.profile
+OnFailure=emergency.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/uke-shared-boot
+RemainAfterExit=yes
+TimeoutStartSec=150
+StandardOutput=journal+console
+StandardError=journal+console

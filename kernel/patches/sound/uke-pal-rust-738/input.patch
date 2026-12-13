@@ -1,0 +1,451 @@
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+@@ -32,6 +32,8 @@
+ 	struct q6apm *apm;
+ 	struct delayed_work bsg_work;
+ 	u64 bsg_epoch;
++	uke_fs_generation model_generation;
++	u32 model_match;
+ 	bool bsg_demand;
+ 	int bsg_voltage_uv;
+ 	wait_queue_head_t ready_wait;
+@@ -196,6 +198,7 @@
+ {
+ 	lockdep_assert_held(&fs->lock);
+ 	fs->bsg_epoch++;
++	fs->model_match = 0;
+ 	fs->bsg_demand = false;
+ 	fs->bsg_voltage_uv = 0;
+ 	cancel_delayed_work(&fs->bsg_work);
+@@ -506,6 +509,150 @@
+ 	return 0;
+ }
+ #include "uke-fs19xx-enable-control.h"
++/* Read-only host format check. This does not establish DSP application. */
++extern bool uke_fs19xx_pal_input(const u32 *positions, const u8 *records);
++
++static const char * const fs19xx_pal_names[] = {
++	"Unavailable", "Incompatible", "Compatible",
++};
++
++static int fs19xx_pal_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *info)
++{
++	return snd_ctl_enum_info(info, 1, ARRAY_SIZE(fs19xx_pal_names), fs19xx_pal_names);
++}
++
++static int fs19xx_pal_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct q6apm *apm = dev_get_drvdata(component->dev);
++	struct q6apm_fs19xx *fs = apm->fs19xx;
++	struct uke_fs19xx_state *data;
++	unsigned long flags;
++	bool faulted;
++
++	static_assert(sizeof(data->re25) == 96);
++	static_assert(sizeof(data->positions) == 4 * sizeof(u32));
++
++	value->value.enumerated.item[0] = 0;
++	if (!fs || !capable(CAP_SYS_RAWIO))
++		return 0;
++
++	guard(mutex)(&fs->lock);
++	data = &fs->data;
++	if (fs->removing || !fs->admitted || !data->calibrated ||
++	    (data->status != UKE_FS_READY && data->status != UKE_FS_PREPARED &&
++	     data->status != UKE_FS_RUNNING))
++		return 0;
++
++	spin_lock_irqsave(&fs19xx_guard_lock, flags);
++	faulted = fs19xx_guard.faulted;
++	spin_unlock_irqrestore(&fs19xx_guard_lock, flags);
++	if (!faulted)
++		value->value.enumerated.item[0] =
++			uke_fs19xx_pal_input(data->positions, data->re25) ? 2 : 1;
++	return 0;
++}
++
++static const struct snd_kcontrol_new fs19xx_pal_control = {
++	.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++	.name = "FS19xx PAL Input Format",
++	.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++	.info = fs19xx_pal_info,
++	.get = fs19xx_pal_get,
++};
++
++/* Result of the last successful coil query in this active playback epoch. */
++static const char * const fs19xx_model_names[] = {
++	"Unavailable", "Neither", "Staged only", "Preset only", "Both",
++};
++
++static int fs19xx_model_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *info)
++{
++	return snd_ctl_enum_info(info, 2, ARRAY_SIZE(fs19xx_model_names), fs19xx_model_names);
++}
++
++static int fs19xx_model_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct q6apm *apm = dev_get_drvdata(component->dev);
++	struct q6apm_fs19xx *fs = apm->fs19xx;
++	unsigned long flags;
++
++	value->value.enumerated.item[0] = 0;
++	value->value.enumerated.item[1] = 0;
++	if (!fs || !capable(CAP_SYS_RAWIO))
++		return 0;
++	guard(mutex)(&fs->lock);
++	if (fs->removing || !fs->owner || !fs->admitted || !fs->data.calibrated ||
++	    fs->data.status != UKE_FS_RUNNING ||
++	    (fs->model_match & 0xff) >= ARRAY_SIZE(fs19xx_model_names) ||
++	    (fs->model_match >> 8) >= ARRAY_SIZE(fs19xx_model_names))
++		return 0;
++	spin_lock_irqsave(&fs19xx_guard_lock, flags);
++	if (uke_fs_guard_running(&fs19xx_guard) &&
++	    fs->model_generation == fs19xx_guard.generation) {
++		value->value.enumerated.item[0] = fs->model_match & 0xff;
++		value->value.enumerated.item[1] = fs->model_match >> 8;
++	}
++	spin_unlock_irqrestore(&fs19xx_guard_lock, flags);
++	return 0;
++}
++
++static const struct snd_kcontrol_new fs19xx_model_control = {
++	.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++	.name = "FS19xx Last Coil Match",
++	.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++	.info = fs19xx_model_info,
++	.get = fs19xx_model_get,
++};
++
++/* Query the fixed class 7 reference field only on an explicitly requested
++ * privileged read. No cached value survives an error, stop or graph change.
++ */
++static int fs19xx_r25_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *info)
++{
++	return snd_ctl_enum_info(info, 1, ARRAY_SIZE(fs19xx_model_names), fs19xx_model_names);
++}
++
++static int fs19xx_r25_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct q6apm *apm = dev_get_drvdata(component->dev);
++	struct q6apm_fs19xx *fs = apm->fs19xx;
++	uke_fs_generation generation;
++	unsigned long flags;
++	unsigned int match = 0;
++	bool running;
++
++	value->value.enumerated.item[0] = 0;
++	if (!fs || !capable_noaudit(CAP_SYS_RAWIO))
++		return 0;
++	guard(mutex)(&fs->lock);
++	if (!fs->admitted || fs->removing || !fs->owner ||
++	    fs->data.status != UKE_FS_RUNNING || !fs->data.calibrated)
++		return 0;
++	spin_lock_irqsave(&fs19xx_guard_lock, flags);
++	running = uke_fs_guard_running(&fs19xx_guard);
++	generation = fs19xx_guard.generation;
++	spin_unlock_irqrestore(&fs19xx_guard_lock, flags);
++	if (!running || q6apm_fs19xx_read_r25(apm, &match, &fs->data) ||
++	    match >= ARRAY_SIZE(fs19xx_model_names))
++		return 0;
++	spin_lock_irqsave(&fs19xx_guard_lock, flags);
++	if (uke_fs_guard_running(&fs19xx_guard) && fs19xx_guard.generation == generation)
++		value->value.enumerated.item[0] = match;
++	spin_unlock_irqrestore(&fs19xx_guard_lock, flags);
++	return 0;
++}
++
++static const struct snd_kcontrol_new fs19xx_r25_control = {
++	.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++	.name = "FS19xx DSP R25 Match",
++	.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++	.info = fs19xx_r25_info,
++	.get = fs19xx_r25_get,
++};
++
+ static const struct snd_kcontrol_new fs19xx_controls[] = {
+ 	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = UKE_FS19XX_CONTROL,
+ 	  /* alsactl must not serialize a zero readback and replay it over READY. */
+@@ -528,6 +675,12 @@
+ 	/* Preserve the card probe outcome if the additional diagnostic is unavailable. */
+ 	if (!ret && apm->fs19xx->admitted)
+ 		snd_soc_add_component_controls(component, &fs19xx_bsg_control, 1);
++	if (!ret && apm->fs19xx->admitted)
++		snd_soc_add_component_controls(component, &fs19xx_pal_control, 1);
++	if (!ret && apm->fs19xx->admitted)
++		snd_soc_add_component_controls(component, &fs19xx_model_control, 1);
++	if (!ret && apm->fs19xx->admitted)
++		snd_soc_add_component_controls(component, &fs19xx_r25_control, 1);
+ 	/* Optional diagnostics cannot take down the existing unprotected sound card. */
+ 	return apm->fs19xx->admitted ? ret : 0;
+ }
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-readback.c
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-readback.c
+@@ -9,17 +9,54 @@
+ #include <linux/soc/qcom/apr.h>
+ #include "q6apm.h"
+ #include "uke-fs19xx-readback.h"
++#include "uke-fs19xx-protocol.h"
+ 
+ struct uke_rb_client {
+ 	spinlock_t lock;
+ 	wait_queue_head_t wait;
+ 	struct uke_rb_query query;
++	/* Borrowed under the graph mutex until gpr_free_port drains callbacks. */
++	const struct uke_fs19xx_state *staged;
+ };
+ /* Never recycle a token during this module lifetime, including timed-out reads.
+  * These diagnostics cannot authorize gain or act as a cross-reload safety lease.
+  */
+ static atomic64_t uke_rb_tokens = ATOMIC64_INIT(0);
+ 
++/* Compare each diagnostic reply while it belongs to this port. */
++extern u32 uke_fs19xx_pal_model(const u32 *, const u8 *, const u8 *, const u8 *);
++extern u32 uke_fs19xx_pal_r25(const u32 *, const u8 *, const u8 *, const u8 *);
++
++static int uke_rb_observe(struct uke_rb_query *q, const struct uke_rb_envelope *h,
++			  const u8 *data, size_t bytes, const struct uke_fs19xx_state *staged)
++{
++	int complete = uke_rb_reply(q, h, data, bytes);
++
++	static_assert(sizeof(staged->positions) == 4 * sizeof(u32));
++	static_assert(sizeof(staged->re25) == 96);
++	static_assert(sizeof(staged->tuning) == 5360);
++	static_assert(UKE_RB_COIL_BYTES == 96);
++	static_assert(UKE_RB_R25_BYTES == 36);
++	if (complete && !q->error && q->parameter == UKE_RB_R25_PARAMETER) {
++		q->temperature.r25_match = 0;
++		if (staged && staged->status == UKE_FS_RUNNING && staged->calibrated &&
++		    q->instance == UKE_FS19XX_RX_IID && q->payload_bytes == UKE_RB_R25_BYTES &&
++		    bytes >= 20 + UKE_RB_R25_BYTES)
++			q->temperature.r25_match =
++				uke_fs19xx_pal_r25(staged->positions, staged->re25,
++						    staged->tuning, data + 20);
++		if (!q->temperature.r25_match)
++			uke_rb_cancel(q, -EPROTO);
++	}
++	if (complete && !q->error && q->parameter == UKE_RB_COIL_PARAMETER &&
++	    staged && staged->status == UKE_FS_RUNNING && staged->calibrated &&
++	    q->payload_bytes == UKE_RB_COIL_BYTES && bytes >= 20 + UKE_RB_COIL_BYTES)
++		q->temperature.coil.model_match =
++			uke_fs19xx_pal_model(staged->positions, staged->re25,
++					    staged->tuning, data + 20);
++	return complete;
++}
++
+ static int uke_rb_callback(const struct gpr_resp_pkt *reply, void *context, int op)
+ {
+ 	struct uke_rb_client *client = context;
+@@ -44,7 +81,8 @@
+ 			.token = reply->hdr.token,
+ 			.opcode = reply->hdr.opcode,
+ 		};
+-		complete = uke_rb_reply(&client->query, &h, reply->payload, reply->payload_size);
++		complete = uke_rb_observe(&client->query, &h, reply->payload,
++					   reply->payload_size, client->staged);
+ 	}
+ 	spin_unlock_irqrestore(&client->lock, flags);
+ 	if (complete)
+@@ -58,7 +96,8 @@
+  * Failure is diagnostic only: never reset/reprovision/mute a healthy stream.
+  */
+ static int uke_rb_read(struct q6apm *apm, unsigned int first, unsigned int count,
+-		unsigned int *enabled, union uke_rb_temperature *temperature)
++		unsigned int *enabled, union uke_rb_temperature *temperature,
++		const struct uke_fs19xx_state *staged)
+ {
+ 	struct uke_rb_client *client;
+ 	struct gpr_pkt *packet;
+@@ -81,6 +120,7 @@
+ 		ret = -ENOMEM;
+ 		goto free_client;
+ 	}
++	client->staged = staged;
+ 	spin_lock_init(&client->lock);
+ 	init_waitqueue_head(&client->wait);
+ 	port = gpr_alloc_port(apm->gdev, apm->dev, uke_rb_callback, client);
+@@ -141,7 +181,7 @@
+ 	if (!apm || !enabled)
+ 		return -EINVAL;
+ 	*enabled = 0;
+-	return uke_rb_read(apm, UKE_RB_RX_ENABLE, 2, enabled, NULL);
++	return uke_rb_read(apm, UKE_RB_RX_ENABLE, 2, enabled, NULL, NULL);
+ }
+ 
+ int q6apm_fs19xx_read_prediction(struct q6apm *apm, struct uke_rb_prediction *temperature)
+@@ -151,19 +191,20 @@
+ 
+ 	if (!apm || !temperature)
+ 		return -EINVAL;
+-	ret = uke_rb_read(apm, UKE_RB_RX_PREDICTION, 1, NULL, &sample);
++	ret = uke_rb_read(apm, UKE_RB_RX_PREDICTION, 1, NULL, &sample, NULL);
+ 	*temperature = sample.prediction;
+ 	return ret;
+ }
+ 
+-int q6apm_fs19xx_read_coil(struct q6apm *apm, struct uke_rb_coil *temperature)
++int q6apm_fs19xx_read_coil(struct q6apm *apm, struct uke_rb_coil *temperature,
++			    const struct uke_fs19xx_state *staged)
+ {
+ 	union uke_rb_temperature sample = {};
+ 	int ret;
+ 
+ 	if (!apm || !temperature)
+ 		return -EINVAL;
+-	ret = uke_rb_read(apm, UKE_RB_RX_COIL, 1, NULL, &sample);
++	ret = uke_rb_read(apm, UKE_RB_RX_COIL, 1, NULL, &sample, staged);
+ 	*temperature = sample.coil;
+ 	return ret;
+ }
+@@ -175,7 +216,24 @@
+ 
+ 	if (!apm || !info)
+ 		return -EINVAL;
+-	ret = uke_rb_read(apm, UKE_RB_RX_BSG_INFO, 1, NULL, &sample);
++	ret = uke_rb_read(apm, UKE_RB_RX_BSG_INFO, 1, NULL, &sample, NULL);
+ 	*info = sample.bsg;
+ 	return ret;
+ }
++
++int q6apm_fs19xx_read_r25(struct q6apm *apm, unsigned int *match,
++			 const struct uke_fs19xx_state *staged)
++{
++	union uke_rb_temperature sample = {};
++	int ret;
++
++	if (!match)
++		return -EINVAL;
++	*match = 0;
++	if (!apm || !staged || !staged->calibrated || staged->status != UKE_FS_RUNNING)
++		return -ENODATA;
++	ret = uke_rb_read(apm, UKE_RB_RX_R25, 1, NULL, &sample, staged);
++	if (!ret)
++		*match = sample.r25_match;
++	return ret;
++}
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-readback.h
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-readback.h
+@@ -37,6 +37,9 @@
+ #define UKE_RB_BSG_INFO_BYTES 24
+ #define UKE_RB_BSG_INFO_REQUEST_BYTES 56
+ #define UKE_RB_BSG_INFO_PARAMETER 0x10001fb6
++#define UKE_RB_R25_PARAMETER 0x10001fa7
++#define UKE_RB_R25_BYTES 36
++#define UKE_RB_R25_REQUEST_BYTES 72
+ 
+ enum uke_rb_channel {
+ 	UKE_RB_RX_ENABLE,
+@@ -44,6 +47,7 @@
+ 	UKE_RB_RX_PREDICTION,
+ 	UKE_RB_RX_COIL,
+ 	UKE_RB_RX_BSG_INFO,
++	UKE_RB_RX_R25,
+ };
+ 
+ struct uke_rb_prediction {
+@@ -52,6 +56,7 @@
+ 
+ struct uke_rb_coil {
+ 	uke_rb_s32 temperature_q12[4];
++	uke_rb_u32 model_match;
+ };
+ 
+ struct uke_rb_bsg_info {
+@@ -61,6 +66,7 @@
+ };
+ 
+ union uke_rb_temperature {
++	uke_rb_u32 r25_match;
+ 	struct uke_rb_prediction prediction;
+ 	struct uke_rb_coil coil;
+ 	struct uke_rb_bsg_info bsg;
+@@ -119,7 +125,7 @@
+ static inline int uke_rb_decode_coil(const uke_rb_u8 *data, size_t bytes,
+ 		struct uke_rb_coil *out)
+ {
+-	struct uke_rb_coil result;
++	struct uke_rb_coil result = {0};
+ 	unsigned int i;
+ 
+ 	if (!data || !out || bytes != UKE_RB_COIL_BYTES)
+@@ -176,6 +182,8 @@
+ 		return UKE_RB_PREDICTION_REQUEST_BYTES;
+ 	case UKE_RB_RX_COIL:
+ 		return UKE_RB_COIL_REQUEST_BYTES;
++	case UKE_RB_RX_R25:
++		return UKE_RB_R25_REQUEST_BYTES;
+ 	case UKE_RB_RX_BSG_INFO:
+ 		return UKE_RB_BSG_INFO_REQUEST_BYTES;
+ 	default:
+@@ -193,6 +201,7 @@
+ 		[UKE_RB_RX_PREDICTION] = UKE_RB_PREDICTION_PARAMETER,
+ 		[UKE_RB_RX_COIL] = UKE_RB_COIL_PARAMETER,
+ 		[UKE_RB_RX_BSG_INFO] = UKE_RB_BSG_INFO_PARAMETER,
++		[UKE_RB_RX_R25] = UKE_RB_R25_PARAMETER,
+ 	};
+ 	static const uke_rb_u32 lengths[] = {
+ 		[UKE_RB_RX_ENABLE] = 4,
+@@ -200,6 +209,7 @@
+ 		[UKE_RB_RX_PREDICTION] = UKE_RB_PREDICTION_BYTES,
+ 		[UKE_RB_RX_COIL] = UKE_RB_COIL_BYTES,
+ 		[UKE_RB_RX_BSG_INFO] = UKE_RB_BSG_INFO_BYTES,
++		[UKE_RB_RX_R25] = UKE_RB_R25_BYTES,
+ 	};
+ 
+ 	if (!q || !request || !bytes || bytes != uke_rb_request_bytes(channel) || !port || !token)
+@@ -284,6 +294,11 @@
+ 	case UKE_RB_COIL_PARAMETER:
+ 		ret = uke_rb_decode_coil(data + 20, payload_bytes, &q->temperature.coil);
+ 		break;
++	case UKE_RB_R25_PARAMETER:
++		/* The receiving port compares references in place in uke_rb_observe. */
++		if (payload_bytes != UKE_RB_R25_BYTES)
++			goto malformed;
++		break;
+ 	case UKE_RB_BSG_INFO_PARAMETER:
+ 		ret = uke_rb_decode_bsg_info(data + 20, payload_bytes, &q->temperature.bsg);
+ 		break;
+@@ -313,7 +328,11 @@
+ struct q6apm;
+ int q6apm_fs19xx_read_enables(struct q6apm *apm, unsigned int *enabled);
+ int q6apm_fs19xx_read_prediction(struct q6apm *apm, struct uke_rb_prediction *temperature);
+-int q6apm_fs19xx_read_coil(struct q6apm *apm, struct uke_rb_coil *temperature);
++struct uke_fs19xx_state;
++int q6apm_fs19xx_read_r25(struct q6apm *apm, unsigned int *match,
++			  const struct uke_fs19xx_state *staged);
++int q6apm_fs19xx_read_coil(struct q6apm *apm, struct uke_rb_coil *temperature,
++			    const struct uke_fs19xx_state *staged);
+ int q6apm_fs19xx_read_bsg_info(struct q6apm *apm, struct uke_rb_bsg_info *info);
+ #endif
+ #endif
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-enable-control.h
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-enable-control.h
+@@ -76,6 +76,8 @@
+ 	if (!fs || !capable(CAP_SYS_RAWIO))
+ 		return 0;
+ 	guard(mutex)(&fs->lock);
++	if (!prediction)
++		fs->model_match = 0;
+ 	if (!fs->admitted || fs->removing || !fs->owner || fs->data.status != UKE_FS_RUNNING)
+ 		return 0;
+ 	spin_lock_irqsave(&fs19xx_guard_lock, flags);
+@@ -85,12 +87,16 @@
+ 	if (!running)
+ 		return 0;
+ 	ret = prediction ? q6apm_fs19xx_read_prediction(apm, &sample.prediction) :
+-			  q6apm_fs19xx_read_coil(apm, &sample.coil);
++			  q6apm_fs19xx_read_coil(apm, &sample.coil, &fs->data);
+ 	spin_lock_irqsave(&fs19xx_guard_lock, flags);
+ 	running = uke_fs_guard_running(&fs19xx_guard) && fs19xx_guard.generation == generation;
+ 	spin_unlock_irqrestore(&fs19xx_guard_lock, flags);
+ 	if (ret || !running)
+ 		return 0;
++	if (!prediction) {
++		fs->model_generation = generation;
++		fs->model_match = sample.coil.model_match;
++	}
+ 	values[0] = 1;
+ 	for (i = 0; i < 4; i++)
+ 		values[1 + i] = prediction ? sample.prediction.ambient_x10[i] :

@@ -1,0 +1,77 @@
+Subject: [PATCH] drm/msm: preserve the validated MST stream color depth
+
+The atomic MST allocation validates source depth and allocates using
+either the uncompressed stream or DSC transport rate. Panel setup
+uses the single-stream link calculation again with the uncompressed
+pixel clock, so a UHD60 DSC stream selected at 8 bpc can send 6 bpc in
+its DP MSA while the DSC PPS describes 8 bpc.
+
+Pass the validated MST input depth through panel setup. Preserve the
+existing link-limit path for modes without a validated MST payload.
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index b5b0c69..dc52c81 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -955,11 +955,12 @@ static int msm_dp_display_set_mode(struct msm_dp *msm_dp_display,
+ 				   const struct msm_dp_bridge_state *color)
+ {
+ 	struct msm_dp_display_private *dp;
++	bool mst = msm_dp_display->mst_active;
+ 	u32 bpp;
+ 
+ 	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
+ 
+-	if (msm_dp_display->mst_active) {
++	if (mst) {
+ 		bpp = msm_dp_mst_output_bpc(msm_dp_display, msm_dp_panel->connector) * 3;
+ 		if (bpp != 24 && bpp != 30)
+ 			return -EINVAL;
+@@ -972,7 +973,7 @@ static int msm_dp_display_set_mode(struct msm_dp *msm_dp_display,
+ 	if (color && color->bpp)
+ 		bpp = color->bpp;
+ 
+-	msm_dp_panel_init_panel_info(msm_dp_panel, adjusted_mode, bpp ? bpp : 24);
++	msm_dp_panel_init_panel_info(msm_dp_panel, adjusted_mode, bpp ? bpp : 24, mst);
+ 	if (color) {
+ 		msm_dp_panel->dsc = color->dsc;
+ 		msm_dp_panel->msm_dp_mode.bpp = color->bpp;
+diff --git a/drivers/gpu/drm/msm/dp/dp_panel.c b/drivers/gpu/drm/msm/dp/dp_panel.c
+index f395d24..39b6e59 100644
+--- a/drivers/gpu/drm/msm/dp/dp_panel.c
++++ b/drivers/gpu/drm/msm/dp/dp_panel.c
+@@ -869,7 +869,7 @@ void msm_dp_panel_mst_async_fifo(struct msm_dp_panel *msm_dp_panel, bool mst_en)
+ 
+ int msm_dp_panel_init_panel_info(struct msm_dp_panel *msm_dp_panel,
+ 				 const struct drm_display_mode *adjusted_mode,
+-				 u32 bpp)
++				 u32 bpp, bool fixed_bpp)
+ {
+ 	struct drm_display_mode *drm_mode;
+ 	struct msm_dp_panel_private *panel;
+@@ -911,8 +911,10 @@ int msm_dp_panel_init_panel_info(struct msm_dp_panel *msm_dp_panel,
+ 				drm_mode->clock);
+ 	drm_dbg_dp(panel->drm_dev, "bpp = %d\n", msm_dp_panel->msm_dp_mode.bpp);
+ 
+-	msm_dp_panel->msm_dp_mode.bpp = msm_dp_panel_get_mode_bpp(msm_dp_panel, msm_dp_panel->msm_dp_mode.bpp,
+-						      msm_dp_panel->msm_dp_mode.drm_mode.clock);
++	/* MST already validated the input depth against its payload budget. */
++	if (!fixed_bpp)
++		msm_dp_panel->msm_dp_mode.bpp =
++			msm_dp_panel_get_mode_bpp(msm_dp_panel, bpp, drm_mode->clock);
+ 
+ 	drm_dbg_dp(panel->drm_dev, "updated bpp = %d\n",
+ 				msm_dp_panel->msm_dp_mode.bpp);
+diff --git a/drivers/gpu/drm/msm/dp/dp_panel.h b/drivers/gpu/drm/msm/dp/dp_panel.h
+index 8b1db9c..592cba8 100644
+--- a/drivers/gpu/drm/msm/dp/dp_panel.h
++++ b/drivers/gpu/drm/msm/dp/dp_panel.h
+@@ -70,7 +70,7 @@ struct msm_dp_panel {
+ 
+ int msm_dp_panel_init_panel_info(struct msm_dp_panel *msm_dp_panel,
+ 				 const struct drm_display_mode *adjusted_mode,
+-				 u32 bpp);
++				 u32 bpp, bool fixed_bpp);
+ int msm_dp_panel_deinit(struct msm_dp_panel *msm_dp_panel);
+ void msm_dp_panel_put(struct msm_dp_panel *msm_dp_panel);
+ int msm_dp_panel_timing_cfg(struct msm_dp_panel *msm_dp_panel, bool wide_bus_en);

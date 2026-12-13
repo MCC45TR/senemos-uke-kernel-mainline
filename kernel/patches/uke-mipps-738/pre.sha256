@@ -1,0 +1,5 @@
+50c55004c5fc31345d4ea3db4480046cf35fe6c45cf9c6c7dc397856ae83102a  drivers/power/supply/qcom_battmgr.c
+94652dfda00a889a1f677e24729bbda46aec7e5f80f0320b56abdcae9c17556a  drivers/usb/typec/ucsi/ucsi.c
+d20b0c63c0fbf0ce73c36116683b13bf0a0e7bb4407de207e93624875e3b4dc4  drivers/usb/typec/ucsi/ucsi.h
+01339a590ae1752fe0e7753779a72b1269e411bee580f42d675486f735850a6f  drivers/usb/typec/ucsi/ucsi_glink.c
+f4d5236cd5c990a4bd93c070c44c8c7339cb9417b4f70e31435e6f1343e6ecf2  include/linux/power/uke-typec.h

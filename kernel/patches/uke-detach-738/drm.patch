@@ -1,0 +1,115 @@
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 178471d..90412f7 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -99,6 +99,7 @@ struct msm_dp_display_private {
+ 	/* HPD IRQ handling */
+ 	spinlock_t irq_thread_lock;
+ 	u32 hpd_isr_status;
++	bool ctrl_irq_quiesced;
+ 
+ 	bool wide_bus_supported;
+ 
+@@ -485,6 +486,31 @@ static bool msm_dp_display_uses_idle_aux(struct msm_dp_display_private *dp)
+ 				       "qcom,sm7675-dp");
+ }
+ 
++/*
++ * The AHB interrupt ACK also writes the source enables. Serialize it
++ * with masking the last detached link, even if an AUX client still
++ * holds runtime PM. Leave the independent HPD interrupt path alive.
++ */
++static void msm_dp_display_set_detached(struct msm_dp_display_private *dp,
++					bool detached)
++{
++	unsigned long flags;
++
++	lockdep_assert_held(&dp->plugged_lock);
++	if (!msm_dp_display_uses_idle_aux(dp))
++		return;
++
++	spin_lock_irqsave(&dp->irq_thread_lock, flags);
++	if (dp->ctrl_irq_quiesced != detached) {
++		dp->ctrl_irq_quiesced = detached;
++		if (detached)
++			msm_dp_ctrl_disable_irq(dp->ctrl);
++		else
++			msm_dp_ctrl_enable_irq(dp->ctrl);
++	}
++	spin_unlock_irqrestore(&dp->irq_thread_lock, flags);
++}
++
+ static int msm_dp_display_restore_idle_aux(struct msm_dp_display_private *dp)
+ {
+ 	int ret;
+@@ -518,7 +544,8 @@ static void msm_dp_display_host_init(struct msm_dp_display_private *dp)
+ 
+ 	msm_dp_ctrl_core_clk_enable(dp->ctrl);
+ 	msm_dp_ctrl_reset(dp->ctrl, dp->panel);
+-	msm_dp_ctrl_enable_irq(dp->ctrl);
++	if (!dp->ctrl_irq_quiesced)
++		msm_dp_ctrl_enable_irq(dp->ctrl);
+ 	msm_dp_aux_init(dp->aux);
+ 	dp->core_initialized = true;
+ }
+@@ -618,6 +645,7 @@ static int msm_dp_hpd_plug_locked(struct msm_dp_display_private *dp)
+ 		return ret;
+ 	}
+ 
++	msm_dp_display_set_detached(dp, false);
+ 	msm_dp_aux_enable_xfers(dp->aux, true);
+ 
+ 	phy_started = msm_dp_display_host_phy_init(dp);
+@@ -636,6 +664,8 @@ static int msm_dp_hpd_plug_locked(struct msm_dp_display_private *dp)
+ 		dp->sink_mst_capable = false;
+ 		if (phy_started) {
+ 			msm_dp_aux_enable_xfers(dp->aux, false);
++			if (!READ_ONCE(dp->stream_pm_active))
++				msm_dp_display_set_detached(dp, true);
+ 			msm_dp_display_host_phy_exit(dp);
+ 		}
+ 		pm_runtime_put_sync(&pdev->dev);
+@@ -736,6 +766,10 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
+ 			drm_dp_cec_unset_edid(dp->aux);
+ 	}
+ 
++	/* An active stream still needs its final idle completion. */
++	if (!READ_ONCE(dp->stream_pm_active))
++		msm_dp_display_set_detached(dp, true);
++
+ 	/* Without a stream reference, unplug owns the idle AUX PHY. */
+ 	if (dp->link->sink_count == 0 ||
+ 	    (!READ_ONCE(dp->stream_pm_active) &&
+@@ -1504,17 +1538,16 @@ static irqreturn_t msm_dp_display_irq_handler(int irq, void *dev_id)
+ 	hpd_isr_status = msm_dp_aux_get_hpd_intr_status(dp->aux);
+ 	hpd_irq_pending = hpd_isr_status & DP_DP_HPD_INT_MASK;
+ 
+-	if (hpd_irq_pending) {
++	if (hpd_irq_pending)
+ 		drm_dbg_dp(dp->drm_dev, "type=%d isr=0x%x\n",
+ 			dp->msm_dp_display.connector_type, hpd_isr_status);
+ 
+-		spin_lock_irqsave(&dp->irq_thread_lock, flags);
++	spin_lock_irqsave(&dp->irq_thread_lock, flags);
++	if (hpd_irq_pending)
+ 		dp->hpd_isr_status |= hpd_isr_status;
+-		spin_unlock_irqrestore(&dp->irq_thread_lock, flags);
+-	}
+-
+-	/* DP controller isr */
+-	ret |= msm_dp_ctrl_isr(dp->ctrl, dp->panel);
++	if (!dp->ctrl_irq_quiesced)
++		ret |= msm_dp_ctrl_isr(dp->ctrl, dp->panel);
++	spin_unlock_irqrestore(&dp->irq_thread_lock, flags);
+ 
+ 	return hpd_irq_pending ? IRQ_WAKE_THREAD : ret;
+ }
+@@ -2844,6 +2877,8 @@ void msm_dp_display_unprepare(struct msm_dp *msm_dp_display)
+ 	scoped_guard(mutex, &dp->plugged_lock) {
+ 		/* HPD may read DPCD while a connected display has no video stream. */
+ 		keep_aux = dp->plugged && msm_dp_display_uses_idle_aux(dp);
++		if (!dp->plugged)
++			msm_dp_display_set_detached(dp, true);
+ 
+ 		if (dp->stream_link_attempted) {
+ 			if (dp->link->sink_count == 0)

@@ -1,0 +1,10 @@
+# Uke storage.
+ufs_qcom
+
+# Device-tree providers for the native O82 display and Adreno 732.
+i2c_qcom_geni
+ktz8866
+dispcc_sm8550
+gpucc_cliffs
+msm
+panel_xiaomi_o82

@@ -1,0 +1,39 @@
+From: Uke Linux Maintainers <75160848+MCC45TR@users.noreply.github.com>
+Subject: [PATCH] ASoC: qcom: stop Uke microphone DMA before DAPM teardown
+
+The Uke microphone backend continued to run between PCM STOP and DAI
+shutdown. ASoC powers down the TX codec path in hw_free, before the DAI
+shutdown hook sends APM GRAPH_STOP. Stop the fitted microphone backend
+from the sleepable STOP and SUSPEND triggers while the route still has
+power. Retain its existing pause behavior and the protected speaker
+sequence.
+
+diff --git a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+index fa2ac78..91c57df 100644
+--- a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
++++ b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+@@ -222,11 +222,19 @@ static int q6apm_lpass_dai_trigger(struct snd_pcm_substream *substream, int cmd,
+ 	case SNDRV_PCM_TRIGGER_STOP:
+ 	case SNDRV_PCM_TRIGGER_SUSPEND:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
+-		if (dai_data->graph[dai->id] && q6apm_fs19xx_graph(dai_data->graph[dai->id]) &&
+-		    dai_data->is_port_started[dai->id]) {
+-			ret = q6apm_graph_stop(dai_data->graph[dai->id]);
+-			dai_data->is_port_started[dai->id] = false;
+-		}
++		if (!dai_data->graph[dai->id] || !dai_data->is_port_started[dai->id])
++			break;
++
++		/* Uke's microphone source needs its clock and codec DMA until STOP. */
++		if (!q6apm_fs19xx_graph(dai_data->graph[dai->id]) &&
++		    (cmd == SNDRV_PCM_TRIGGER_PAUSE_PUSH ||
++		     substream->stream != SNDRV_PCM_STREAM_CAPTURE ||
++		     dai->id != TX_CODEC_DMA_TX_3 ||
++		     !of_machine_is_compatible("xiaomi,uke")))
++			break;
++
++		ret = q6apm_graph_stop(dai_data->graph[dai->id]);
++		dai_data->is_port_started[dai->id] = false;
+ 		break;
+ 	default:
+ 		break;

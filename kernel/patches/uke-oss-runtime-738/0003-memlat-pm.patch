@@ -1,0 +1,29 @@
+diff --git a/drivers/soc/qcom/uke-memlat.c b/drivers/soc/qcom/uke-memlat.c
+--- a/drivers/soc/qcom/uke-memlat.c
++++ b/drivers/soc/qcom/uke-memlat.c
+@@ -430,20 +430,20 @@
+ 	unsigned int id, i;
+ 	int ret;
+ 
+-	mutex_lock(&p->lock);
+-	p->suspended = true;
+-	mutex_unlock(&p->lock);
++	/*
++	 * Drain self-requeueing work before taking the hotplug lock. Until
++	 * the vote release succeeds, newly online CPUs must remain enabled.
++	 */
+ 	cancel_delayed_work_sync(&p->work);
+ 	cpus_read_lock();
+ 	mutex_lock(&p->lock);
+ 	ret = uke_memlat_commit(p, zero);
+ 	if (!ret) {
++		p->suspended = true;
+ 		for_each_online_cpu(id)
+ 			for (i = 0; i < UKE_MEMLAT_EVENTS; i++)
+ 				if (p->cpu[id].event[i])
+ 					perf_event_disable(p->cpu[id].event[i]);
+-	} else {
+-		p->suspended = false;
+ 	}
+ 	mutex_unlock(&p->lock);
+ 	cpus_read_unlock();

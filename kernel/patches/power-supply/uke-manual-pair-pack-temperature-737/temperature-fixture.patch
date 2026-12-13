@@ -1,0 +1,94 @@
+--- a/manual-pair-fixture.c
++++ b/manual-pair-fixture.c
+@@ -15,7 +15,7 @@
+ 	PMIC_GLINK_REQ_RESP = 1,
+ 	BATTMGR_CHG_CTRL_LIMIT_EN = 0x48,
+ 	BATTMGR_BAT_PROPERTY_GET = 0x30,
+-	BATT_PRESENT = 2, BATT_HEALTH = 3,
++	BATT_PRESENT = 2, BATT_HEALTH = 3, BATT_TEMP = 12,
+ 	POWER_SUPPLY_HEALTH_GOOD = 1,
+ 	UKE_INPUT_SUSPEND_GET = 0x50,
+ 	UKE_XM_CC_SHORT_VBUS = 126, UKE_XM_PACK_AUTHENTIC = 4,
+@@ -66,7 +66,9 @@
+ 	bool service_up;
+ };
+ 
+-static unsigned int writes;
++static unsigned int writes, temperature_reads;
++static int temperature_error;
++static bool settings_changed_on_temperature;
+ static u32 fitted_start, fitted_end;
+ static bool cap_enabled, adapter_changed, reported_wet, shorted, anonymous_pack;
+ static bool active_lease, unreadable_after, wrong_after, timed_out;
+@@ -103,6 +105,13 @@
+ 					 u32 property, u32 value)
+ {
+ 	assert(battmgr->service_up && !value && opcode == BATTMGR_BAT_PROPERTY_GET);
++	if (property == BATT_TEMP) {
++		assert(!battmgr->manual_pair.armed && !battmgr->manual_pair.uncertain);
++		temperature_reads++;
++		if (settings_changed_on_temperature)
++			battmgr->transaction.settings_generation++;
++		return temperature_error;
++	}
+ 	assert(property == BATT_PRESENT || property == BATT_HEALTH);
+ 	return 0;
+ }
+@@ -169,7 +178,9 @@
+ 
+ static struct qcom_battmgr fresh(void)
+ {
+-	writes = 0;
++	writes = temperature_reads = 0;
++	temperature_error = 0;
++	settings_changed_on_temperature = false;
+ 	fitted_start = 70;
+ 	fitted_end = 80;
+ 	cap_enabled = true;
+@@ -191,9 +202,10 @@
+ 	struct qcom_battmgr device = fresh();
+ 
+ 	assert(!qcom_battmgr_uke_manual_pair(&device, 90, 100));
+-	assert(fitted_start == 90 && fitted_end == 100 && writes == 1);
++	assert(fitted_start == 90 && fitted_end == 100 && writes == 1 && temperature_reads == 1);
++	temperature_error = -ENODATA;
+ 	assert(!qcom_battmgr_uke_manual_pair(&device, 70, 80));
+-	assert(fitted_start == 70 && fitted_end == 80 && writes == 2);
++	assert(fitted_start == 70 && fitted_end == 80 && writes == 2 && temperature_reads == 1);
+ 	assert(device.transaction.source_generation == 4);
+ 	assert(!device.manual_pair.armed && !device.manual_pair.uncertain);
+ 
+@@ -230,6 +242,32 @@
+ 	unreadable_after = true;
+ 	assert(qcom_battmgr_uke_manual_pair(&device, 90, 100) == -EIO && writes == 1);
+ 	assert(qcom_battmgr_uke_manual_pair(&device, 70, 80) == -EUCLEAN && writes == 1);
+-	puts("Manual pair dispatcher: 90/100, connected return to 70/80, refusal and uncertainty cases passed");
++
++	device = fresh();
++	temperature_error = -ENODATA;
++	assert(qcom_battmgr_uke_manual_pair(&device, 70, 90) == -ENODATA);
++	assert(temperature_reads == 1 && !writes && !device.manual_pair.uncertain);
++	assert(!qcom_battmgr_uke_manual_pair(&device, 70, 80));
++	assert(temperature_reads == 1 && writes == 1);
++
++	device = fresh();
++	temperature_error = -ETIMEDOUT;
++	assert(qcom_battmgr_uke_manual_pair(&device, 75, 80) == -ETIMEDOUT);
++	assert(temperature_reads == 1 && !writes && !device.manual_pair.uncertain);
++
++	device = fresh();
++	fitted_end = 90;
++	temperature_error = -ENODATA;
++	assert(qcom_battmgr_uke_manual_pair(&device, 75, 85) == -ENODATA);
++	assert(temperature_reads == 1 && !writes && !device.manual_pair.uncertain);
++	assert(!qcom_battmgr_uke_manual_pair(&device, 65, 85));
++	assert(temperature_reads == 1 && writes == 1);
++
++	device = fresh();
++	settings_changed_on_temperature = true;
++	assert(qcom_battmgr_uke_manual_pair(&device, 90, 100) == -ESTALE);
++	assert(temperature_reads == 1 && !writes && !device.manual_pair.uncertain);
++
++	puts("Manual pair dispatcher: temperature gates, connected return and uncertainty cases passed");
+ 	return 0;
+ }

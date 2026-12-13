@@ -1,0 +1,55 @@
+Subject: [PATCH] dm bow: refresh redirected data and release underlying device
+
+First-block bios can bypass the bufio cache after the checkpoint copies
+that block. Read the current redirected block from the device when
+copying it back or relocating its backup.
+
+Initialize the context before early constructor failures and balance the
+underlying device reference after flushing and releasing its users.
+
+diff --git a/drivers/md/dm-bow.c b/drivers/md/dm-bow.c
+--- a/drivers/md/dm-bow.c
++++ b/drivers/md/dm-bow.c
+@@ -291,6 +291,9 @@
+ 		u8 *read, *write;
+ 		sector_t page = sector_to_page(bc, source->sector) + i;
+ 
++		/* Writes to the redirected first block bypass dm-bufio. */
++		if (source->type == SECTOR0_CURRENT)
++			dm_bufio_forget(bc->bufio, page);
+ 		read = dm_bufio_read(bc->bufio, page, &read_buffer);
+ 		if (IS_ERR(read)) {
+ 			DMERR("Cannot read page %llu",
+@@ -631,6 +634,9 @@
+ 	}
+ 	mutex_unlock(&bc->ranges_lock);
+ 
++	if (bc->dev)
++		dm_put_device(ti, bc->dev);
++	mutex_destroy(&bc->state_lock);
+ 	mutex_destroy(&bc->ranges_lock);
+ 	kfree(bc->log_sector);
+ 	kfree(bc);
+@@ -722,6 +728,11 @@
+ 	ti->num_discard_bios = 1;
+ 	ti->private = bc;
+ 
++	init_completion(&bc->kobj_holder.completion);
++	mutex_init(&bc->state_lock);
++	mutex_init(&bc->ranges_lock);
++	bc->ranges = RB_ROOT;
++
+ 	ret = dm_get_device(ti, argv[0], dm_table_get_mode(ti->table),
+ 			    &bc->dev);
+ 	if (ret) {
+@@ -744,10 +755,6 @@
+ 		goto bad;
+ 	}
+ 
+-	init_completion(&bc->kobj_holder.completion);
+-	mutex_init(&bc->state_lock);
+-	mutex_init(&bc->ranges_lock);
+-	bc->ranges = RB_ROOT;
+ 	bc->bufio = dm_bufio_client_create(bc->dev->bdev, bc->block_size, 1, 0,
+ 					   NULL, NULL, 0);
+ 	if (IS_ERR(bc->bufio)) {

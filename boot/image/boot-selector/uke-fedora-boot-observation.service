@@ -1,0 +1,18 @@
+[Unit]
+Description=Record a successful Fedora boot for the Uke boot selector
+ConditionFirmware=device-tree-compatible(xiaomi,uke)
+ConditionPathExists=!/run/uke-offline-charge
+ConditionKernelCommandLine=|root=PARTLABEL=userdata
+ConditionKernelCommandLine=|root=PARTLABEL=linux
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/modules/%v/uke-boot-selector record-fedora
+StateDirectory=uke-boot-selector
+StateDirectoryMode=0700
+RemainAfterExit=yes
+TimeoutStartSec=10
+
+[Install]
+WantedBy=multi-user.target

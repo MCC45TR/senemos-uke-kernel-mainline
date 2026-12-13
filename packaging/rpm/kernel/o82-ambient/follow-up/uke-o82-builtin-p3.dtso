@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/dts-v1/;
+/plugin/;
+
+&{/soc/display-subsystem@ae00000/dsi@ae94000/panel@0} {
+	xiaomi,builtin-p3-edid;
+};

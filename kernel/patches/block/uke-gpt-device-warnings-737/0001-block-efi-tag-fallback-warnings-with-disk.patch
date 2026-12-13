@@ -1,0 +1,30 @@
+--- a/block/partitions/efi.c
++++ b/block/partitions/efi.c
+@@ -85,6 +85,7 @@
+ #include <linux/kernel.h>
+ #include <linux/crc32.h>
+ #include <linux/ctype.h>
++#include <linux/dev_printk.h>
+ #include <linux/math64.h>
+ #include <linux/slab.h>
+ #include "check.h"
+@@ -644,7 +645,8 @@
+                 kfree(agpt);
+                 kfree(aptes);
+ 		if (!good_agpt)
+-                        pr_warn("Alternate GPT is invalid, using primary GPT.\n");
++			dev_warn(disk_to_dev(disk),
++				 "Alternate GPT is invalid, using primary GPT.\n");
+                 return 1;
+         }
+         else if (good_agpt) {
+@@ -652,7 +654,8 @@
+                 *ptes = aptes;
+                 kfree(pgpt);
+                 kfree(pptes);
+-		pr_warn("Primary GPT is invalid, using alternate GPT.\n");
++		dev_warn(disk_to_dev(disk),
++			 "Primary GPT is invalid, using alternate GPT.\n");
+                 return 1;
+         }
+ 

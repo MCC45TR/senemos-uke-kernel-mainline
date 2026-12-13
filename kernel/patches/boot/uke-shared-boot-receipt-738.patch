@@ -1,0 +1,13 @@
+--- a/boot-recipe/src/boot/build-payload.sh
++++ b/boot-recipe/src/boot/build-payload.sh
+@@ -229,8 +229,8 @@
+         --arg module_certificate "$(sha256sum < "$out/module-signing.x509" | cut -d ' ' -f 1)" '
+         select(.evidence_class=="prelink" and .release_id==$release and
+                .module_inventory_sha256==$module_inventory and .module_certificate_sha256==$module_certificate) |
+-        {schema_version:1,release_id:$release,boot_sha256:$image,.payload_sha256,
+-         .vbmeta_system_sha256,.module_inventory_sha256,.module_certificate_sha256}
++        {schema_version:1,release_id:$release,boot_sha256:$image,payload_sha256,
++         vbmeta_system_sha256,module_inventory_sha256,module_certificate_sha256}
+     ' "$android_output/android-ramdisk.json" > "$android_output/senemos-boot.json"
+     bash "$android_source/boot/image/package-systemd-shared.sh" "$out/boot-image" "$kernel" "$out" "$android_output"
+ fi

@@ -1,0 +1,72 @@
+From 43d9138584d9348f978595f48cf28fa223f9e6fb Mon Sep 17 00:00:00 2001
+From: MCC45TR <75160848+MCC45TR@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 08:08:30 +0300
+Subject: [PATCH] Prefer legacy UFS doorbell mode on Xiaomi Uke
+
+Issue #20 reports MCQ response UPIU size error storms and lost writes. Select a supported legacy queue before publishing the internal SM7675 UFS host. Preserve MCQ when legacy doorbell mode is unavailable.
+---
+ drivers/ufs/core/ufshcd.c   |  7 +++++++
+ drivers/ufs/host/ufs-qcom.c | 10 ++++++++++
+ include/ufs/ufshcd.h        |  3 +++
+ 3 files changed, 20 insertions(+)
+
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index 4038866..3efbf0b 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -114,6 +114,9 @@ static bool use_mcq_mode = true;
+ 
+ static bool is_mcq_supported(struct ufs_hba *hba)
+ {
++	if (hba->lsdb_sup && (hba->quirks & UFSHCD_QUIRK_PREFER_LEGACY_DOORBELL))
++		return false;
++
+ 	return hba->mcq_sup && use_mcq_mode;
+ }
+ 
+@@ -11137,6 +11140,10 @@ static int ufshcd_add_scsi_host(struct ufs_hba *hba)
+ 	WARN_ON_ONCE(!hba->host->can_queue);
+ 	WARN_ON_ONCE(!hba->host->cmd_per_lun);
+ 
++	if (hba->mcq_sup && hba->lsdb_sup &&
++	    (hba->quirks & UFSHCD_QUIRK_PREFER_LEGACY_DOORBELL))
++		dev_info(hba->dev, "Using legacy single doorbell mode for platform compatibility\n");
++
+ 	if (is_mcq_supported(hba)) {
+ 		ufshcd_mcq_enable(hba);
+ 		err = ufshcd_alloc_mcq(hba);
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index d9e23fe..0da9d00 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -1327,6 +1327,16 @@ static void ufs_qcom_advertise_quirks(struct ufs_hba *hba)
+ 	if (host->hw_ver.major == 0x7 && host->hw_ver.minor == 0x1)
+ 		hba->quirks |= UFSHCD_QUIRK_EXTENDED_TX_EQTR_ADAPT_LENGTH_L0L1L2L3;
+ 
++	/*
++	 * The internal Uke controller has reported bursts of response UPIU
++	 * size errors with MCQ. Queue mode is selected before the flash
++	 * identity is read, so prefer legacy mode for this controller.
++	 */
++	if (of_machine_is_compatible("xiaomi,uke") &&
++	    of_machine_is_compatible("qcom,sm7675") &&
++	    of_property_match_string(hba->dev->of_node, "reg-names", "mcq_sqd") >= 0)
++		hba->quirks |= UFSHCD_QUIRK_PREFER_LEGACY_DOORBELL;
++
+ 	if (drvdata && drvdata->quirks)
+ 		hba->quirks |= drvdata->quirks;
+ }
+diff --git a/include/ufs/ufshcd.h b/include/ufs/ufshcd.h
+index be62165..20a4f26 100644
+--- a/include/ufs/ufshcd.h
++++ b/include/ufs/ufshcd.h
+@@ -817,6 +817,9 @@ enum ufshcd_quirks {
+ 	 * allowed by M-PHY spec ver 6.0.
+ 	 */
+ 	UFSHCD_QUIRK_EXTENDED_TX_EQTR_ADAPT_LENGTH_L0L1L2L3	= 1 << 28,
++
++	/* Prefer single doorbell mode when the controller supports it. */
++	UFSHCD_QUIRK_PREFER_LEGACY_DOORBELL		= 1 << 29,
+ };
+ 
+ enum ufshcd_caps {

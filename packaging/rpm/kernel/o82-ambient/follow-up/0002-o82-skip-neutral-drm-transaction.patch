@@ -1,0 +1,15 @@
+diff --git a/drivers/gpu/drm/panel/panel-xiaomi-o82-ambient.h b/drivers/gpu/drm/panel/panel-xiaomi-o82-ambient.h
+index cfa0c45..1ccaab7 100644
+--- a/drivers/gpu/drm/panel/panel-xiaomi-o82-ambient.h
++++ b/drivers/gpu/drm/panel/panel-xiaomi-o82-ambient.h
+@@ -97,6 +97,10 @@ static int o82_ambient_commit(struct o82_panel *ctx,
+ 	bool own, foreign_color;
+ 	int ret;
+ 
++	/* With no correction to apply or restore, leave DRM state untouched. */
++	if (!shift && !ctx->ambient_blob)
++		return -EALREADY;
++
+ 	state = drm_atomic_commit_alloc(connector->dev);
+ 	if (!state)
+ 		return -ENOMEM;

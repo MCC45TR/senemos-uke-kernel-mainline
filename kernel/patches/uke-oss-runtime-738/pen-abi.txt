@@ -1,0 +1,15 @@
+Xiaomi Focus Pen pressure
+=========================
+
+The Xiaomi HID driver matches the original Bluetooth product 0022:4d80.
+The HID core keeps the usual keyboard and hidraw paths. An input report
+with ID 5 and a leading vendor-defined field of at least two byte values
+or one 16-bit value enables the pressure input. A standard digitizer
+descriptor continues through HID core.
+
+The pressure device emits the little-endian 0 through 8191 sample as
+MSC_RAW on every accepted report, plus ABS_PRESSURE for state changes.
+A malformed pressure packet clears the axis. Close, suspend and device
+removal also release the axis. Do not infer pen tip location, proximity,
+contact or sample age from a cached axis. The interface sends no commands
+to the pen and makes no changes to the panel protocol or charging.

@@ -1,0 +1,10 @@
+[Unit]
+Description=Record the Uke trial initramfs stage
+DefaultDependencies=no
+ConditionKernelCommandLine=gunyah_wdt.boot_trial
+Before=initrd-root-device.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/uke-boot-trial-stage initramfs
+TimeoutStartSec=5s

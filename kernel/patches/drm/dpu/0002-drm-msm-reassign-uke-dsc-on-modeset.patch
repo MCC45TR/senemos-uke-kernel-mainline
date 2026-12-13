@@ -1,0 +1,239 @@
+Subject: [PATCH] drm/msm: reassign SM7675 DSC across full output modesets
+
+Release outgoing reservations before checking competing CRTCs. Preserve the bonded panel reservation for ACTIVE-only requests and prefer the singleton DSC route for a one-engine external stream.
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index c61eb3ec850d731ad5831cf100c653154fd90594..80e726de206e25064f1428a6aa54acb9dc07d118 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -465,6 +465,43 @@ static int dpu_kms_check_mode_changed(struct msm_kms *kms, struct drm_atomic_com
+ 	return 0;
+ }
+ 
++static int dpu_kms_prepare_resources(struct msm_kms *kms,
++				     struct drm_atomic_commit *state)
++{
++	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
++	struct drm_crtc_state *crtc_state;
++	struct dpu_global_state *global_state;
++	struct drm_crtc *crtc;
++	bool reassign = false;
++	int i;
++
++	if (dpu_kms->catalog != &dpu_sm7675_cfg)
++		return 0;
++
++	for_each_new_crtc_in_state(state, crtc, crtc_state, i)
++		reassign |= crtc_state->mode_changed || crtc_state->connectors_changed;
++	if (!reassign)
++		return 0;
++
++	/* A later modeset can acquire blocks released by a different CRTC. */
++	drm_for_each_crtc(crtc, state->dev) {
++		crtc_state = drm_atomic_get_crtc_state(state, crtc);
++		if (IS_ERR(crtc_state))
++			return PTR_ERR(crtc_state);
++	}
++
++	global_state = dpu_kms_get_global_state(state);
++	if (IS_ERR(global_state))
++		return PTR_ERR(global_state);
++
++	/* This is the transaction's copy. An ACTIVE-only change keeps its blocks. */
++	for_each_new_crtc_in_state(state, crtc, crtc_state, i)
++		if (crtc_state->mode_changed || crtc_state->connectors_changed)
++			dpu_rm_release(global_state, crtc);
++
++	return 0;
++}
++
+ static void dpu_kms_flush_commit(struct msm_kms *kms, unsigned crtc_mask)
+ {
+ 	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
+@@ -1227,6 +1264,7 @@ static const struct msm_kms_funcs kms_funcs = {
+ 	.enable_commit   = dpu_kms_enable_commit,
+ 	.disable_commit  = dpu_kms_disable_commit,
+ 	.check_mode_changed = dpu_kms_check_mode_changed,
++	.prepare_resources = dpu_kms_prepare_resources,
+ 	.check_resources = dpu_core_perf_atomic_check,
+ 	.prepare_retire  = dpu_kms_prepare_retire,
+ 	.commit_failed   = dpu_kms_commit_failed,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
+index 917ec1dd42cc5d51034c583424bf898c30199e77..8c5385a3814ea8e42145f90af2169002415dd98a 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
+@@ -526,13 +526,22 @@ static int _dpu_rm_pingpong_dsc_check(int dsc_idx, int pp_idx)
+ static int _dpu_rm_dsc_alloc(struct dpu_rm *rm,
+ 			     struct dpu_global_state *global_state,
+ 			     uint32_t crtc_id,
+-			     const struct msm_display_topology *top)
++			     const struct msm_display_topology *top,
++			     bool uke_single_dsc)
+ {
+ 	int num_dsc = 0;
+ 	int pp_idx = 0;
+ 	int dsc_idx;
+ 	int ret;
+ 
++	/* On SM7675, the unpaired DSC_2 is routable from PINGPONG_2. */
++	if (uke_single_dsc && rm->dsc_blks[DSC_2 - DSC_0] &&
++	    global_state->pingpong_to_crtc_id[PINGPONG_2 - PINGPONG_0] == crtc_id &&
++	    !reserved_by_other(global_state->dsc_to_crtc_id, DSC_2 - DSC_0, crtc_id)) {
++		global_state->dsc_to_crtc_id[DSC_2 - DSC_0] = crtc_id;
++		return 0;
++	}
++
+ 	for (dsc_idx = 0; dsc_idx < ARRAY_SIZE(rm->dsc_blks) &&
+ 	     num_dsc < top->num_dsc; dsc_idx++) {
+ 		if (!rm->dsc_blks[dsc_idx])
+@@ -546,6 +555,8 @@ static int _dpu_rm_dsc_alloc(struct dpu_rm *rm,
+ 			return -ENAVAIL;
+ 
+ 		ret = _dpu_rm_pingpong_dsc_check(dsc_idx, pp_idx);
++		if (ret && uke_single_dsc)
++			continue;
+ 		if (ret)
+ 			return -ENAVAIL;
+ 
+@@ -622,7 +633,8 @@ static int _dpu_rm_dsc_alloc_pair(struct dpu_rm *rm,
+ static int _dpu_rm_reserve_dsc(struct dpu_rm *rm,
+ 			       struct dpu_global_state *global_state,
+ 			       uint32_t crtc_id,
+-			       const struct msm_display_topology *top)
++			       const struct msm_display_topology *top,
++			       bool uke_single_dsc)
+ {
+ 	if (!top->num_dsc || !top->num_intf)
+ 		return 0;
+@@ -641,7 +653,7 @@ static int _dpu_rm_reserve_dsc(struct dpu_rm *rm,
+ 	if (top->num_dsc > top->num_intf)	/* merge mode */
+ 		return _dpu_rm_dsc_alloc_pair(rm, global_state, crtc_id, top);
+ 	else
+-		return _dpu_rm_dsc_alloc(rm, global_state, crtc_id, top);
++		return _dpu_rm_dsc_alloc(rm, global_state, crtc_id, top, uke_single_dsc);
+ 
+ 	return 0;
+ }
+@@ -677,7 +689,7 @@ static int _dpu_rm_make_reservation(
+ 		struct dpu_global_state *global_state,
+ 		uint32_t crtc_id,
+ 		struct msm_display_topology *topology,
+-		unsigned int lm_start)
++		unsigned int lm_start, bool uke_single_dsc)
+ {
+ 	int ret;
+ 
+@@ -699,7 +711,7 @@ static int _dpu_rm_make_reservation(
+ 		return ret;
+ 	}
+ 
+-	ret  = _dpu_rm_reserve_dsc(rm, global_state, crtc_id, topology);
++	ret = _dpu_rm_reserve_dsc(rm, global_state, crtc_id, topology, uke_single_dsc);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -774,6 +786,7 @@ int dpu_rm_reserve(
+ 	struct msm_drm_private *priv;
+ 	struct dpu_kms *kms;
+ 	unsigned int lm_start = 0;
++	bool uke_single_dsc;
+ 	int ret;
+ 
+ 	if (IS_ERR(global_state)) {
+@@ -795,7 +808,18 @@ int dpu_rm_reserve(
+ 	    kms->catalog->dspp_count &&
+ 	    kms->catalog->dspp_count <= ARRAY_SIZE(rm->mixer_blks))
+ 		lm_start = kms->catalog->dspp_count - 1;
+-	ret = _dpu_rm_make_reservation(rm, global_state, crtc->base.id, topology, lm_start);
++
++	uke_single_dsc = kms->catalog == &dpu_sm7675_cfg && topology->num_lm == 1 &&
++			topology->num_intf == 1 && topology->num_dsc == 1 && !topology->cwb_enabled;
++	if (uke_single_dsc)
++		lm_start = LM_2 - LM_0;
++	else if (kms->catalog == &dpu_sm7675_cfg && lm_start == LM_2 - LM_0 &&
++		 !topology->num_dspp)
++		/* Leave the unpaired DSC input available to a compressed stream. */
++		lm_start = LM_3 - LM_0;
++
++	ret = _dpu_rm_make_reservation(rm, global_state, crtc->base.id, topology,
++				       lm_start, uke_single_dsc);
+ 	if (ret == -ENAVAIL)
+ 		DPU_DEBUG("hw resources unavailable for crtc %d\n", crtc->base.id);
+ 	else if (ret)
+diff --git a/drivers/gpu/drm/msm/msm_atomic.c b/drivers/gpu/drm/msm/msm_atomic.c
+index 8f8ecfe3abf3b5b9905ffcf82c125c3fc891ede0..dca869a245e1f2dd492c1e15f0205396bedf060a 100644
+--- a/drivers/gpu/drm/msm/msm_atomic.c
++++ b/drivers/gpu/drm/msm/msm_atomic.c
+@@ -7,6 +7,8 @@
+ #include <linux/iopoll.h>
+ #include <drm/display/drm_dp_mst_helper.h>
+ #include <drm/drm_atomic_uapi.h>
++#include <drm/drm_blend.h>
++#include <drm/drm_self_refresh_helper.h>
+ #include <drm/drm_vblank.h>
+ 
+ #include "msm_atomic_trace.h"
+@@ -425,6 +427,37 @@ failed:
+ #endif
+ }
+ 
++static int msm_atomic_check_with_resources(struct drm_device *dev,
++					   struct drm_atomic_commit *state,
++					   struct msm_kms *kms)
++{
++	int ret;
++
++	ret = drm_atomic_helper_check_modeset(dev, state);
++	if (ret)
++		return ret;
++
++	ret = kms->funcs->prepare_resources(kms, state);
++	if (ret)
++		return ret;
++
++	if (dev->mode_config.normalize_zpos) {
++		ret = drm_atomic_normalize_zpos(dev, state);
++		if (ret)
++			return ret;
++	}
++
++	ret = drm_atomic_helper_check_planes(dev, state);
++	if (ret)
++		return ret;
++
++	if (state->legacy_cursor_update)
++		state->async_update = !drm_atomic_helper_async_check(dev, state);
++	drm_self_refresh_helper_alter_state(state);
++
++	return 0;
++}
++
+ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_commit *state)
+ {
+ 	struct msm_drm_private *priv = dev->dev_private;
+@@ -439,7 +472,10 @@ int msm_atomic_check(struct drm_device *dev, struct drm_atomic_commit *state)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = drm_atomic_helper_check(dev, state);
++	if (kms && kms->funcs && kms->funcs->prepare_resources)
++		ret = msm_atomic_check_with_resources(dev, state, kms);
++	else
++		ret = drm_atomic_helper_check(dev, state);
+ 	if (ret)
+ 		return ret;
+ 
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+index 6df3e04ede7ba7e39a9a46eeb7951b03e48df12f..125d93a89e757c8a78ffb609c6c5794f0d9d67ce 100644
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -70,6 +70,9 @@ struct msm_kms_funcs {
+ 	 */
+ 	int (*check_mode_changed)(struct msm_kms *kms, struct drm_atomic_commit *state);
+ 
++	/* Retire previous resource reservations before checking new allocations. */
++	int (*prepare_resources)(struct msm_kms *kms, struct drm_atomic_commit *state);
++
+ 	/* Validate shared resources after all CRTC checks have completed. */
+ 	int (*check_resources)(struct msm_kms *kms, struct drm_atomic_commit *state);
+ 

@@ -1,15 +1,10 @@
-#!/usr/bin/bash
+#!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-set -Eeuo pipefail
-export LC_ALL=C
-[[ $# == 1 ]]
-base=$(realpath -e -- "$1")
-[[ $base != / && -x $base/usr/lib/systemd/systemd ]]
-dir=$base/usr/lib/systemd/system
-[[ $(realpath -e -- "$dir") == "$dir" ]]
-units=("$dir"/{uke-root-guard,uke-initrd-screen,uke-userdata-grow}.service)
-for unit in "${units[@]}"; do
-    [[ -f $unit && ! -L $unit ]]
-    grep -Fxq '[Service]' "$unit"
-done
-chmod 0644 -- "${units[@]}"
+set -eu
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -x "$dir/dock-source" ]; then
+    exec "$dir/dock-source" update-modes "$@"
+fi
+repo=$(git -C "$dir" rev-parse --show-toplevel)
+make -s -C "$repo" build/host/dock-source
+exec "$repo/build/host/dock-source" update-modes "$@"

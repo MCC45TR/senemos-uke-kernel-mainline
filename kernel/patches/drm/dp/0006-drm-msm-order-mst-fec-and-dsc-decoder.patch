@@ -1,0 +1,164 @@
+Subject: [PATCH] drm/msm: prepare MST FEC before training and enable DSC after FEC
+
+The physical receiver needs FEC_READY before link training. The OEM
+Uke controller enables sink decompression after source FEC and the MST
+activation handshake. Pass the atomic FEC requirement to the first link
+owner and defer decoder programming until the handshake succeeds.
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_ctrl.c b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+index 7a03c37..90f1b81 100644
+--- a/drivers/gpu/drm/msm/dp/dp_ctrl.c
++++ b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+@@ -2701,7 +2701,7 @@ static int msm_dp_ctrl_process_phy_test_request(struct msm_dp_ctrl_private *ctrl
+ 	msm_dp_ctrl_off_pixel_clk(&ctrl->msm_dp_ctrl, panel);
+ 	msm_dp_ctrl_off_link(&ctrl->msm_dp_ctrl, panel, false);
+ 
+-	ret = msm_dp_ctrl_on_link(&ctrl->msm_dp_ctrl, panel);
++	ret = msm_dp_ctrl_on_link(&ctrl->msm_dp_ctrl, panel, 0);
+ 	if (ret) {
+ 		DRM_ERROR("failed to enable DP link controller\n");
+ 		return ret;
+@@ -2865,7 +2865,7 @@ static int msm_dp_ctrl_start_mainlink(struct msm_dp_ctrl_private *ctrl,
+ }
+ 
+ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+-			struct msm_dp_panel *panel)
++			struct msm_dp_panel *panel, u8 mst_fec_cap)
+ {
+ 	int rc = 0;
+ 	struct msm_dp_ctrl_private *ctrl;
+@@ -2907,6 +2907,13 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 	if (rc)
+ 		return rc;
+ 
++	/* The MST receiver must see FEC_READY before link training. */
++	if (mst_fec_cap) {
++		rc = msm_dp_ctrl_mst_fec_prepare(ctrl, mst_fec_cap);
++		if (rc)
++			return rc;
++	}
++
+ 	while (attempts--) {
+ 		training_step = DP_TRAINING_NONE;
+ 		rc = msm_dp_ctrl_setup_main_link(ctrl, panel, &training_step);
+@@ -3219,11 +3226,8 @@ int msm_dp_ctrl_on_stream(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel *
+ 	payload_bpp = panel->msm_dp_mode.bpp;
+ 	yuv420 = panel->msm_dp_mode.pixel_format == DP_PIXELFORMAT_YUV420;
+ 	ctrl->mst_active = mst_active;
+-	if (mst_fec_cap) {
+-		ret = msm_dp_ctrl_mst_fec_prepare(ctrl, mst_fec_cap);
+-		if (ret)
+-			return ret;
+-	}
++	if (mst_fec_cap && !ctrl->mst_fec_prepared)
++		return -EIO;
+ 	if (state && panel->connector->display_info.is_hdmi &&
+ 	    !msm_dp_utils_tmds_fits(pixel_rate_orig, panel->msm_dp_mode.bpp,
+ 			panel->connector->display_info.max_tmds_clock, yuv420))
+diff --git a/drivers/gpu/drm/msm/dp/dp_ctrl.h b/drivers/gpu/drm/msm/dp/dp_ctrl.h
+index 6bcca7d..0bdf2f7 100644
+--- a/drivers/gpu/drm/msm/dp/dp_ctrl.h
++++ b/drivers/gpu/drm/msm/dp/dp_ctrl.h
+@@ -18,7 +18,7 @@ struct phy;
+ int msm_dp_ctrl_get_lane_count(struct msm_dp_ctrl *msm_dp_ctrl);
+ 
+ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+-			struct msm_dp_panel *panel);
++			struct msm_dp_panel *panel, u8 mst_fec_cap);
+ struct msm_dp_bridge_state;
+ int msm_dp_ctrl_on_stream(struct msm_dp_ctrl *msm_dp_ctrl, struct msm_dp_panel *panel,
+ 			  const struct msm_dp_bridge_state *state, bool mst_active, u8 mst_fec_cap);
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index dc52c81..fe48854 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -992,7 +992,7 @@ static int msm_dp_display_set_mode(struct msm_dp *msm_dp_display,
+ 	return 0;
+ }
+ 
+-int msm_dp_display_prepare_link(struct msm_dp *msm_dp_display)
++int msm_dp_display_prepare_link(struct msm_dp *msm_dp_display, u8 mst_fec_cap)
+ {
+ 	struct msm_dp_display_private *dp;
+ 	int rc = 0;
+@@ -1024,7 +1024,7 @@ int msm_dp_display_prepare_link(struct msm_dp *msm_dp_display)
+ 		msm_dp_display_host_phy_init(dp);
+ 
+ 		dp->stream_link_attempted = true;
+-		rc = msm_dp_ctrl_on_link(dp->ctrl, dp->panel);
++		rc = msm_dp_ctrl_on_link(dp->ctrl, dp->panel, mst_fec_cap);
+ 		if (rc) {
+ 			DRM_ERROR("Failed link training (rc=%d)\n", rc);
+ 			goto failed;
+@@ -2458,7 +2458,7 @@ void msm_dp_display_atomic_enable(struct msm_dp *msm_dp_display,
+ 		color = to_dp_bridge_state(drm_atomic_get_new_bridge_state(state,
+ 								    msm_dp_display->bridge));
+ 
+-	rc = msm_dp_display_prepare_link(msm_dp_display);
++	rc = msm_dp_display_prepare_link(msm_dp_display, 0);
+ 	if (rc) {
+ 		DRM_ERROR("DP display prepare failed, rc=%d\n", rc);
+ 		goto failed;
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.h b/drivers/gpu/drm/msm/dp/dp_display.h
+index 2dd129e..5adb3d6 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.h
++++ b/drivers/gpu/drm/msm/dp/dp_display.h
+@@ -63,7 +63,7 @@ int msm_dp_display_set_mode_helper(struct msm_dp *msm_dp_display,
+ 				   struct drm_atomic_commit *state,
+ 				   struct drm_encoder *drm_encoder,
+ 				   struct msm_dp_panel *msm_dp_panel);
+-int msm_dp_display_prepare_link(struct msm_dp *msm_dp_display);
++int msm_dp_display_prepare_link(struct msm_dp *msm_dp_display, u8 mst_fec_cap);
+ struct drm_dsc_config *msm_dp_mst_get_dsc_config(struct msm_dp *dp,
+ 				struct drm_encoder *encoder, struct drm_atomic_commit *state);
+ int msm_dp_mst_add_lid_affected(struct msm_dp *dp, struct drm_atomic_commit *state);
+diff --git a/drivers/gpu/drm/msm/dp/dp_mst_drm.c b/drivers/gpu/drm/msm/dp/dp_mst_drm.c
+index 7654cba..2557bb4 100644
+--- a/drivers/gpu/drm/msm/dp/dp_mst_drm.c
++++ b/drivers/gpu/drm/msm/dp/dp_mst_drm.c
+@@ -556,7 +556,8 @@ int msm_dp_mst_stream_enable(struct drm_encoder *encoder,
+ 	}
+ 	panel->dsc = conn_state->dsc;
+ 
+-	rc = msm_dp_display_prepare_link(dp_display);
++	trial_stream = !!conn_state->fec;
++	rc = msm_dp_display_prepare_link(dp_display, conn_state->fec);
+ 	if (rc) {
+ 		drm_err(dp_display->drm_dev,
+ 			"[MST] stream:%u prepare_link failed rc=%d\n", panel->stream_id, rc);
+@@ -564,13 +565,6 @@ int msm_dp_mst_stream_enable(struct drm_encoder *encoder,
+ 	}
+ 
+ 	drm_dp_mst_update_slots(mst_state, DP_CAP_ANSI_8B10B);
+-	if (conn_state->dsc_aux) {
+-		trial_stream = true;
+-		rc = msm_dp_mst_decoder_enable(mst, panel, conn_state->dsc_aux);
+-		if (rc)
+-			goto failed;
+-	}
+-
+ 	payload_started = true;
+ 	rc = drm_dp_add_payload_part1(&mst->mst_mgr, mst_state, payload);
+ 	if (rc)
+@@ -584,7 +578,6 @@ int msm_dp_mst_stream_enable(struct drm_encoder *encoder,
+ 		    panel->stream_id, payload->vc_start_slot,
+ 		    payload->time_slots, payload->pbn);
+ 
+-	trial_stream |= !!conn_state->fec;
+ 	rc = msm_dp_display_enable_helper(dp_display, panel, conn_state->fec);
+ 	if (rc)
+ 		goto failed;
+@@ -593,6 +586,13 @@ int msm_dp_mst_stream_enable(struct drm_encoder *encoder,
+ 	if (rc)
+ 		goto failed;
+ 
++	/* The receiver can decode this payload once source FEC is active. */
++	if (conn_state->dsc_aux) {
++		rc = msm_dp_mst_decoder_enable(mst, panel, conn_state->dsc_aux);
++		if (rc)
++			goto failed;
++	}
++
+ 	rc = drm_dp_add_payload_part2(&mst->mst_mgr, payload);
+ 	if (rc)
+ 		goto failed;

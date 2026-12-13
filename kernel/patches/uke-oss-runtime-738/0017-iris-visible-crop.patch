@@ -1,0 +1,273 @@
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.c b/drivers/media/platform/qcom/iris/iris_venc.c
+--- a/drivers/media/platform/qcom/iris/iris_venc.c
++++ b/drivers/media/platform/qcom/iris/iris_venc.c
+@@ -178,6 +178,33 @@
+ 	return 0;
+ }
+ 
++/* Use the stored dimensions for both ENUM_FRAMEINTERVALS and TRY_FMT. */
++int iris_venc_raw_geometry(const struct platform_inst_caps *caps, u32 pixfmt,
++			   u32 *width, u32 *height)
++{
++	u32 w = *width, h = *height;
++
++	if (w < caps->min_frame_width || w > caps->max_frame_width ||
++	    h < caps->min_frame_height || h > caps->max_frame_height ||
++	    (iris_fmt_is_10bit(pixfmt) && ((w | h) & 1)))
++		return -EINVAL;
++
++	if (pixfmt == V4L2_PIX_FMT_QC10C) {
++		w = roundup(w, 192);
++		h = ALIGN(h, 16);
++	} else {
++		w = ALIGN(w, IRIS_ENC_RAW_WIDTH_ALIGN);
++		h = ALIGN(h, IRIS_ENC_RAW_HEIGHT_ALIGN);
++	}
++	if (w > caps->max_frame_width || h > caps->max_frame_height ||
++	    NUM_MBS_PER_FRAME(h, w) > caps->max_mbpf)
++		return -EINVAL;
++
++	*width = w;
++	*height = h;
++	return 0;
++}
++
+ int iris_venc_try_fmt(struct iris_inst *inst, struct v4l2_format *f)
+ {
+ 	struct v4l2_pix_format_mplane *pixmp = &f->fmt.pix_mp;
+@@ -190,8 +217,13 @@
+ 	case V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE:
+ 		if (!supported) {
+ 			f_inst = inst->fmt_src;
+-			f->fmt.pix_mp.width = f_inst->fmt.pix_mp.width;
+-			f->fmt.pix_mp.height = f_inst->fmt.pix_mp.height;
++			if (inst->core->iris_platform_data == &sm7675_data) {
++				pixmp->width = inst->enc_raw_width;
++				pixmp->height = inst->enc_raw_height;
++			} else {
++				pixmp->width = f_inst->fmt.pix_mp.width;
++				pixmp->height = f_inst->fmt.pix_mp.height;
++			}
+ 			f->fmt.pix_mp.pixelformat = f_inst->fmt.pix_mp.pixelformat;
+ 		}
+ 		break;
+@@ -210,25 +242,22 @@
+ 	if (pixmp->field == V4L2_FIELD_ANY)
+ 		pixmp->field = V4L2_FIELD_NONE;
+ 
+-	if (iris_fmt_is_10bit(pixmp->pixelformat)) {
++	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE &&
++	    inst->core->iris_platform_data == &sm7675_data &&
++	    !iris_fmt_is_10bit(pixmp->pixelformat)) {
++		const struct platform_inst_caps *caps = iris_get_inst_caps(inst, inst->codec);
++		u32 width = pixmp->width, height = pixmp->height;
++
++		if (iris_venc_raw_geometry(caps, pixmp->pixelformat, &width, &height))
++			return -EINVAL;
++	} else if (iris_fmt_is_10bit(pixmp->pixelformat)) {
+ 		const struct platform_inst_caps *caps = iris_get_inst_caps(inst, inst->codec);
+ 		bool compressed = pixmp->pixelformat == V4L2_PIX_FMT_QC10C;
+-		u32 width, height;
++		u32 width = pixmp->width, height = pixmp->height;
+ 
+ 		if (f->type != V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ||
+ 		    !iris_venc_main10_supported(inst) ||
+-		    pixmp->width < caps->min_frame_width ||
+-		    pixmp->width > caps->max_frame_width ||
+-		    pixmp->height < caps->min_frame_height ||
+-		    pixmp->height > caps->max_frame_height ||
+-		    ((pixmp->width | pixmp->height) & 1))
+-			return -EINVAL;
+-		/* Match the decoder's packed TP10 storage geometry for imports. */
+-		width = compressed ? roundup(pixmp->width, 192) :
+-			ALIGN(pixmp->width, IRIS_ENC_RAW_WIDTH_ALIGN);
+-		height = compressed ? ALIGN(pixmp->height, 16) :
+-			ALIGN(pixmp->height, IRIS_ENC_RAW_HEIGHT_ALIGN);
+-		if (NUM_MBS_PER_FRAME(height, width) > caps->max_mbpf)
++		    iris_venc_raw_geometry(caps, pixmp->pixelformat, &width, &height))
+ 			return -EINVAL;
+ 		pixmp->width = width;
+ 		pixmp->height = height;
+@@ -269,11 +298,13 @@
+ 	fmt = inst->fmt_dst;
+ 	fmt->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+ 	/*
+-	 * If output format size != input format size,
+-	 * it is considered a scaling case,
+-	 * and the scaled size needs to be saved.
++	 * Restoring a full aligned crop also resets the scaling state.
++	 * Keep the visible size when S_FMT propagates input padding.
+ 	 */
+-	if (f->fmt.pix_mp.width != inst->fmt_src->fmt.pix_mp.width ||
++	if ((inst->core->iris_platform_data == &sm7675_data &&
++	     f->fmt.pix_mp.width == inst->enc_raw_width &&
++	     f->fmt.pix_mp.height == inst->enc_raw_height) ||
++	    f->fmt.pix_mp.width != inst->fmt_src->fmt.pix_mp.width ||
+ 	    f->fmt.pix_mp.height != inst->fmt_src->fmt.pix_mp.height) {
+ 		inst->enc_scale_width = f->fmt.pix_mp.width;
+ 		inst->enc_scale_height = f->fmt.pix_mp.height;
+@@ -310,6 +341,7 @@
+ 	u32 raw_width = f->fmt.pix_mp.width;
+ 	u32 raw_height = f->fmt.pix_mp.height;
+ 	bool supported = check_format(inst, f->fmt.pix_mp.pixelformat, f->type);
++	bool sm7675 = inst->core->iris_platform_data == &sm7675_data;
+ 	bool ten_bit;
+ 	int ret;
+ 
+@@ -368,8 +400,8 @@
+ 	    raw_height != inst->crop.height) {
+ 		inst->crop.top = 0;
+ 		inst->crop.left = 0;
+-		inst->crop.width = ten_bit ? raw_width : fmt->fmt.pix_mp.width;
+-		inst->crop.height = ten_bit ? raw_height : fmt->fmt.pix_mp.height;
++		inst->crop.width = sm7675 ? raw_width : fmt->fmt.pix_mp.width;
++		inst->crop.height = sm7675 ? raw_height : fmt->fmt.pix_mp.height;
+ 
+ 		iris_venc_s_fmt_output(inst, output_fmt);
+ 	}
+@@ -428,6 +460,44 @@
+ 	}
+ }
+ 
++static int iris_venc_set_visible_crop(struct iris_inst *inst, struct v4l2_selection *s)
++{
++	const struct platform_inst_caps *caps;
++	struct v4l2_format fmt = *inst->fmt_dst;
++	int ret;
++
++	caps = iris_get_inst_caps(inst, inst->codec);
++	if (s->r.width < caps->min_frame_width ||
++	    s->r.height < caps->min_frame_height ||
++	    s->r.width > inst->enc_raw_width ||
++	    s->r.height > inst->enc_raw_height ||
++	    (iris_fmt_is_10bit(inst->fmt_src->fmt.pix_mp.pixelformat) &&
++	     ((s->r.width | s->r.height) & 1)))
++		return -EINVAL;
++
++	if (s->r.width == inst->crop.width &&
++	    s->r.height == inst->crop.height &&
++	    s->r.width == inst->enc_scale_width &&
++	    s->r.height == inst->enc_scale_height)
++		return 0;
++
++	if (vb2_is_busy(v4l2_m2m_get_src_vq(inst->m2m_ctx)) ||
++	    vb2_is_busy(v4l2_m2m_get_dst_vq(inst->m2m_ctx)))
++		return -EBUSY;
++
++	fmt.fmt.pix_mp.width = s->r.width;
++	fmt.fmt.pix_mp.height = s->r.height;
++	ret = iris_venc_s_fmt_output(inst, &fmt);
++	if (ret)
++		return ret;
++
++	inst->crop.left = s->r.left;
++	inst->crop.top = s->r.top;
++	inst->crop.width = s->r.width;
++	inst->crop.height = s->r.height;
++	return 0;
++}
++
+ int iris_venc_s_selection(struct iris_inst *inst, struct v4l2_selection *s)
+ {
+ 	if (s->type != V4L2_BUF_TYPE_VIDEO_OUTPUT)
+@@ -442,6 +512,9 @@
+ 		    s->r.height > inst->fmt_src->fmt.pix_mp.height)
+ 			return -EINVAL;
+ 
++		if (inst->core->iris_platform_data == &sm7675_data)
++			return iris_venc_set_visible_crop(inst, s);
++
+ 		inst->crop.left = s->r.left;
+ 		inst->crop.top = s->r.top;
+ 		inst->crop.width = s->r.width;
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.h b/drivers/media/platform/qcom/iris/iris_venc.h
+--- a/drivers/media/platform/qcom/iris/iris_venc.h
++++ b/drivers/media/platform/qcom/iris/iris_venc.h
+@@ -10,6 +10,10 @@
+ #define IRIS_ENC_RAW_HEIGHT_ALIGN	32
+ 
+ struct iris_inst;
++struct platform_inst_caps;
++
++int iris_venc_raw_geometry(const struct platform_inst_caps *caps, u32 pixfmt,
++			   u32 *width, u32 *height);
+ 
+ int iris_venc_inst_init(struct iris_inst *inst);
+ int iris_venc_enum_fmt(struct iris_inst *inst, struct v4l2_fmtdesc *f);
+diff --git a/drivers/media/platform/qcom/iris/iris_vidc.c b/drivers/media/platform/qcom/iris/iris_vidc.c
+--- a/drivers/media/platform/qcom/iris/iris_vidc.c
++++ b/drivers/media/platform/qcom/iris/iris_vidc.c
+@@ -438,12 +438,14 @@
+ 	struct iris_core *core = inst->core;
+ 	const struct platform_inst_caps *caps;
+ 	u64 rate_q16;
+-	u32 mbpf, max_mbps, max_fps;
++	u32 mbpf, max_mbps, max_fps, width, height;
+ 	int ret = 0;
+ 
+ 	if (inst->domain == DECODER)
+ 		return -ENOTTY;
+ 
++	guard(mutex)(&inst->lock);
++
+ 	if (fival->index)
+ 		return -EINVAL;
+ 
+@@ -455,17 +457,13 @@
+ 		return -EINVAL;
+ 
+ 	caps = iris_get_inst_caps(inst, fival->pixel_format);
+-	if (fival->width > caps->max_frame_width ||
+-	    fival->width < caps->min_frame_width ||
+-	    fival->height > caps->max_frame_height ||
+-	    fival->height < caps->min_frame_height)
+-		return -EINVAL;
+-
+ 	/* S_FMT applies raw-buffer padding before the S_PARM budget check. */
+-	mbpf = NUM_MBS_PER_FRAME(ALIGN(fival->height, IRIS_ENC_RAW_HEIGHT_ALIGN),
+-				 ALIGN(fival->width, IRIS_ENC_RAW_WIDTH_ALIGN));
+-	if (mbpf > caps->max_mbpf)
+-		return -EINVAL;
++	width = fival->width;
++	height = fival->height;
++	ret = iris_venc_raw_geometry(caps, fival->pixel_format, &width, &height);
++	if (ret)
++		return ret;
++	mbpf = NUM_MBS_PER_FRAME(height, width);
+ 	max_mbps = caps->max_mbps ?: core->iris_platform_data->max_core_mbps;
+ 	max_fps = min(caps->max_frame_rate, caps->max_operating_rate);
+ 	rate_q16 = min_t(u64, div_u64((u64)max_mbps << 16, mbpf),
+@@ -509,6 +507,8 @@
+ {
+ 	struct iris_inst *inst = iris_get_inst(filp);
+ 
++	guard(mutex)(&inst->lock);
++
+ 	if (s->type != V4L2_BUF_TYPE_VIDEO_CAPTURE &&
+ 	    inst->domain == DECODER)
+ 		return -EINVAL;
+@@ -538,8 +538,13 @@
+ 		switch (s->target) {
+ 		case V4L2_SEL_TGT_CROP_BOUNDS:
+ 		case V4L2_SEL_TGT_CROP_DEFAULT:
+-			s->r.width = inst->fmt_src->fmt.pix_mp.width;
+-			s->r.height = inst->fmt_src->fmt.pix_mp.height;
++			if (inst->core->iris_platform_data == &sm7675_data) {
++				s->r.width = inst->enc_raw_width;
++				s->r.height = inst->enc_raw_height;
++			} else {
++				s->r.width = inst->fmt_src->fmt.pix_mp.width;
++				s->r.height = inst->fmt_src->fmt.pix_mp.height;
++			}
+ 			break;
+ 		case V4L2_SEL_TGT_CROP:
+ 			s->r.width = inst->crop.width;
+@@ -559,6 +564,8 @@
+ {
+ 	struct iris_inst *inst = iris_get_inst(filp);
+ 
++	guard(mutex)(&inst->lock);
++
+ 	if (inst->domain == DECODER)
+ 		return -EINVAL;
+ 	else if (inst->domain == ENCODER)

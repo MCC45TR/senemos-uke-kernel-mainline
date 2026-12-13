@@ -1,0 +1,51 @@
+Subject: [PATCH] arm64: uke: Scope the Fedora root selector to the forced command line
+
+The stock-ABL device tree preparation is shared by Uke boot profiles.
+The root selector validates the fixed Fedora root settings and defaults
+to enabled with a forced kernel command line. Other boot profiles can
+use their own built-in init and command line without selecting a Fedora
+root. An external initramfs continues to use the bootloader arguments
+and its own userspace discovery.
+
+diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
+--- a/arch/arm64/Kconfig
++++ b/arch/arm64/Kconfig
+@@ -2553,2 +2553,11 @@
++config QCOM_UKE_FEDORA_ROOT_SELECTOR
++	bool "Select the Fedora root from the Uke bootloader handoff"
++	depends on QCOM_UKE_ABL_DT && CMDLINE_FORCE
++	default y
++	help
++	  Allow the validated Uke bootloader handoff to select a Fedora root.
++	  Disable this for a forced command line with its own built-in init
++	  and independent root policy.
++
+ config EFI_STUB
+ 	bool
+diff --git a/arch/arm64/kernel/uke-abl.c b/arch/arm64/kernel/uke-abl.c
+--- a/arch/arm64/kernel/uke-abl.c
++++ b/arch/arm64/kernel/uke-abl.c
+@@ -43,7 +43,7 @@
+ #include "uke-llcc.h"
+ #endif
+ 
+-#ifdef __KERNEL__
++#if defined(__KERNEL__) && defined(CONFIG_QCOM_UKE_FEDORA_ROOT_SELECTOR)
+ #include "uke-super-root-selector.h"
+ #endif
+ 
+@@ -1174,6 +1174,7 @@
+ void __init uke_abl_prepare_cmdline(const void *fdt, char *cmdline,
+ 				  size_t capacity)
+ {
++#ifdef CONFIG_QCOM_UKE_FEDORA_ROOT_SELECTOR
+ 	const char *handoff;
+ 	int chosen, bytes = 0;
+ 
+@@ -1188,5 +1189,6 @@
+ 		while (true)
+ 			cpu_relax();
+ 	}
++#endif
+ }
+ #endif

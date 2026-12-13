@@ -1,0 +1,12 @@
+[Unit]
+Description=Record the Uke trial root filesystem stage
+DefaultDependencies=no
+ConditionKernelCommandLine=gunyah_wdt.boot_trial
+Requisite=sysroot.mount
+After=sysroot.mount
+Before=initrd-switch-root.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/uke-boot-trial-stage root-ready
+TimeoutStartSec=5s

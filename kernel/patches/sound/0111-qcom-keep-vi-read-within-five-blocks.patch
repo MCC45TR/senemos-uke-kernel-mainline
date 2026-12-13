@@ -1,0 +1,54 @@
+Subject: [PATCH] ASoC: qcom: Match the Uke VI read window to complete DSP blocks
+
+At 48 kHz the four-channel reader returns five groups of 48 frames.
+Use exactly that transfer capacity so the end of each packed plane is
+unambiguous. Keep the full mapping and reject a partial result before
+accessing sample memory. Leave the playback and protection paths intact.
+
+diff --git a/sound/soc/qcom/qdsp6/uke-fs19xx-vi-port.c b/sound/soc/qcom/qdsp6/uke-fs19xx-vi-port.c
+index 84f4f62..5290ebc 100644
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-vi-port.c
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-vi-port.c
+@@ -50,6 +50,8 @@ struct uke_vi_endpoint_cmd {
+ };
+ 
+ static_assert(sizeof(struct uke_vi_endpoint_cmd) == 24);
++static_assert(UKE_VI_PROBE_BYTES <= UKE_VI_MAX_READ_BYTES);
++static_assert(UKE_VI_PROBE_BYTES % 64 == 0);
+ 
+ struct uke_vi_port {
+ 	gpr_port_t *port;
+@@ -361,7 +363,7 @@ int uke_vi_port_read(struct uke_vi_port *vi, enum uke_vi_pcm_layout *layout)
+ 	buffer->buf_addr_lsw = lower_32_bits(vi->address);
+ 	buffer->buf_addr_msw = UKE_VI_FRONTEND_SID;
+ 	buffer->mem_map_handle = vi->map_handle;
+-	buffer->buf_size = UKE_VI_MAX_READ_BYTES;
++	buffer->buf_size = UKE_VI_PROBE_BYTES;
+ 	scoped_guard(spinlock, &vi->reply_lock) {
+ 		vi->request.token = token;
+ 		vi->request.address_low = buffer->buf_addr_lsw;
+diff --git a/sound/soc/qcom/qdsp6/uke-fs19xx-vi-read.h b/sound/soc/qcom/qdsp6/uke-fs19xx-vi-read.h
+index d6f6656..e111e33 100644
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-vi-read.h
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-vi-read.h
+@@ -10,6 +10,9 @@
+ #define UKE_VI_DONE_BYTES 56
+ #define UKE_VI_FRAME_BYTES 16
+ #define UKE_VI_MAX_READ_BYTES 4096
++/* Keep the 4 KiB mapping. Request five 1 ms blocks at 48 kHz. */
++#define UKE_VI_PROBE_BLOCKS 5
++#define UKE_VI_PROBE_BYTES (UKE_VI_PROBE_BLOCKS * 48 * UKE_VI_FRAME_BYTES)
+ #define UKE_VI_PCM_ID 0x09001000
+ #define UKE_VI_PCM_EXTN_ID 0x09001011
+ 
+@@ -113,6 +116,10 @@ static inline int uke_vi_read_frames(const struct uke_rb_envelope *h,
+ 		return -EPROTO;
+ 	if (!format_valid || !pcm_bytes)
+ 		return -ENODATA;
++	/* Short planar transfers cannot distinguish packed and padded strides. */
++	if (request->capacity == UKE_VI_PROBE_BYTES &&
++	    (pcm_bytes != request->capacity || dsp_frames != UKE_VI_PROBE_BLOCKS))
++		return -EPROTO;
+ 	return pcm_bytes / UKE_VI_FRAME_BYTES;
+ }
+ 

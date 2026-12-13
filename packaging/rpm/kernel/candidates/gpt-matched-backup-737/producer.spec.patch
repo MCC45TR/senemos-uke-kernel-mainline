@@ -1,0 +1,38 @@
+--- current.spec
++++ next.spec
+@@ -354,6 +354,8 @@
+ %global uke_camera_front_controls_737_sha256 5fdc2eb12696ae93e79a99d5460d4abb1a0b97c00b8e6442cb71cc1ee115619d
+ Source536: uke-ov08d10-front-controls-737.tar.xz
+ Source550: uke-gpt-device-warnings-737.tar.xz
++Source555: uke-gpt-matched-backup-737.tar.xz
++%global uke_gpt_matched_backup_737_sha256 0f0e68d6e432194e474049e13b03c713360272c67de0a75fa72166ed70409bf5
+ %global uke_gpt_device_warnings_737_sha256 48e9c876d50d6f1b408405db155af71516d8519d83d6b9c0a7741a2bfbd44034
+ 
+ %description
+@@ -2114,6 +2116,10 @@
+ echo "%{uke_gpt_device_warnings_737_sha256} %{SOURCE550}" | sha256sum --strict --check
+ mkdir "$gpt_warning_assets"
+ tar -xJf "%{SOURCE550}" -C "$gpt_warning_assets"
++gpt_backup_assets=$PWD/native-generated/uke-gpt-matched-backup-737
++echo "%{uke_gpt_matched_backup_737_sha256} %{SOURCE555}" | sha256sum --strict --check
++mkdir "$gpt_backup_assets"
++tar -xJf "%{SOURCE555}" -C "$gpt_backup_assets"
+ tar -xJf "%{SOURCE521}" -C "$stable_737_assets"
+ camera_pr_assets=$PWD/native-generated/uke-camera-prs-737
+ echo "%{uke_camera_prs_737_sha256} %{SOURCE522}" | sha256sum --strict --check
+@@ -2205,6 +2211,7 @@
+         bash "$wifi_direct_assets/build-with-layer.sh" "$PWD" "$wifi_direct_assets" \
+         bash "$stable_737_assets/with-stable-source-rebase.sh" "$PWD" "$stable_737_assets" "%{_uke_out}/linux-7.3.7-rebase.tsv" \
+         bash "$gpt_warning_assets/with-gpt-device-warnings.sh" "$PWD" "$gpt_warning_assets" \
++        bash "$gpt_backup_assets/with-gpt-matched-backup.sh" "$PWD" "$gpt_backup_assets" \
+         bash "$camera_pr_assets/clk/uke-camcc-pll0-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/clk/uke-camcc-pll0-736" \
+         bash "$camera_pr_assets/regulator/uke-rear-camera-rails-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/regulator/uke-rear-camera-rails-736" \
+         bash "$camera_pr_assets/media/uke-camera-sync-state-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/media/uke-camera-sync-state-736" \
+@@ -2865,6 +2872,7 @@
+ llvm-nm --undefined-only %{_uke_out}/block/partitions/efi.o | awk '$NF=="_dev_warn" { found=1 } END { exit !found }'
+ grep -aFq 'Alternate GPT is invalid, using primary GPT.' %{_uke_out}/arch/arm64/boot/Image
+ grep -aFq 'Primary GPT is invalid, using alternate GPT.' %{_uke_out}/arch/arm64/boot/Image
++grep -aFq 'Primary GPT entry CRC is stale, using identical alternate entries.' %{_uke_out}/arch/arm64/boot/Image
+ camera_streams=$PWD/native-generated/camera-streams
+ camss_assets=$PWD/native-generated/normal-camss-assets
+ bash "$camera_streams/check-camera-sensor-builtins.sh" %{_uke_out} %{buildroot} '%{krel}'

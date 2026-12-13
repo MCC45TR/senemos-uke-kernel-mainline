@@ -1,0 +1,18 @@
+Subject: [PATCH] input: nt36532: observe watchdog markers on checksum retry
+
+The checksum retry can consume the first frame in a watchdog sequence.
+Feed the replacement frame to the same watchdog decoder before handling
+its matrix payload so all consumed scans contribute to recovery.
+
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+index e54a751..3222027 100644
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+@@ -555,6 +555,7 @@ static void nvt_read_contacts(struct nvt_uke_touch *t)
+ 			goto io_error;
+ 		if (nvt_ready(t))
+ 			return;
++		watchdog = nvt_uke_watchdog(t->frame, NVT_UKE_FRAME_SIZE, &t->watchdog);
+ 		ret = nvt_uke_decode(t->frame, NVT_UKE_FRAME_SIZE, &frame);
+ 		if (!ret)
+ 			t->checksum_recovered++;

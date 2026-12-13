@@ -1,0 +1,28 @@
+--- a/boot/initramfs/android/axion-boot-modules.cpp
++++ b/boot/initramfs/android/axion-boot-modules.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ #include "axion-boot-module-set.h"
++#include "ashmem-client.h"
+ 
+ #include <array>
+ #include <cstdio>
+@@ -120,14 +121,17 @@
+ 
+ int main(int argc, char** argv)
+ {
++    const bool memory = argc == 2 && std::string_view(argv[1]) == "--check-shared-memory";
+     const bool native = argc == 2 && std::string_view(argv[1]) == "--load-native-hardware";
+-    if (argc != 1 && !native)
++    if (argc != 1 && !native && !memory)
+         return 2;
+     utsname kernel{};
+     if (uname(&kernel) != 0 || kernel.release != expected_release) {
+         std::fputs("Senemos boot modules: unexpected kernel release\n", stderr);
+         return 1;
+     }
++    if (memory)
++        return shared_memory::check();
+     if (native)
+         return load_native_hardware_modules();
+     std::ifstream modules("/proc/modules");

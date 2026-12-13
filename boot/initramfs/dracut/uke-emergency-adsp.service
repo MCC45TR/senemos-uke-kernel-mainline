@@ -1,0 +1,13 @@
+[Unit]
+Description=Prepare Uke USB-C input for the initramfs emergency console
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+ConditionKernelCommandLine=!senemos.debug=cdc-acm
+Before=emergency.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/senemos-uke/uke-emergency-adsp
+TimeoutStartSec=15s
+TimeoutStopSec=2s

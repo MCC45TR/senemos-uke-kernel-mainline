@@ -1,0 +1,52 @@
+--- a/fs/fuse/inode.c
++++ b/fs/fuse/inode.c
+@@ -2109,6 +2109,25 @@
+ 
+ static struct kobject *fuse_kobj;
+ 
++/* MediaProvider probes this read-only capability before negotiating
++ * FUSE_PASSTHROUGH. Keep the upstream open and permission checks intact.
++ */
++static ssize_t fuse_passthrough_show(struct kobject *kobj,
++				    struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "supported\n");
++}
++
++static struct kobj_attribute fuse_passthrough_attr = __ATTR_RO(fuse_passthrough);
++static struct attribute *fuse_feature_attrs[] = {
++	&fuse_passthrough_attr.attr,
++	NULL,
++};
++static const struct attribute_group fuse_features = {
++	.name = "features",
++	.attrs = fuse_feature_attrs,
++};
++
+ static int fuse_sysfs_init(void)
+ {
+ 	int err;
+@@ -2123,6 +2142,14 @@
+ 	if (err)
+ 		goto out_fuse_unregister;
+ 
++	if (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH)) {
++		err = sysfs_create_group(fuse_kobj, &fuse_features);
++		if (err) {
++			sysfs_remove_mount_point(fuse_kobj, "connections");
++			goto out_fuse_unregister;
++		}
++	}
++
+ 	return 0;
+ 
+  out_fuse_unregister:
+@@ -2133,6 +2160,8 @@
+ 
+ static void fuse_sysfs_cleanup(void)
+ {
++	if (IS_ENABLED(CONFIG_FUSE_PASSTHROUGH))
++		sysfs_remove_group(fuse_kobj, &fuse_features);
+ 	sysfs_remove_mount_point(fuse_kobj, "connections");
+ 	kobject_put(fuse_kobj);
+ }

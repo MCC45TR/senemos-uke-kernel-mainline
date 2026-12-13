@@ -1,0 +1,52 @@
+diff --git a/drivers/usb/phy/phy-msm-snps-eusb2-uke.c b/drivers/usb/phy/phy-msm-snps-eusb2-uke.c
+index e667374..449b6ff 100644
+--- a/drivers/usb/phy/phy-msm-snps-eusb2-uke.c
++++ b/drivers/usb/phy/phy-msm-snps-eusb2-uke.c
+@@ -760,20 +760,39 @@ static int uke_eusb2_generic_power_off(struct phy *generic)
+ static int uke_eusb2_generic_mode(struct phy *generic, enum phy_mode mode, int submode)
+ {
+ 	struct msm_eusb2_phy *phy = phy_get_drvdata(generic);
+-	unsigned int flags;
++	unsigned int flags, previous;
+ 	int ret = 0;
++
+ 	if (mode != PHY_MODE_USB_HOST && mode != PHY_MODE_USB_DEVICE)
+ 		return -EOPNOTSUPP;
++
+ 	mutex_lock(&phy->generic_lock);
+-	flags = mode == PHY_MODE_USB_HOST ? PHY_HOST_MODE : 0;
+-	if ((phy->phy.flags & PHY_HOST_MODE) != flags) {
+-		phy->phy.flags = (phy->phy.flags & ~PHY_HOST_MODE) | flags;
+-		phy->ur->flags = phy->phy.flags;
+-		if (phy->generic_initialized) {
+-			ret = usb_repeater_init(phy->ur);
+-			if (ret) phy->init_error = ret;
++	flags = phy->phy.flags & ~PHY_HOST_MODE;
++	if (mode == PHY_MODE_USB_HOST)
++		flags |= PHY_HOST_MODE;
++
++	/* A failed full init or power-down must be reconciled by init(). */
++	if (!phy->generic_initialized && phy->init_error) {
++		ret = phy->init_error;
++		goto out;
++	}
++
++	/* A failed partial update invalidates even the previous role. */
++	if (flags == phy->phy.flags && !phy->init_error)
++		goto out;
++
++	previous = phy->ur->flags;
++	phy->ur->flags = flags;
++	if (phy->generic_initialized) {
++		ret = usb_repeater_init(phy->ur);
++		phy->init_error = ret;
++		if (ret) {
++			phy->ur->flags = previous;
++			goto out;
+ 		}
+ 	}
++	phy->phy.flags = flags;
++out:
+ 	mutex_unlock(&phy->generic_lock);
+ 	return ret;
+ }

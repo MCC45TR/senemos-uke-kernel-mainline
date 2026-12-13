@@ -1,0 +1,160 @@
+diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
+index 7099491..62ec0e9 100644
+--- a/arch/arm64/Kconfig
++++ b/arch/arm64/Kconfig
+@@ -2595,6 +2595,16 @@ config DMI
+ 	  However, even with this option, the resultant kernel should
+ 	  continue to boot on existing non-UEFI platforms.
+ 
++config ARM64_UKE_EL_ENTRY_TRACE
++	bool "Record the Linux CPU entry exception levels on Xiaomi Uke"
++	depends on ARCH_QCOM
++	help
++	  Capture CurrentEL and MPIDR at the primary and secondary arm64
++	  entry points. Report the samples after normal kernel setup has
++	  enabled access to memory and identified the logical CPU. Use only
++	  in an isolated diagnostic build. The capture executes no firmware
++	  calls and does not change the entry mode.
++
+ endmenu # "Boot options"
+ 
+ menu "Power management options"
+diff --git a/arch/arm64/include/asm/smp.h b/arch/arm64/include/asm/smp.h
+index 10ea4f5..40ce2b7 100644
+--- a/arch/arm64/include/asm/smp.h
++++ b/arch/arm64/include/asm/smp.h
+@@ -80,7 +80,11 @@ static inline void set_smp_ipi_range(int ipi_base, int n)
+ /*
+  * Called from the secondary holding pen, this is the secondary CPU entry point.
+  */
++#ifdef CONFIG_ARM64_UKE_EL_ENTRY_TRACE
++asmlinkage void secondary_start_kernel(unsigned long raw_el, u64 raw_mpidr);
++#else
+ asmlinkage void secondary_start_kernel(void);
++#endif
+ 
+ /*
+  * Initial data for bringing up a secondary CPU.
+diff --git a/arch/arm64/kernel/head.S b/arch/arm64/kernel/head.S
+index 87a822e..6819d3c 100644
+--- a/arch/arm64/kernel/head.S
++++ b/arch/arm64/kernel/head.S
+@@ -82,7 +82,18 @@
+ 	 *  x20        primary_entry() .. __primary_switch()    CPU boot mode
+ 	 *  x21        primary_entry() .. start_kernel()        FDT pointer passed at boot in x0
+ 	 */
++#ifdef CONFIG_ARM64_UKE_EL_ENTRY_TRACE
++	/* x25/x26 carry the entry sample until the MMU-on continuation. */
++	.macro uke_capture_entry
++	mrs	x25, CurrentEL
++	mrs	x26, mpidr_el1
++	.endm
++#endif
++
+ SYM_CODE_START(primary_entry)
++#ifdef CONFIG_ARM64_UKE_EL_ENTRY_TRACE
++	uke_capture_entry
++#endif
+ 	bl	record_mmu_state
+ 	bl	preserve_boot_args
+ 
+@@ -218,6 +229,10 @@ SYM_CODE_END(preserve_boot_args)
+  *   x0 = __pa(KERNEL_START)
+  */
+ SYM_FUNC_START_LOCAL(__primary_switched)
++#ifdef CONFIG_ARM64_UKE_EL_ENTRY_TRACE
++	adr_l	x5, uke_el_entry_primary
++	stp	x25, x26, [x5]
++#endif
+ 	adr_l	x4, init_task
+ 	init_cpu_task x4, x5, x6
+ 
+@@ -335,6 +350,9 @@ SYM_FUNC_END(init_kernel_el)
+ 	 * cores are held until we're ready for them to initialise.
+ 	 */
+ SYM_FUNC_START(secondary_holding_pen)
++#ifdef CONFIG_ARM64_UKE_EL_ENTRY_TRACE
++	uke_capture_entry
++#endif
+ 	mov	x0, xzr
+ 	bl	init_kernel_el			// w0=cpu_boot_mode
+ 	mrs	x2, mpidr_el1
+@@ -353,6 +371,9 @@ SYM_FUNC_END(secondary_holding_pen)
+ 	 * be used where CPUs are brought online dynamically by the kernel.
+ 	 */
+ SYM_FUNC_START(secondary_entry)
++#ifdef CONFIG_ARM64_UKE_EL_ENTRY_TRACE
++	uke_capture_entry
++#endif
+ 	mov	x0, xzr
+ 	bl	init_kernel_el			// w0=cpu_boot_mode
+ 	b	secondary_startup
+@@ -401,6 +422,10 @@ SYM_FUNC_START_LOCAL(__secondary_switched)
+ 	ptrauth_keys_init_cpu x2, x3, x4, x5
+ #endif
+ 
++#ifdef CONFIG_ARM64_UKE_EL_ENTRY_TRACE
++	mov	x0, x25
++	mov	x1, x26
++#endif
+ 	bl	secondary_start_kernel
+ 	ASM_BUG()
+ SYM_FUNC_END(__secondary_switched)
+diff --git a/arch/arm64/kernel/smp.c b/arch/arm64/kernel/smp.c
+index a61dc30..2b6df5b 100644
+--- a/arch/arm64/kernel/smp.c
++++ b/arch/arm64/kernel/smp.c
+@@ -190,11 +190,32 @@ static void init_gic_priority_masking(void)
+ 	gic_write_pmr(GIC_PRIO_IRQON | GIC_PRIO_PSR_I_SET);
+ }
+ 
++#ifdef CONFIG_ARM64_UKE_EL_ENTRY_TRACE
++unsigned long __initdata uke_el_entry_primary[2];
++
++static void uke_log_el_entry(const char *phase, unsigned int cpu,
++			     unsigned long raw_el, u64 raw_mpidr)
++{
++	u64 mpidr = raw_mpidr & MPIDR_HWID_BITMASK;
++
++	if (!of_machine_is_compatible("xiaomi,uke"))
++		return;
++
++	pr_info("UKE_EL_ENTRY version=1 phase=%s cpu=%u raw_currentel=0x%lx entry_el=%lu raw_mpidr=0x%016llx mpidr=0x%010llx mapping=%d\n",
++		phase, cpu, raw_el, raw_el >> 2, raw_mpidr, mpidr,
++		mpidr == cpu_logical_map(cpu));
++}
++#endif
++
+ /*
+  * This is the secondary CPU boot entry.  We're using this CPUs
+  * idle thread stack, but a set of temporary page tables.
+  */
++#ifdef CONFIG_ARM64_UKE_EL_ENTRY_TRACE
++asmlinkage notrace void secondary_start_kernel(unsigned long raw_el, u64 raw_mpidr)
++#else
+ asmlinkage notrace void secondary_start_kernel(void)
++#endif
+ {
+ 	u64 mpidr = read_cpuid_mpidr() & MPIDR_HWID_BITMASK;
+ 	struct mm_struct *mm = &init_mm;
+@@ -219,6 +240,9 @@ asmlinkage notrace void secondary_start_kernel(void)
+ 
+ 	rcutree_report_cpu_starting(cpu);
+ 	trace_hardirqs_off();
++#ifdef CONFIG_ARM64_UKE_EL_ENTRY_TRACE
++	uke_log_el_entry("linux_secondary_entry", cpu, raw_el, raw_mpidr);
++#endif
+ 
+ 	/*
+ 	 * If the system has established the capabilities, make sure
+@@ -454,6 +478,10 @@ void __init smp_prepare_boot_cpu(void)
+ 	 * freed shortly, so we must move over to the runtime per-cpu area.
+ 	 */
+ 	set_my_cpu_offset(per_cpu_offset(smp_processor_id()));
++#ifdef CONFIG_ARM64_UKE_EL_ENTRY_TRACE
++	uke_log_el_entry("linux_primary_entry", smp_processor_id(),
++			 uke_el_entry_primary[0], uke_el_entry_primary[1]);
++#endif
+ 
+ 	cpuinfo_store_boot_cpu();
+ 	setup_boot_cpu_features();

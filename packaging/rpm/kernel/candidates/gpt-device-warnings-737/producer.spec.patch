@@ -1,0 +1,41 @@
+--- current.spec
++++ next.spec
+@@ -353,6 +353,8 @@
+ Source535: uke-camera-ife860-processed-capture-737.tar.xz
+ %global uke_camera_front_controls_737_sha256 5fdc2eb12696ae93e79a99d5460d4abb1a0b97c00b8e6442cb71cc1ee115619d
+ Source536: uke-ov08d10-front-controls-737.tar.xz
++Source550: uke-gpt-device-warnings-737.tar.xz
++%global uke_gpt_device_warnings_737_sha256 48e9c876d50d6f1b408405db155af71516d8519d83d6b9c0a7741a2bfbd44034
+ 
+ %description
+ Source-built kernel with the reviewed O82 native display profile.
+@@ -2108,6 +2110,10 @@
+ stable_737_assets=$PWD/native-generated/uke-linux-737-rebase
+ echo "%{uke_linux_737_rebase_sha256} %{SOURCE521}" | sha256sum --strict --check
+ mkdir "$stable_737_assets"
++gpt_warning_assets=$PWD/native-generated/uke-gpt-device-warnings-737
++echo "%{uke_gpt_device_warnings_737_sha256} %{SOURCE550}" | sha256sum --strict --check
++mkdir "$gpt_warning_assets"
++tar -xJf "%{SOURCE550}" -C "$gpt_warning_assets"
+ tar -xJf "%{SOURCE521}" -C "$stable_737_assets"
+ camera_pr_assets=$PWD/native-generated/uke-camera-prs-737
+ echo "%{uke_camera_prs_737_sha256} %{SOURCE522}" | sha256sum --strict --check
+@@ -2198,6 +2204,7 @@
+         bash "$panel_wake_assets/build-with-layer.sh" "$PWD" "$panel_wake_assets" \
+         bash "$wifi_direct_assets/build-with-layer.sh" "$PWD" "$wifi_direct_assets" \
+         bash "$stable_737_assets/with-stable-source-rebase.sh" "$PWD" "$stable_737_assets" "%{_uke_out}/linux-7.3.7-rebase.tsv" \
++        bash "$gpt_warning_assets/with-gpt-device-warnings.sh" "$PWD" "$gpt_warning_assets" \
+         bash "$camera_pr_assets/clk/uke-camcc-pll0-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/clk/uke-camcc-pll0-736" \
+         bash "$camera_pr_assets/regulator/uke-rear-camera-rails-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/regulator/uke-rear-camera-rails-736" \
+         bash "$camera_pr_assets/media/uke-camera-sync-state-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/media/uke-camera-sync-state-736" \
+@@ -2854,6 +2861,10 @@
+ (cd %{_uke_out}; sha256sum drivers/watchdog/gunyah_wdt.o arch/arm64/boot/Image vmlinux) > native-generated/gunyah-watchdog734/full-linked.sha256
+ # UKE_GUNYAH_WATCHDOG_FULL734_LINKED_END
+ %check
++grep -Fx 'CONFIG_EFI_PARTITION=y' %{_uke_out}/.config
++llvm-nm --undefined-only %{_uke_out}/block/partitions/efi.o | awk '$NF=="_dev_warn" { found=1 } END { exit !found }'
++grep -aFq 'Alternate GPT is invalid, using primary GPT.' %{_uke_out}/arch/arm64/boot/Image
++grep -aFq 'Primary GPT is invalid, using alternate GPT.' %{_uke_out}/arch/arm64/boot/Image
+ camera_streams=$PWD/native-generated/camera-streams
+ camss_assets=$PWD/native-generated/normal-camss-assets
+ bash "$camera_streams/check-camera-sensor-builtins.sh" %{_uke_out} %{buildroot} '%{krel}'

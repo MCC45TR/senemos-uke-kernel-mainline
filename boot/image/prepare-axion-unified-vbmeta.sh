@@ -349,73 +349,7 @@ verify_fec() {
         cmp "$work/verity-fec" -
 }
 
-# Verify the AVB header and auxiliary block using the embedded RSA modulus.
-verify_avb_rsa() {
-    local image=$1 bits=$2 public_key=$3 size auth aux algorithm hash_offset hash_size
-    local signature_offset signature_size key_offset key_size value modulus
-    size=$(stat -c %s -- "$image")
-    [[ $size -ge 256 && $size -le 8192 && $(head -c 4 -- "$image") == AVB0 ]]
-    read -r auth aux < <(od -An -t u8 -j12 -N16 --endian=big -- "$image")
-    read -r algorithm < <(od -An -t u4 -j28 -N4 --endian=big -- "$image")
-    read -r hash_offset hash_size < <(od -An -t u8 -j32 -N16 --endian=big -- "$image")
-    read -r signature_offset signature_size < <(od -An -t u8 -j48 -N16 --endian=big -- "$image")
-    read -r key_offset key_size < <(od -An -t u8 -j64 -N16 --endian=big -- "$image")
-    for value in "$auth" "$aux" "$hash_offset" "$hash_size" "$signature_offset" "$signature_size" "$key_offset" "$key_size"; do
-        [[ $value =~ ^[0-9]{1,4}$ ]]
-    done
-    case "$bits:$algorithm" in 2048:1|4096:2) ;; *) return 1 ;; esac
-    ((256 + auth + aux <= size && hash_size == 32 && hash_offset + hash_size <= auth &&
-      signature_size == bits / 8 && signature_offset + signature_size <= auth &&
-      key_size == 8 + bits / 4 && key_offset + key_size <= aux))
-    dd if="$image" of="$public_key" iflag=skip_bytes,count_bytes skip="$((256 + auth + key_offset))" count="$key_size" status=none
-    read -r value < <(od -An -t u4 -N4 --endian=big -- "$public_key")
-    [[ $value == "$bits" ]]
-    modulus=$(dd if="$public_key" iflag=skip_bytes,count_bytes skip=8 count="$((bits / 8))" status=none |
-        xxd -p -c512)
-    [[ $modulus =~ ^[a-f0-9]+$ && ${#modulus} -eq $((bits / 4)) ]]
-    printf 'asn1=SEQUENCE:rsa\n[rsa]\nmodulus=INTEGER:0x%s\nexponent=INTEGER:65537\n' "$modulus" > "$work/rsa.cnf"
-    openssl asn1parse -noout -genconf "$work/rsa.cnf" -out "$work/rsa.der"
-    openssl rsa -RSAPublicKey_in -inform DER -in "$work/rsa.der" -pubout -out "$work/rsa.pem" 2>/dev/null
-    {
-        head -c 256 -- "$image"
-        dd if="$image" iflag=skip_bytes,count_bytes skip="$((256 + auth))" count="$aux" status=none
-    } > "$work/authenticated-blocks"
-    dd if="$image" of="$work/avb-hash" iflag=skip_bytes,count_bytes skip="$((256 + hash_offset))" count="$hash_size" status=none
-    openssl dgst -sha256 -binary "$work/authenticated-blocks" | cmp -- "$work/avb-hash" -
-    dd if="$image" of="$work/avb-signature" iflag=skip_bytes,count_bytes skip="$((256 + signature_offset))" count="$signature_size" status=none
-    openssl dgst -sha256 -verify "$work/rsa.pem" -signature "$work/avb-signature" "$work/authenticated-blocks"
-}
-
-extract_system_chain_key() {
-    local image=$1 bits=$2 public_key=$3 auth aux offset length tag bytes location name_bytes key_bytes flags cursor end
-    local chain_location=
-    read -r auth aux < <(od -An -t u8 -j12 -N16 --endian=big -- "$image")
-    read -r offset length < <(od -An -t u8 -j96 -N16 --endian=big -- "$image")
-    [[ $offset =~ ^[0-9]{1,4}$ && $length =~ ^[0-9]{1,4}$ ]]
-    ((offset + length <= aux && length >= 92))
-    cursor=$((256 + auth + offset))
-    end=$((cursor + length))
-    while ((cursor < end)); do
-        ((cursor + 16 <= end))
-        read -r tag bytes < <(od -An -t u8 -j "$cursor" -N16 --endian=big -- "$image")
-        [[ $tag =~ ^[0-9]{1,4}$ && $bytes =~ ^[0-9]{1,4}$ ]]
-        ((bytes % 8 == 0 && cursor + 16 + bytes <= end))
-        if [[ $tag == 4 ]]; then
-            [[ -z $chain_location ]]
-            ((16 + bytes >= 92))
-            read -r location name_bytes key_bytes flags < <(od -An -t u4 -j "$((cursor + 16))" -N16 --endian=big -- "$image")
-            [[ $location =~ ^[1-9][0-9]?$ && $name_bytes == 13 && $key_bytes == "$((8 + bits / 4))" && $flags == 0 ]]
-            ((92 + name_bytes + key_bytes <= 16 + bytes))
-            [[ $(dd if="$image" iflag=skip_bytes,count_bytes skip="$((cursor + 92))" count="$name_bytes" status=none) == vbmeta_system ]]
-            dd if="$image" of="$public_key" iflag=skip_bytes,count_bytes \
-                skip="$((cursor + 92 + name_bytes))" count="$key_bytes" status=none
-            chain_location=$location
-        fi
-        cursor=$((cursor + 16 + bytes))
-    done
-    [[ -n $chain_location ]]
-    printf '%s\n' "$chain_location"
-}
+source "$here/axion-avb-signatures.sh"
 
 qualify_logical_image() {
     local partition=$1 reference=$2 image=${3:-$logical/$1.img} expected=${4:-} capacity hash
@@ -549,6 +483,153 @@ verify_late_modules() {
     done < "$work/late-modules.sha256"
 }
 
+verify_wireless_configuration() {
+    local vendor=$logical/vendor.img path digest report
+    local config=${lock%/*}/axion-uke-wireless-config.json
+    jq -e '.wifi_service_mode == "native-nl80211"' <<< "$wireless_firmware" >/dev/null || {
+        printf '%s\n' 'The vendor image requires the native nl80211 Wi-Fi configuration.' >&2
+        return 1
+    }
+    jq -er '.remove | keys[]' "$config" > "$work/wireless-remove"
+    while IFS= read -r path; do
+        report=$(debugfs -R "stat /${path#vendor/}" "$vendor" 2>&1 | sed 's/[[:space:]]*$//')
+        grep -Fxq -- "/${path#vendor/}: File not found by ext2_lookup" <<< "$report" || {
+            printf 'Legacy Wi-Fi path remains in vendor.img: %s\n' "$path" >&2
+            return 1
+        }
+    done < "$work/wireless-remove"
+    jq -er '.preserve | to_entries[] | [.key,.value] | @tsv' "$config" > "$work/wireless-keep"
+    while IFS=$'\t' read -r path digest; do
+        debugfs -R "dump /${path#vendor/} $work/wireless-config-file" "$vendor"
+        printf '%s  %s\n' "$digest" "$work/wireless-config-file" | sha256sum --check --strict --quiet || return 1
+        rm -- "$work/wireless-config-file"
+    done < "$work/wireless-keep"
+}
+
+verify_wireless_firmware() {
+    local image=$logical/vendor_dlkm.img path digest bytes label
+    [[ $system_companion != null && -f $image && ! -L $image ]]
+    jq -e '.android_bootstrap.wireless_loader == "wpss-registration-v1"' "$manifest" >/dev/null
+    jq -e '.activation == "firmware-readback-v1" and .preloaded_modules == ["qcom_pdr_msg","qmi_helpers"]' \
+        <<< "$late_modules" >/dev/null
+    wireless_firmware=$(jq -ec --slurpfile profile "$lock" '
+        select(.boot_modules.wireless_loader == "wpss-registration-v1") |
+        .wireless_firmware | select(.schema_version == 1 and
+            (.inventory_sha256 | test("^[0-9a-f]{64}$")) and
+            (.files | map(.path) | sort) == ($profile[0].wireless_firmware_paths | sort) and
+            all(.files[]; (.sha256 | test("^[0-9a-f]{64}$")) and
+                (.bytes | type == "number" and floor == . and . > 0)))
+    ' "$logical_manifest")
+    verify_wireless_configuration
+    {
+        for path in ath11k qca6750 regulatory.db regulatory.db.p7s; do
+            printf '    mount none /vendor_dlkm/firmware/%s /vendor/firmware/uke-native/%s bind\n' "$path" "$path"
+        done
+        printf '%s\n' '    write /sys/module/firmware_class/parameters/path /vendor/firmware/uke-native' \
+            '    exec_start vendor.senemos.native-hardware'
+    } > "$work/wireless-init.expected"
+    awk '
+        /^[^[:space:]#]/ {post_fs = ($0 == "on post-fs")}
+        post_fs && $0 == "    wait_for_prop vendor.senemos.boot_modules.ready 1" {
+            matches++
+            for (i = 0; i < 6; ++i) { if (getline != 1) exit 1; print }
+        }
+        END { if (matches != 1) exit 1 }
+    ' "$work/late-loader.rc" | cmp -- "$work/wireless-init.expected" -
+    for path in ath11k qca6750 regulatory.db regulatory.db.p7s; do
+        label=$work/wireless-mountpoint.context
+        debugfs -R "ea_get -f $label /firmware/uke-native/$path security.selinux" "$logical/vendor.img"
+        printf 'u:object_r:vendor_uke_wireless_mountpoint:s0\0' | cmp -- - "$label"
+        rm -- "$label"
+    done
+    while IFS=$'\t' read -r path digest bytes; do
+        [[ $path =~ ^(ath11k/WCN6750/hw1\.0/(board|regdb)\.bin|qca6750/wpss\.(mdt|b[0-9]{2})|regulatory\.db(\.p7s)?)$ ]]
+        debugfs -R "dump /firmware/$path $work/wireless-file" "$image"
+        [[ $(stat -c %s -- "$work/wireless-file") == "$bytes" ]]
+        printf '%s  %s\n' "$digest" "$work/wireless-file" | sha256sum --check --strict --quiet
+        rm -- "$work/wireless-file"
+    done < <(jq -er '.files[] | [.path,.sha256,.bytes] | @tsv' <<< "$wireless_firmware")
+}
+
+verify_turnip_binding() {
+    local library_hash library_bytes init_hash angle_libraries library digest system_sha256
+    [[ $system_companion != null && -f $logical/system.img && ! -L $logical/system.img ]]
+    jq -e '.android_bootstrap.turnip_bind_probe == "readonly-inode-v1"' "$manifest" >/dev/null
+    jq -e '.activation == "firmware-readback-v1"' <<< "$late_modules" >/dev/null
+    turnip_storage=$(jq -ec '
+        select(.boot_modules.turnip_bind_probe == "readonly-inode-v1" and
+            (.boot_modules.turnip_init_sha256 | test("^[0-9a-f]{64}$")) and
+            all(.graphics_userspace.inventory_sha256,.graphics_userspace.stage_sha256; test("^[0-9a-f]{64}$"))) |
+        .images["vendor_dlkm.img"] as $image |
+        .turnip_storage | select(.schema_version == 1 and .egl_provider == "system-angle-vulkan" and
+            .sha256 == $image.sha256 and
+            .verity_root_digest == $image.verity_root_digest and
+            .source_path == "/vendor_dlkm/lib64/vulkan.freedreno.so" and
+            .vendor_path == "/vendor/lib64/hw/vulkan.freedreno.so" and
+            (.library_bytes | type == "number" and floor == . and . > 0) and
+            all(.source_image_sha256,.sha256,.verity_root_digest,.library_sha256,.rpm_sha256;
+                test("^[0-9a-f]{64}$")) and (.signing_key_fingerprint | test("^[0-9a-f]{40}$")))
+    ' "$logical_manifest")
+    read -r library_hash library_bytes < <(jq -er '[.library_sha256,.library_bytes] | @tsv' <<< "$turnip_storage")
+    init_hash=$(jq -er '.boot_modules.turnip_init_sha256' "$logical_manifest")
+    debugfs -R "dump /lib64/vulkan.freedreno.so $work/turnip.so" "$logical/vendor_dlkm.img"
+    [[ $(stat -c %s -- "$work/turnip.so") == "$library_bytes" ]]
+    printf '%s  %s\n' "$library_hash" "$work/turnip.so" | sha256sum --check --strict --quiet
+    debugfs -R "ea_get -f $work/turnip.context /lib64/vulkan.freedreno.so security.selinux" "$logical/vendor_dlkm.img"
+    printf 'u:object_r:same_process_hal_file:s0\0' | cmp -- - "$work/turnip.context"
+    debugfs -R "dump /lib64/hw/vulkan.freedreno.so $work/turnip-mountpoint" "$logical/vendor.img"
+    [[ -f $work/turnip-mountpoint && ! -s $work/turnip-mountpoint ]]
+    debugfs -R "ea_get -f $work/turnip-mountpoint.context /lib64/hw/vulkan.freedreno.so security.selinux" "$logical/vendor.img"
+    printf 'u:object_r:vendor_uke_vulkan_mountpoint_file:s0\0' | cmp -- - "$work/turnip-mountpoint.context"
+    debugfs -R "dump /etc/init/init.qti.graphics.rc $work/turnip-init.rc" "$logical/vendor.img"
+    printf '%s  %s\n' "$init_hash" "$work/turnip-init.rc" | sha256sum --check --strict --quiet
+    grep -Fxq '    mount none /vendor_dlkm/lib64/vulkan.freedreno.so /vendor/lib64/hw/vulkan.freedreno.so bind' "$work/turnip-init.rc"
+    grep -Fxq '    exec_start vendor.senemos.turnip-check' "$work/turnip-init.rc"
+    awk '
+        BEGIN {
+            ready = "on fs && property:vendor.senemos.turnip.ready=1"
+            fallback = "on fs && property:vendor.senemos.turnip.ready=0 && property:vendor.display.gpu_rendering="
+            vulkan[ready] = "freedreno"
+            vulkan[fallback "true"] = "adreno"
+            vulkan[fallback "false"] = "pastel"
+            egl[ready] = "angle"
+            egl[fallback "true"] = "adreno"
+            egl[fallback "false"] = "angle"
+        }
+        $1 == "on" || $1 == "service" {
+            action = $0
+            if (action in vulkan) actions[action]++
+        }
+        $1 == "setprop" && $2 == "ro.hardware.vulkan" {
+            if (!(action in vulkan) || NF != 3 || $3 != vulkan[action]) exit 1
+            vulkan_count[action]++
+        }
+        $1 == "setprop" && $2 == "ro.hardware.egl" {
+            if (!(action in egl) || NF != 3 || $3 != egl[action]) exit 1
+            egl_count[action]++
+        }
+        END {
+            for (action in vulkan)
+                if (actions[action] != 1 || vulkan_count[action] != 1 || egl_count[action] != 1) exit 1
+        }
+    ' "$work/turnip-init.rc"
+    debugfs -R "dump /build.prop $work/turnip-build.prop" "$logical/vendor.img"
+    grep -Fxq 'vendor.senemos.turnip.ready=0' "$work/turnip-build.prop"
+    angle_libraries=$(jq -ec '
+        .angle_system_libraries |
+        select(keys == ["libEGL_angle.so","libGLESv1_CM_angle.so","libGLESv2_angle.so"] and
+               all(.[]; test("^[0-9a-f]{64}$")))
+    ' "$lock")
+    while IFS=$'\t' read -r library digest; do
+        [[ $library =~ ^lib(EGL|GLESv1_CM|GLESv2)_angle\.so$ && $digest =~ ^[0-9a-f]{64}$ ]]
+        debugfs -R "dump /system/lib64/$library $work/$library" "$logical/system.img"
+        printf '%s  %s\n' "$digest" "$work/$library" | sha256sum --check --strict --quiet
+    done < <(jq -er 'to_entries[] | [.key,.value] | @tsv' <<< "$angle_libraries")
+    system_sha256=$(jq -er '.system_sha256 | select(test("^[0-9a-f]{64}$"))' <<< "$system_companion")
+    turnip_storage=$(jq -c --arg init_sha256 "$init_hash" --arg system_sha256 "$system_sha256" \
+        --argjson angle_libraries "$angle_libraries" '. + {$init_sha256,$system_sha256,$angle_libraries}' <<< "$turnip_storage")
+}
+
 "$tool" add_hash_footer --partition_name boot --dynamic_partition_size --image "$boot" \
     --hash_algorithm sha256 --salt "$boot_hash" --do_not_append_vbmeta_image \
     --output_vbmeta_image "$work/boot.descriptor"
@@ -646,6 +727,12 @@ if [[ $system_companion != null ]]; then
     ' <<< "$system_companion")
 fi
 late_modules=null
+wireless_firmware=null
+wireless_requested=false
+if [[ -n $logical_manifest ]] && jq -e 'has("wireless_firmware") or (.boot_modules // {} | has("wireless_loader"))' "$logical_manifest" >/dev/null; then
+    wireless_requested=true
+    jq -e 'has("late_modules")' "$logical_manifest" >/dev/null
+fi
 root_logical_partitions=(vendor odm)
 if [[ -n $logical_manifest ]] && jq -e 'has("late_modules")' "$logical_manifest" >/dev/null; then
     late_modules=$(jq -ec --arg release "$release" --arg boot "$boot_hash" --arg inventory "$inventory_hash" \
@@ -668,6 +755,11 @@ if [[ -n $logical_manifest ]] && jq -e 'has("late_modules")' "$logical_manifest"
                 {module_certificate_sha256, core_rpm_sha256, bundle_sha256, firmware_manifest_sha256, activation} +
                 (if .activation == "firmware-readback-v1" then {loader_init_sha256} else {} end)) as $producer |
             . + $producer
+        else . end |
+        if ($late | has("preloaded_modules")) then
+            ($late.preloaded_modules | select(type == "array" and . == unique and
+                (. - $boot_manifest[0].android_bootstrap.first_stage_module_names | length == 0))) as $preloaded_modules |
+            . + {$preloaded_modules}
         else . end
     ' "$logical_manifest")
     if [[ $(jq -r '.activation // ""' <<< "$late_modules") == firmware-readback-v1 ]]; then
@@ -676,7 +768,11 @@ if [[ -n $logical_manifest ]] && jq -e 'has("late_modules")' "$logical_manifest"
         debugfs -R "dump /etc/init/hw/init.qti.kernel.rc $work/late-loader.rc" "$logical/vendor.img"
         printf '%s  %s\n' "$loader_init_hash" "$work/late-loader.rc" | sha256sum --check --strict --quiet
         grep -Fxq '    write /sys/module/firmware_class/parameters/path /vendor/firmware/uke-native' "$work/late-loader.rc"
-        grep -Eq '^service [A-Za-z0-9_.-]+ /vendor/bin/vendor_modprobe\.sh --load-native-hardware$' "$work/late-loader.rc"
+        if "$wireless_requested"; then
+            grep -Fxq 'service vendor.senemos.native-hardware /vendor/bin/vendor_modprobe.sh --load-native-wireless' "$work/late-loader.rc"
+        else
+            grep -Eq '^service [A-Za-z0-9_.-]+ /vendor/bin/vendor_modprobe\.sh --load-native-hardware$' "$work/late-loader.rc"
+        fi
     fi
     root_logical_partitions+=(vendor_dlkm)
 elif [[ -n $logical && ( -e $logical/vendor_dlkm.img || -L $logical/vendor_dlkm.img ) ]] ||
@@ -691,6 +787,12 @@ if [[ -n $logical ]]; then
         replaced+=,$partition
         includes+=(--include_descriptors_from_image "$work/$partition.vbmeta")
     done
+fi
+if "$wireless_requested"; then verify_wireless_firmware; fi
+turnip_storage=null
+if [[ -n $logical_manifest ]] &&
+    jq -e 'has("turnip_storage") or (.boot_modules // {} | has("turnip_bind_probe"))' "$logical_manifest" >/dev/null; then
+    verify_turnip_binding
 fi
 "$tool" make_vbmeta_image --output "$result" --algorithm SHA256_RSA4096 --key "$key" \
     --flags 0 --padding_size 4096 --rollback_index "$rollback" --rollback_index_location "$rollback_location" \
@@ -743,6 +845,7 @@ jq -n --slurpfile lock "$lock" --arg boot_sha256 "$boot_hash" --argjson rollback
     --arg boot_modules_helper_sha256 "$boot_modules" --argjson system_companion "$system_companion" \
     --argjson recovery_companion "$recovery_companion" --argjson late_modules "$late_modules" \
     --argjson metadata_key_init "$metadata_key_init" \
+    --argjson turnip_storage "$turnip_storage" --argjson wireless_firmware "$wireless_firmware" \
     --argjson lab_adb_product "$lab_adb_product" --argjson p3_ota_isolation "$p3_ota_isolation" '
         {schema_version:1, proof_only:true, profile_id:$lock[0].profile_id, ota_sha256:$lock[0].ota_sha256,
          $boot_sha256, $module_inventory_sha256, vbmeta_flags:0, $rollback_index, $rollback_index_location,
@@ -752,9 +855,11 @@ jq -n --slurpfile lock "$lock" --arg boot_sha256 "$boot_hash" --argjson rollback
         | if $usb_udc != "" then . + {$usb_udc} else . end
         | if $boot_modules_helper_sha256 != "" then . + {$boot_modules_helper_sha256} else . end
         | if $system_companion != null then del(.fixed_auxiliary["vbmeta_system.img"]) | . + {$system_companion} else . end
+        | if $wireless_firmware != null then . + {$wireless_firmware} else . end
         | if $recovery_companion != null then . + {$recovery_companion} else . end
         | if $late_modules != null then . + {$late_modules} else . end
         | if $metadata_key_init != null then . + {$metadata_key_init} else . end
+        | if $turnip_storage != null then . + {$turnip_storage} else . end
         | if $lab_adb_product != null then . + {$lab_adb_product} else . end
         | if $p3_ota_isolation != null then . + {$p3_ota_isolation} else . end
     ' > "$work/product/avb-receipt.json"

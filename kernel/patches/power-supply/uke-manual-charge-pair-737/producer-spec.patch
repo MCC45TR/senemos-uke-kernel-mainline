@@ -1,0 +1,37 @@
+--- a/senemos-uke-linux-kernel-mainline-unstable.spec
++++ b/senemos-uke-linux-kernel-mainline-unstable.spec
+@@ -354,6 +354,7 @@
+ %global uke_camera_front_controls_737_sha256 5fdc2eb12696ae93e79a99d5460d4abb1a0b97c00b8e6442cb71cc1ee115619d
+ Source536: uke-ov08d10-front-controls-737.tar.xz
+ Source550: uke-gpt-device-warnings-737.tar.xz
++Source554: uke-manual-charge-pair-737.tar.xz
+ %global uke_gpt_device_warnings_737_sha256 48e9c876d50d6f1b408405db155af71516d8519d83d6b9c0a7741a2bfbd44034
+ 
+ %description
+@@ -2114,6 +2115,10 @@
+ echo "%{uke_gpt_device_warnings_737_sha256} %{SOURCE550}" | sha256sum --strict --check
+ mkdir "$gpt_warning_assets"
+ tar -xJf "%{SOURCE550}" -C "$gpt_warning_assets"
++manual_pair_assets=$PWD/native-generated/uke-manual-charge-pair-737
++echo 74987bdde09b05a8d1fdd405f3aab60fe7a382e4a6e54f6a02a51163c3e0e9ad "%{SOURCE554}" | sha256sum -c --strict
++mkdir "$manual_pair_assets"
++tar -xJf "%{SOURCE554}" -C "$manual_pair_assets"
+ tar -xJf "%{SOURCE521}" -C "$stable_737_assets"
+ camera_pr_assets=$PWD/native-generated/uke-camera-prs-737
+ echo "%{uke_camera_prs_737_sha256} %{SOURCE522}" | sha256sum --strict --check
+@@ -2205,6 +2210,7 @@
+         bash "$wifi_direct_assets/build-with-layer.sh" "$PWD" "$wifi_direct_assets" \
+         bash "$stable_737_assets/with-stable-source-rebase.sh" "$PWD" "$stable_737_assets" "%{_uke_out}/linux-7.3.7-rebase.tsv" \
+         bash "$gpt_warning_assets/with-gpt-device-warnings.sh" "$PWD" "$gpt_warning_assets" \
++        bash "$manual_pair_assets/with-manual-pair.sh" "$PWD" "$manual_pair_assets" \
+         bash "$camera_pr_assets/clk/uke-camcc-pll0-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/clk/uke-camcc-pll0-736" \
+         bash "$camera_pr_assets/regulator/uke-rear-camera-rails-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/regulator/uke-rear-camera-rails-736" \
+         bash "$camera_pr_assets/media/uke-camera-sync-state-736/build-with-layer.sh" "$PWD" "$camera_pr_assets/media/uke-camera-sync-state-736" \
+@@ -2675,6 +2681,7 @@
+ readelf -Ws %{_uke_out}/drivers/power/supply/qcom_battmgr.o > "$followup/linked-battmgr-symbols.txt"
+ grep -E '[[:space:]]qcom_battmgr_uke_publish_battery$' "$followup/linked-battmgr-symbols.txt"
+ strings %{_uke_out}/drivers/power/supply/qcom_battmgr.o | grep -Fx 'uke_oem_usb_typec_compliant_raw'
++strings %{_uke_out}/drivers/power/supply/qcom_battmgr.o | grep -Fx "uke_charge_manual_pair"
+ sha256sum -c --strict --quiet "$followup/linked-charge-config.sha256"
+ sha256sum -c --strict --quiet "$followup/linked-source.sha256"
+ cp -p "$battery_source" "$followup/battmgr-final.c"

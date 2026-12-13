@@ -1,0 +1,7 @@
+# Uke UFS providers for first-stage logical mounts.
+phy_qcom_qmp_ufs
+qcom_ice
+ufs_qcom
+
+# Register the native TEE provider before Android starts KeyMint.
+qcomtee

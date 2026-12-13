@@ -1,0 +1,59 @@
+Subject: [PATCH] media: iris: account for the linear UHD VP9 P010 output on Cliffs
+
+A split decoder writes a P010 output in addition to maintaining the
+compressed DPB. Model this output separately on the SM7675 operating
+rate path. Bound the addition by the session's coded macroblock budget.
+Retain the shared bandwidth table, aggregation, idle expiry, interconnect
+limits, OPP policy and codec admission checks.
+
+diff --git a/drivers/media/platform/qcom/iris/iris_power.c b/drivers/media/platform/qcom/iris/iris_power.c
+--- a/drivers/media/platform/qcom/iris/iris_power.c
++++ b/drivers/media/platform/qcom/iris/iris_power.c
+@@ -15,6 +15,37 @@
+ #include "iris_utils.h"
+ #include "iris_vpu_common.h"
+ 
++static u32 iris_vp9_linear_bw(struct iris_inst *inst, const struct icc_vote_data *data,
++			      u32 mbs)
++{
++	const struct platform_inst_caps *caps;
++	u32 fps;
++	u64 bytes;
++
++	if (inst->core->iris_platform_data != &sm7675_data || inst->domain != DECODER ||
++	    inst->codec != V4L2_PIX_FMT_VP9 || !inst->operating_rate ||
++	    mbs < NUM_MBS_PER_FRAME(2160, 3840) ||
++	    inst->fmt_dst->fmt.pix_mp.pixelformat != V4L2_PIX_FMT_P010)
++		return 0;
++
++	caps = iris_get_inst_caps(inst, inst->codec);
++	if (mbs > caps->max_mbpf || data->width > caps->max_frame_width ||
++	    data->height > caps->max_frame_height)
++		return 0;
++
++	/*
++	 * Cliffs keeps compressed reference pictures and writes a separate
++	 * linear 4:2:0 output. P010 stores each sample in two bytes. Count
++	 * coded pixels, excluding allocation padding. The decoder starts
++	 * with MAXIMUM_FPS before it has a complete measurement window.
++	 * Bound this extra traffic by the codec's macroblock rate.
++	 */
++	fps = min(data->fps, caps->max_mbps / mbs);
++	bytes = (u64)data->width * data->height * 3 * fps;
++
++	return DIV_ROUND_UP_ULL(bytes, 1000);
++}
++
+ static u32 iris_calc_bw(struct iris_inst *inst, struct icc_vote_data *data)
+ {
+ 	const struct bw_info *bw_tbl = NULL;
+@@ -37,6 +68,9 @@
+ 		icc_bw = bw_tbl[i].bw_ddr;
+ 	}
+ 
++	if (icc_bw)
++		icc_bw += iris_vp9_linear_bw(inst, data, mbs);
++
+ exit:
+ 	return icc_bw;
+ }

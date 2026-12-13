@@ -1,0 +1,167 @@
+Subject: [PATCH] usb: typec: ucsi: publish only fresh Uke PD power limits
+
+Qualify the PDO table against the sink status generation and GLINK lifetime before reading standard PD limits. Suppress unknown settings while retaining the online event and the existing contract ABI.
+
+
+diff --git a/Documentation/ABI/testing/sysfs-driver-ucsi-uke-contract b/Documentation/ABI/testing/sysfs-driver-ucsi-uke-contract
+index f51236f..af995a5 100644
+--- a/Documentation/ABI/testing/sysfs-driver-ucsi-uke-contract
++++ b/Documentation/ABI/testing/sysfs-driver-ucsi-uke-contract
+@@ -29,6 +29,11 @@ Description:
+                 They describe the negotiated pair. Electrical measurements
+                 require a sensor. Unavailable contracts yield ENODATA.
+ 
++                The standard current_max, voltage_min and voltage_max
++                values require a source PDO table from the current PD sink
++                status generation. An empty, stale or unavailable table
++                yields ENODATA. These properties describe source limits.
++
+ What:           /sys/class/power_supply/ucsi-source-psy-*/uke_pd_source_details
+ Date:           November 2026
+ Contact:        Uke Linux maintainers
+diff --git a/drivers/usb/typec/ucsi/psy.c b/drivers/usb/typec/ucsi/psy.c
+index 941ddbb..523b100 100644
+--- a/drivers/usb/typec/ucsi/psy.c
++++ b/drivers/usb/typec/ucsi/psy.c
+@@ -279,56 +279,88 @@ static int ucsi_psy_get_charge_type(struct ucsi_connector *con, union power_supp
+ 	return 0;
+ }
+ 
++static bool ucsi_uke_source_pdos_current(struct ucsi_connector *con)
++{
++	lockdep_assert_held(&con->lock);
++
++	return con->partner && con->contract_status_ns &&
++	       con->contract_boot_offset == ktime_to_ns(ktime_mono_to_any(0, TK_OFFS_BOOT)) &&
++	       con->contract_pdos_ns >= con->contract_status_ns &&
++	       con->contract_pdos_seq == con->contract_status_seq &&
++	       UCSI_CONSTAT(con, CONNECTED) && UCSI_CONSTAT(con, PWR_DIR) == TYPEC_SINK &&
++	       UCSI_CONSTAT(con, PWR_OPMODE) == UCSI_CONSTAT_PWR_OPMODE_PD &&
++	       con->num_pdos > 0 && con->num_pdos <= PDO_MAX_OBJECTS &&
++	       con->ucsi->ops->contract_online(con->ucsi);
++}
++
+ static u32 ucsi_uke_selected_source_pdo(struct ucsi_connector *con, u32 rdo)
+ {
+ 	u32 index = rdo_index(rdo);
+ 
+-	lockdep_assert_held(&con->lock);
+-	if (!con->partner || !con->contract_status_ns ||
+-	    con->contract_boot_offset != ktime_to_ns(ktime_mono_to_any(0, TK_OFFS_BOOT)) ||
+-	    con->contract_pdos_ns < con->contract_status_ns ||
+-	    con->contract_pdos_seq != con->contract_status_seq ||
+-	    !UCSI_CONSTAT(con, CONNECTED) ||
+-	    UCSI_CONSTAT(con, PWR_DIR) != TYPEC_SINK ||
+-	    UCSI_CONSTAT(con, PWR_OPMODE) != UCSI_CONSTAT_PWR_OPMODE_PD ||
+-	    rdo != UCSI_CONSTAT(con, RDO) || !index ||
+-	    con->num_pdos <= 0 || con->num_pdos > PDO_MAX_OBJECTS ||
+-	    index > (u32)con->num_pdos || !con->ucsi->ops->contract_online(con->ucsi))
++	if (!ucsi_uke_source_pdos_current(con) || rdo != UCSI_CONSTAT(con, RDO) ||
++	    !index || index > (u32)con->num_pdos)
+ 		return 0;
+ 
+ 	return con->src_pdos[index - 1];
+ }
+ 
+-static int ucsi_uke_psy_get_now(struct ucsi_connector *con,
+-			       enum power_supply_property psp,
+-			       union power_supply_propval *val)
++static int ucsi_uke_psy_get_contract(struct ucsi_connector *con,
++				    enum power_supply_property psp,
++				    union power_supply_propval *val)
+ {
+ 	u32 pdo, current_ma, voltage_mv;
+-	int ret = -ENODATA;
+-
+-	/* A transiently unavailable property must not discard a power-supply uevent. */
+-	if (!mutex_trylock(&con->lock))
+-		return -ENODATA;
+-
+-	if (UCSI_CONSTAT(con, PWR_OPMODE) != UCSI_CONSTAT_PWR_OPMODE_PD) {
+-		if (psp == POWER_SUPPLY_PROP_CURRENT_NOW)
+-			ret = ucsi_psy_get_current_now(con, val);
+-		else
+-			ret = ucsi_psy_get_voltage_now(con, val);
+-		goto out;
+-	}
+ 
+ 	pdo = ucsi_uke_selected_source_pdo(con, con->rdo);
+ 	if (!pdo || pdo_type(pdo) != PDO_TYPE_FIXED)
+-		goto out;
++		return -ENODATA;
+ 	current_ma = rdo_op_current(con->rdo);
+ 	voltage_mv = pdo_fixed_voltage(pdo);
+ 	if (!current_ma || current_ma > pdo_max_current(pdo) || !voltage_mv)
+-		goto out;
++		return -ENODATA;
+ 
+ 	val->intval = 1000 * (psp == POWER_SUPPLY_PROP_CURRENT_NOW ? current_ma : voltage_mv);
+-	ret = 0;
+-out:
++	return 0;
++}
++
++static int ucsi_uke_psy_get_power(struct ucsi_connector *con,
++				 enum power_supply_property psp,
++				 union power_supply_propval *val)
++{
++	bool pd;
++	int ret = -ENODATA;
++
++	/* Omit unavailable properties while retaining the power-supply uevent. */
++	if (!mutex_trylock(&con->lock))
++		return -ENODATA;
++
++	pd = UCSI_CONSTAT(con, PWR_OPMODE) == UCSI_CONSTAT_PWR_OPMODE_PD;
++	if (pd && !ucsi_uke_source_pdos_current(con))
++		goto unlock;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CURRENT_MAX:
++		ret = ucsi_psy_get_current_max(con, val);
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_MIN:
++		ret = ucsi_psy_get_voltage_min(con, val);
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
++		ret = ucsi_psy_get_voltage_max(con, val);
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		ret = pd ? ucsi_uke_psy_get_contract(con, psp, val) :
++			   ucsi_psy_get_current_now(con, val);
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		ret = pd ? ucsi_uke_psy_get_contract(con, psp, val) :
++			   ucsi_psy_get_voltage_now(con, val);
++		break;
++	default:
++		break;
++	}
++	if (!ret && pd && val->intval <= 0)
++		ret = -ENODATA;
++unlock:
+ 	mutex_unlock(&con->lock);
+ 	return ret;
+ }
+@@ -339,9 +371,18 @@ static int ucsi_psy_get_prop(struct power_supply *psy,
+ {
+ 	struct ucsi_connector *con = power_supply_get_drvdata(psy);
+ 
+-	if (con->uke_pd_contract_enabled &&
+-	    (psp == POWER_SUPPLY_PROP_CURRENT_NOW || psp == POWER_SUPPLY_PROP_VOLTAGE_NOW))
+-		return ucsi_uke_psy_get_now(con, psp, val);
++	if (con->uke_pd_contract_enabled) {
++		switch (psp) {
++		case POWER_SUPPLY_PROP_CURRENT_MAX:
++		case POWER_SUPPLY_PROP_CURRENT_NOW:
++		case POWER_SUPPLY_PROP_VOLTAGE_MIN:
++		case POWER_SUPPLY_PROP_VOLTAGE_MAX:
++		case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++			return ucsi_uke_psy_get_power(con, psp, val);
++		default:
++			break;
++		}
++	}
+ 
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_CHARGE_TYPE:

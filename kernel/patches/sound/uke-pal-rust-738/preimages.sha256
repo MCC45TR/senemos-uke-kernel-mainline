@@ -1,0 +1,5 @@
+24d76367841f05290ed38acbd6ad644c9a8ee8fec8ec5850c28ed6d8738ee217  sound/soc/qcom/qdsp6/uke-fs19xx-protocol.h
+144d9f1f085ba562f8867b8207a00741233183a39689bb3e77e155a8c252f377  sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+6e14ce159b2976f8ff88d6cfef7ae9dea414bc30a77e17b1fac29c64026a3adb  sound/soc/qcom/qdsp6/uke-fs19xx-readback.c
+8c85e031f839f635c0d06c73197137d26777ef9f84bdb0d5a65bcdcb03b6fb9c  sound/soc/qcom/qdsp6/uke-fs19xx-readback.h
+f7efe89f8f989b7e51c1a7979faa23f6cd8dad8ccc21bd36e5e2e1bd384ddfd7  sound/soc/qcom/qdsp6/uke-fs19xx-enable-control.h

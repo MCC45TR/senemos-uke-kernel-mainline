@@ -1,0 +1,119 @@
+--- a/boot/initramfs/uke-boot-dispatch.cpp
++++ b/boot/initramfs/uke-boot-dispatch.cpp
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: MIT */
+ #include "unified-payload.h"
++#include <string_view>
+ 
+ #include <algorithm>
+ #include <array>
+@@ -30,6 +31,8 @@
+ #include <unistd.h>
+ #include <utility>
+ 
++#include "axion-runtime.h"
++
+ #if defined(UKE_BOOT_DISPATCH_VM_FIXTURE) && !defined(__x86_64__)
+ #error "The QEMU fixture input is only available on the x86_64 test host."
+ #endif
+@@ -777,6 +780,9 @@
+     if (!find_partitions("/sys", labels, partitions))
+         throw std::runtime_error("required shared Android storage is unavailable");
+     check_partition_ranges(partitions);
++    axion::require_ice(partitions[1].disk, [](const std::string& path) {
++        return read_boot_parameter_file(path.c_str());
++    });
+     const std::string dev = "/dev/";
+     if (argv[2] != dev + partitions[1].name || argv[3] != dev + partitions[3].name)
+         throw std::runtime_error("Android data and super differ from the registered UFS devices");
+@@ -798,6 +804,18 @@
+     }
+     const auto archive = uke::boot::load_payload(artifact, manifest.payload);
+     stage_android_root(systemd_android_entries(archive), root, &partitions[4]);
++    axion::select_policy(
++        [](const char* path) { return read_boot_parameter_file(path); },
++        [](const char* path, std::string_view value) {
++            const File fd{open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW)};
++            require(fd.fd >= 0, "open Android boot policy");
++            require(write(fd.fd, value.data(), value.size()) == static_cast<ssize_t>(value.size()),
++                    "apply Android boot policy");
++        },
++        [&] {
++            const std::string modules = std::string(root) + "/lib/modules/" + running.release + "/";
++            load_android_storage_module(modules, "kernel/net/ipv4/tcp_bbr.ko", "");
++        });
+ }
+ 
+ void write_boot_file(const char* path, std::string_view contents)
+--- a/boot/initramfs/android/axion-uke-20261123.json
++++ b/boot/initramfs/android/axion-uke-20261123.json
+@@ -12,6 +12,7 @@
+     "kernel/lib/842/842_decompress.ko.zst",
+     "kernel/lib/842/842_compress.ko.zst",
+     "kernel/lib/lz4/lz4hc_compress.ko.zst",
++    "kernel/net/ipv4/tcp_bbr.ko.zst",
+     "kernel/drivers/block/zram/zram.ko.zst"
+   ],
+   "usb": {
+--- a/boot/initramfs/android/build-systemd-first-stage.sh
++++ b/boot/initramfs/android/build-systemd-first-stage.sh
+@@ -34,7 +34,7 @@
+     cd -- "$modules"
+     find kernel -type f -print0 | sort -z | xargs -0 -r sha256sum
+ ) > "$work/modules.sha256"
+-bash "$here/build-axion-first-stage.sh" "$generator" "$work/adapter" "$tree" "$modules" \
++UKE_ANDROID_CHILD_PIN="$vbmeta_pin" bash "$here/build-axion-first-stage.sh" "$generator" "$work/adapter" "$tree" "$modules" \
+     "$work/modules.sha256" "$certificate" "$release" "$inputs" "$work/android"
+ mkdir "$work/result"
+ bash "$here/stage-systemd-first-stage.sh" --prelink "$work/adapter" "$work/adapter" \
+--- a/boot/initramfs/android/build-axion-first-stage.sh
++++ b/boot/initramfs/android/build-axion-first-stage.sh
+@@ -18,7 +18,7 @@
+ output=$(realpath -m -- "$9")
+ [[ -d $inputs && ! -e $output && ! -L $output ]]
+ 
+-lock=$here/axion-uke-20261123.json
++lock=$(bash "$here/select-profile.sh" "$inputs" "${UKE_ANDROID_CHILD_PIN:?missing child digest}")
+ profile=$(jq -er '.profile_id' "$lock")
+ init_hash=$(jq -er '.files["init_boot.img"]' "$lock")
+ donor_fstab_hash=$(jq -er '.files["fstab.qcom"]' "$lock")
+@@ -60,7 +60,8 @@
+ kernel/drivers/ufs/host/ufs-qcom.ko.zst
+ kernel/drivers/tee/qcomtee/qcomtee.ko.zst
+ EOF
+-jq -er '.firmware_filesystem_modules[], .usb.early_modules[], .memory_modules[]' "$lock" >> "$work/early-modules"
++jq -er '.firmware_filesystem_modules[], .usb.early_modules[], .memory_modules[],
++        (.android_runtime_modules // [])[]' "$lock" >> "$work/early-modules"
+ bash "$here/prepare-first-stage-modules.sh" "$tree" "$tree/native-profile/tests/kernel-module-signatures-contract.sh" \
+     "$modules" "$inventory" "$certificate" "$work/storage.json" "$work/early-modules" "$work/modules"
+ bash "$here/assemble-first-stage.sh" "$generator" "$inspector" "$work/generic/first-stage.cpio.gz" \
+@@ -67,9 +68,12 @@
+     "$generic" "$work/fstab" "${fstab_hash%% *}" "$work/modules" "$release" "$work/result"
+ jq --arg profile_id "$profile" --arg donor_fstab_sha256 "$donor_fstab_hash" --slurpfile lock "$lock" '
+-    . + {$profile_id, $donor_fstab_sha256, ota_sha256:$lock[0].ota_sha256, storage_admission:"uke-separate-fedora-v1",
++    . + {$profile_id, $donor_fstab_sha256} + (if $lock[0].fastboot_sha256 then
++             {fastboot_sha256:$lock[0].fastboot_sha256,android_runtime_modules:$lock[0].android_runtime_modules}
++         else {ota_sha256:$lock[0].ota_sha256} end) +
++        {storage_admission:"uke-separate-fedora-v1",
+          persist_block_readonly:true,
+          snapshot_backend:$lock[0].snapshot_backend, metadata_encryption:$lock[0].metadata_encryption,
+          tee_driver:$lock[0].tee_driver, usb_udc:$lock[0].usb.udc,
+          firmware_filesystem_modules:$lock[0].firmware_filesystem_modules,
+          memory_modules:$lock[0].memory_modules}
+ ' "$work/result/android-ramdisk.json" > "$work/receipt.json"
+--- a/boot/image/package-systemd-shared.sh
++++ b/boot/image/package-systemd-shared.sh
+@@ -25,6 +25,13 @@
+ mkdir "$work/result"
+ out=$work/result
+ bash "$tree/scripts/extract-ikconfig" "$image" > "$out/.config"
++grep -Fxq 'CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"' "$out/.config"
++grep -Fxq 'CONFIG_UCLAMP_BUCKETS_COUNT=20' "$out/.config"
++for flag in FS_ENCRYPTION_INLINE_CRYPT F2FS_FS_COMPRESSION UNICODE FS_VERITY \
++            FS_VERITY_BUILTIN_SIGNATURES QFMT_V2 DAMON_RECLAIM DAMON_LRU_SORT LRU_GEN; do
++    grep -Fxq "CONFIG_$flag=y" "$out/.config"
++done
++grep -Fxq 'CONFIG_TCP_CONG_BBR=m' "$out/.config"
+ grep -Eq '^CONFIG_CMDLINE="rdinit=/usr/lib/systemd/systemd root=PARTLABEL=linux .* senemos[.]boot=shared-v1"$' "$out/.config"
+ for flag in ARM64_4K_PAGES CMDLINE_FORCE BOOT_CONFIG INITRAMFS_FORCE MODULE_SIG_FORCE DM_VERITY_FEC; do
+     grep -Fxq "CONFIG_$flag=y" "$out/.config"

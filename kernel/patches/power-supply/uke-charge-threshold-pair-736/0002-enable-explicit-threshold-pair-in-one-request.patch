@@ -1,0 +1,31 @@
+--- a/drivers/power/supply/qcom_battmgr_uke_control.h
++++ b/drivers/power/supply/qcom_battmgr_uke_control.h
+@@ -728,7 +728,7 @@
+ 
+ static int qcom_battmgr_uke_threshold_pair(struct qcom_battmgr *battmgr,
+ 					 unsigned int start, unsigned int end,
+-					 bool reapply)
++					 bool explicit_pair)
+ {
+ 	struct qcom_battmgr_property_request enable = {
+ 		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
+@@ -775,14 +775,15 @@
+ 	/* Repeated standard property writes can reuse fresh settings. An
+ 	 * explicit pair request must reach the firmware even when they match.
+ 	 */
+-	if (!reapply && battmgr->control.enabled && battmgr->info.charge_ctrl_start == start &&
++	if (!explicit_pair && battmgr->control.enabled && battmgr->info.charge_ctrl_start == start &&
+ 	    battmgr->info.charge_ctrl_end == end) {
+ 		qcom_battmgr_uke_threshold_record(battmgr);
+ 		return battmgr->control.verified ? 0 : -ESTALE;
+ 	}
+-	if (!battmgr->control.enabled) {
+-		if (!battmgr->control.may_enable)
+-			return -EOPNOTSUPP;
++	if (!battmgr->control.enabled && !battmgr->control.may_enable)
++		return -EOPNOTSUPP;
++	/* An explicit pair carries the enable bit with the new thresholds. */
++	if (!explicit_pair && !battmgr->control.enabled) {
+ 		ret = qcom_battmgr_request(battmgr, &enable, sizeof(enable));
+ 		if (ret)
+ 			return ret;

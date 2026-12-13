@@ -1,0 +1,20 @@
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -350,6 +350,16 @@
+ 	else
+ 		ret = iris_venc_qbuf(inst, vbuf);
+ 
++	/* Power accounting needs the ready entry during submission. On error,
++	 * unlink only this buffer before handing ownership back to vb2.
++	 */
++	if (ret) {
++		if (V4L2_TYPE_IS_OUTPUT(vb2->type))
++			v4l2_m2m_src_buf_remove_by_buf(m2m_ctx, vbuf);
++		else
++			v4l2_m2m_dst_buf_remove_by_buf(m2m_ctx, vbuf);
++	}
++
+ exit:
+ 	if (ret) {
+ 		iris_inst_change_state(inst, IRIS_INST_ERROR);

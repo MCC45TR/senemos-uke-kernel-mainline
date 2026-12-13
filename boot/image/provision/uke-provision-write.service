@@ -1,0 +1,23 @@
+[Unit]
+Description=Apply one reviewed Senemos GPT transaction
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+ConditionKernelCommandLine=senemos.boot=provision-write-v1
+Requires=uke-provision-gadget.service dev-ttyGS0.device
+After=uke-provision-gadget.service dev-ttyGS0.device
+Conflicts=sysroot.mount initrd-switch-root.target
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/uke-gpt-write
+StandardInput=tty
+StandardOutput=inherit
+StandardError=journal
+TTYPath=/dev/ttyGS0
+NoNewPrivileges=yes
+PrivateMounts=yes
+DevicePolicy=closed
+DeviceAllow=/dev/ttyGS0 rw
+DeviceAllow=/dev/loop-control rw
+DeviceAllow=block-loop r
+DeviceAllow=block-sd rw

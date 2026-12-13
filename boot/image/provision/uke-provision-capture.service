@@ -1,0 +1,22 @@
+[Unit]
+Description=Return verified GPT metadata to the installation PC
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+ConditionKernelCommandLine=senemos.boot=provision-v1
+Requires=uke-provision-gadget.service
+BindsTo=dev-ttyGS0.device
+After=uke-provision-gadget.service dev-ttyGS0.device
+Conflicts=sysroot.mount initrd-switch-root.target
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/uke-gpt-capture
+StandardInput=tty
+StandardOutput=inherit
+StandardError=journal
+TTYPath=/dev/ttyGS0
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/ttyGS0 rw
+DeviceAllow=block-sd r
+RuntimeMaxSec=180

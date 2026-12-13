@@ -1,0 +1,47 @@
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -45,6 +45,10 @@
+ module_param_cb(diag_events, &dwc3_diag_events_ops, &diag_events, 0444);
+ MODULE_PARM_DESC(diag_events, "Latched USB bring-up events, cleared on module load");
+ 
++static bool uke_ss_link_pm;
++module_param(uke_ss_link_pm, bool, 0444);
++MODULE_PARM_DESC(uke_ss_link_pm, "Allow U1/U2 on Uke single-lane SuperSpeed gadget links");
++
+ void dwc3_gadget_diag_event(unsigned int event)
+ {
+ 	atomic_or(event, &diag_events);
+@@ -4385,6 +4389,24 @@
+ 	dwc3_writel(dwc, DWC3_DCFG, reg);
+ }
+ 
++static void dwc3_uke_configure_link_pm(struct dwc3 *dwc, u8 speed, u8 lanes)
++{
++	bool allow;
++
++	if (!uke_ss_link_pm || dwc->dr_mode != USB_DR_MODE_OTG ||
++	    dwc->maximum_speed != USB_SPEED_SUPER ||
++	    !of_device_is_compatible(dwc->dev->of_node, "qcom,sm7675-dwc3-typec") ||
++	    !of_machine_is_compatible("xiaomi,uke"))
++		return;
++
++	/* The Uke USB2 profile disables both states. Re-evaluate the OEM
++	 * Gen 1 exception on every connect, including a fallback to USB2.
++	 */
++	allow = speed == DWC3_DSTS_SUPERSPEED && lanes == 1;
++	dwc->dis_u1_entry_quirk = !allow;
++	dwc->dis_u2_entry_quirk = !allow;
++}
++
+ static void dwc3_gadget_conndone_interrupt(struct dwc3 *dwc)
+ {
+ 	struct dwc3_ep		*dep;
+@@ -4465,6 +4487,7 @@
+ 		break;
+ 	}
+ 
++	dwc3_uke_configure_link_pm(dwc, speed, lanes);
+ 	dwc3_uke_phy_notify(dwc, true);
+ 
+ 	dwc->eps[1]->endpoint.maxpacket = dwc->gadget->ep0->maxpacket;

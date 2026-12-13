@@ -1,4 +1,28 @@
 {
+  "wireless_firmware_paths": [
+    "ath11k/WCN6750/hw1.0/board.bin",
+    "ath11k/WCN6750/hw1.0/regdb.bin",
+    "qca6750/wpss.b00",
+    "qca6750/wpss.b01",
+    "qca6750/wpss.b02",
+    "qca6750/wpss.b03",
+    "qca6750/wpss.b04",
+    "qca6750/wpss.b05",
+    "qca6750/wpss.b06",
+    "qca6750/wpss.b07",
+    "qca6750/wpss.b08",
+    "qca6750/wpss.b09",
+    "qca6750/wpss.b10",
+    "qca6750/wpss.b12",
+    "qca6750/wpss.mdt",
+    "regulatory.db",
+    "regulatory.db.p7s"
+  ],
+  "angle_system_libraries": {
+    "libEGL_angle.so": "1dccc8132cd1443a0837a417179916e0a3cf925638defa24bbb1563ec2a960a3",
+    "libGLESv1_CM_angle.so": "18628b812d043e74c85777cc74c9b8f8487ed59f20d270206def072b9e6bfc22",
+    "libGLESv2_angle.so": "c1824b36d308bb92b9c64477242da51d72ac133faad2cc17df8529ef01c0618f"
+  },
   "schema_version": 1,
   "profile_id": "axionos-2.9-20261123-uke",
   "snapshot_backend": "dm-snapshot",

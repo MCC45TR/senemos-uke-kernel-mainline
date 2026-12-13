@@ -1,0 +1,83 @@
+Subject: [PATCH] drm/msm/dp: isolate the SM7675 stream-one DSC packet bank
+
+The Uke native DP controller already offsets vertical timing and
+generic packets by stream. Its DSC setup still clears stream zero's
+compression register when configuring stream one. Use separate stream
+one compression, PPS and flush addresses from the SM7675 OEM display
+implementation. Keep DSC/FEC admission and the original SST sequence.
+
+Reference: Qualcomm display drivers, msm/dp/dp_catalog.c, dp_reg.h.
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_panel.c b/drivers/gpu/drm/msm/dp/dp_panel.c
+index 8dd5c5f..f395d24 100644
+--- a/drivers/gpu/drm/msm/dp/dp_panel.c
++++ b/drivers/gpu/drm/msm/dp/dp_panel.c
+@@ -579,15 +579,21 @@ void msm_dp_panel_config_dsc(struct msm_dp_panel *msm_dp_panel)
+ 	u8 parity[28] = {}, *payload = (u8 *)&pps, *hb = (u8 *)&header;
+ 	u8 header_parity[4];
+ 	unsigned int i;
++	u32 packet_offset = 0, flush_reg = REG_DP_SDP_FLUSH;
+ 	u32 dto, flush, timing;
+ 
+ 	BUILD_BUG_ON(REG_DP_PPS_DATA + MSM_DP_DSC_RGB_PPS_BYTES > MMSS_DP_AUDIO_CFG);
++	/* The SM7675 OEM maps the second stream's packet and flush banks separately. */
++	if (msm_dp_panel->stream_id == DP_STREAM_1) {
++		packet_offset = REG_DP1_COMPRESSION_MODE_CTRL - REG_DP_COMPRESSION_MODE_CTRL;
++		flush_reg = REG_DP1_SDP_FLUSH;
++	}
+ 	/* Match the OEM external-stream timing control before DSC setup. */
+ 	timing = msm_dp_read_pn(panel, MMSS_DP_TIMING_ENGINE_EN);
+ 	msm_dp_write_pn(panel, MMSS_DP_TIMING_ENGINE_EN, timing | BIT(8));
+ 	/* Hold force ACK until the controller finishes stream configuration. */
+ 	msm_dp_panel_config_dto(msm_dp_panel, true);
+-	msm_dp_write_link(panel, REG_DP_COMPRESSION_MODE_CTRL, 0);
++	msm_dp_write_link(panel, REG_DP_COMPRESSION_MODE_CTRL + packet_offset, 0);
+ 	if (!config->dsc.bits_per_pixel)
+ 		return;
+ 	drm_dsc_pps_payload_pack(&pps, &config->dsc);
+@@ -597,23 +603,25 @@ void msm_dp_panel_config_dsc(struct msm_dp_panel *msm_dp_panel)
+ 	/* Only 88 RGB PPS bytes have registers; the reserved packet tail is padded. */
+ 	for (i = 0; i < MSM_DP_DSC_RGB_PPS_BYTES / 4; i++)
+ 		parity[i] = msm_dp_dsc_word_parity(get_unaligned_le32(payload + i * 4));
+-	msm_dp_write_link(panel, REG_DP_PPS_HEADER, get_unaligned_le32(hb));
+-	msm_dp_write_link(panel, REG_DP_PPS_HEADER_PARITY, get_unaligned_le32(header_parity));
++	msm_dp_write_link(panel, REG_DP_PPS_HEADER + packet_offset, get_unaligned_le32(hb));
++	msm_dp_write_link(panel, REG_DP_PPS_HEADER_PARITY + packet_offset,
++			  get_unaligned_le32(header_parity));
+ 	for (i = 0; i < sizeof(parity) / 4; i++)
+-		msm_dp_write_link(panel, REG_DP_PPS_PARITY + i * 4,
++		msm_dp_write_link(panel, REG_DP_PPS_PARITY + packet_offset + i * 4,
+ 				  get_unaligned_le32(parity + i * 4));
+ 	for (i = 0; i < MSM_DP_DSC_RGB_PPS_BYTES / 4; i++)
+-		msm_dp_write_link(panel, REG_DP_PPS_DATA + i * 4,
++		msm_dp_write_link(panel, REG_DP_PPS_DATA + packet_offset + i * 4,
+ 				  get_unaligned_le32(payload + i * 4));
+ 	msm_dp_write_pn(panel, MMSS_DP_DSC_DTO_COUNT, config->dto_count);
+ 	/* 8 compressed bpp on the two-pixel RGB interface uses the OEM 1/3 DTO. */
+ 	dto = msm_dp_read_pn(panel, MMSS_DP_DSC_DTO);
+ 	dto |= BIT(0) | BIT(3) | (1 << 8) | (3 << 16);
+ 	msm_dp_write_pn(panel, MMSS_DP_DSC_DTO, dto);
+-	msm_dp_write_link(panel, REG_DP_COMPRESSION_MODE_CTRL, config->compression_ctrl);
+-	flush = msm_dp_read_link(panel, REG_DP_SDP_FLUSH);
++	msm_dp_write_link(panel, REG_DP_COMPRESSION_MODE_CTRL + packet_offset,
++			  config->compression_ctrl);
++	flush = msm_dp_read_link(panel, flush_reg);
+ 	/* Keep PPS repeating after the receiver decoder becomes enabled. */
+-	msm_dp_write_link(panel, REG_DP_SDP_FLUSH, (flush & ~BIT(2)) | BIT(0));
++	msm_dp_write_link(panel, flush_reg, (flush & ~BIT(2)) | BIT(0));
+ }
+ 
+ static void msm_dp_panel_send_sdp(struct msm_dp_panel_private *panel,
+diff --git a/drivers/gpu/drm/msm/dp/dp_reg.h b/drivers/gpu/drm/msm/dp/dp_reg.h
+index c0cfa6a..11784de 100644
+--- a/drivers/gpu/drm/msm/dp/dp_reg.h
++++ b/drivers/gpu/drm/msm/dp/dp_reg.h
+@@ -253,6 +253,8 @@
+ #define REG_DP_PPS_PARITY				(0x0000018C)
+ #define REG_DP_PPS_DATA				(0x000001A8)
+ #define REG_DP_SDP_FLUSH				(0x000002F8)
++#define REG_DP1_SDP_FLUSH				(0x000002FC)
++#define REG_DP1_COMPRESSION_MODE_CTRL			(0x00000560)
+ #define GEN2_SDP_EN				BIT(19)
+ #define GEN0_SDP_EN				(0x00020000)
+ #define MMSS_DP_SDP_CFG2			(0x0000022C)

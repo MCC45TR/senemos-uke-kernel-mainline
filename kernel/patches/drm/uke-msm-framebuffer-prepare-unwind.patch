@@ -1,0 +1,316 @@
+Subject: [PATCH] drm/msm: unwind partially prepared framebuffers
+
+The atomic helper only cleans up planes whose prepare callback succeeded.
+Serialize the first and last framebuffer owners and release each successful
+plane pin if a later pin fails. Publish the prepare and dirty counts after
+all planes are ready so a retry starts from the same state.
+
+Return writeback preparation failures to the connector helper. Unwind
+earlier physical encoders on failure and publish the writeback job only
+after its framebuffer and layout are ready.
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index 0a6be69..6ac4c36 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -1109,21 +1109,35 @@ static int dpu_encoder_resource_control(struct drm_encoder *drm_enc,
+  * @drm_enc:    Pointer to previously created drm encoder structure
+  * @job:        Pointer to the current drm writeback job
+  */
+-void dpu_encoder_prepare_wb_job(struct drm_encoder *drm_enc,
++int dpu_encoder_prepare_wb_job(struct drm_encoder *drm_enc,
+ 		struct drm_writeback_job *job)
+ {
+ 	struct dpu_encoder_virt *dpu_enc;
+-	int i;
++	int i, ret;
+ 
+ 	dpu_enc = to_dpu_encoder_virt(drm_enc);
+ 
+ 	for (i = 0; i < dpu_enc->num_phys_encs; i++) {
+ 		struct dpu_encoder_phys *phys = dpu_enc->phys_encs[i];
+ 
+-		if (phys->ops.prepare_wb_job)
+-			phys->ops.prepare_wb_job(phys, job);
++		if (!phys->ops.prepare_wb_job)
++			continue;
++
++		ret = phys->ops.prepare_wb_job(phys, job);
++		if (ret)
++			goto unwind;
++	}
++
++	return 0;
++
++unwind:
++	while (i--) {
++		struct dpu_encoder_phys *phys = dpu_enc->phys_encs[i];
+ 
++		if (phys->ops.prepare_wb_job && phys->ops.cleanup_wb_job)
++			phys->ops.cleanup_wb_job(phys, job);
+ 	}
++	return ret;
+ }
+ 
+ /**
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+index 4942097..37c4036 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+@@ -89,7 +89,7 @@ void dpu_encoder_update_topology(struct drm_encoder *drm_enc,
+ 
+ bool dpu_encoder_needs_modeset(struct drm_encoder *drm_enc, struct drm_atomic_commit *state);
+ 
+-void dpu_encoder_prepare_wb_job(struct drm_encoder *drm_enc,
++int dpu_encoder_prepare_wb_job(struct drm_encoder *drm_enc,
+ 		struct drm_writeback_job *job);
+ 
+ void dpu_encoder_cleanup_wb_job(struct drm_encoder *drm_enc,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
+index 61b22d9..e982f49 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
+@@ -113,7 +113,7 @@ struct dpu_encoder_phys_ops {
+ 	void (*restore)(struct dpu_encoder_phys *phys);
+ 	int (*get_line_count)(struct dpu_encoder_phys *phys);
+ 	int (*get_frame_count)(struct dpu_encoder_phys *phys);
+-	void (*prepare_wb_job)(struct dpu_encoder_phys *phys_enc,
++	int (*prepare_wb_job)(struct dpu_encoder_phys *phys_enc,
+ 			struct drm_writeback_job *job);
+ 	void (*cleanup_wb_job)(struct dpu_encoder_phys *phys_enc,
+ 			struct drm_writeback_job *job);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_wb.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_wb.c
+index 22433bf..ba67c82 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_wb.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_wb.c
+@@ -556,28 +556,22 @@ static void dpu_encoder_phys_wb_disable(struct dpu_encoder_phys *phys_enc)
+ 	phys_enc->enable_state = DPU_ENC_DISABLED;
+ }
+ 
+-static void dpu_encoder_phys_wb_prepare_wb_job(struct dpu_encoder_phys *phys_enc,
++static int dpu_encoder_phys_wb_prepare_wb_job(struct dpu_encoder_phys *phys_enc,
+ 		struct drm_writeback_job *job)
+ {
+ 	const struct msm_format *format;
+-	struct dpu_hw_wb_cfg *wb_cfg;
++	struct dpu_hw_wb_cfg cfg = {};
++	struct dpu_hw_wb_cfg *wb_cfg = &cfg;
+ 	int ret;
+ 	struct dpu_encoder_phys_wb *wb_enc = to_dpu_encoder_phys_wb(phys_enc);
+ 
+ 	if (!job->fb)
+-		return;
+-
+-	wb_enc->wb_job = job;
+-	wb_enc->wb_conn = job->connector;
+-
+-	wb_cfg = &wb_enc->wb_cfg;
+-
+-	memset(wb_cfg, 0, sizeof(struct dpu_hw_wb_cfg));
++		return 0;
+ 
+ 	ret = msm_framebuffer_prepare(job->fb, false);
+ 	if (ret) {
+ 		DPU_ERROR("prep fb failed, %d\n", ret);
+-		return;
++		return ret;
+ 	}
+ 
+ 	format = msm_framebuffer_format(job->fb);
+@@ -585,7 +579,8 @@ static void dpu_encoder_phys_wb_prepare_wb_job(struct dpu_encoder_phys *phys_enc
+ 	ret = dpu_format_populate_plane_sizes(job->fb, &wb_cfg->dest);
+ 	if (ret) {
+ 		DPU_DEBUG("failed to populate plane sizes%d\n", ret);
+-		return;
++		msm_framebuffer_cleanup(job->fb, false);
++		return ret;
+ 	}
+ 
+ 	dpu_format_populate_addrs(job->fb, &wb_cfg->dest);
+@@ -605,6 +600,11 @@ static void dpu_encoder_phys_wb_prepare_wb_job(struct dpu_encoder_phys *phys_enc
+ 	DPU_DEBUG("[fb_stride:%8.8x,%8.8x,%8.8x,%8.8x]\n",
+ 			wb_cfg->dest.plane_pitch[0], wb_cfg->dest.plane_pitch[1],
+ 			wb_cfg->dest.plane_pitch[2], wb_cfg->dest.plane_pitch[3]);
++
++	wb_enc->wb_cfg = cfg;
++	wb_enc->wb_job = job;
++	wb_enc->wb_conn = job->connector;
++	return 0;
+ }
+ 
+ static void dpu_encoder_phys_wb_cleanup_wb_job(struct dpu_encoder_phys *phys_enc,
+@@ -616,8 +616,10 @@ static void dpu_encoder_phys_wb_cleanup_wb_job(struct dpu_encoder_phys *phys_enc
+ 		return;
+ 
+ 	msm_framebuffer_cleanup(job->fb, false);
+-	wb_enc->wb_job = NULL;
+-	wb_enc->wb_conn = NULL;
++	if (wb_enc->wb_job == job) {
++		wb_enc->wb_job = NULL;
++		wb_enc->wb_conn = NULL;
++	}
+ }
+ 
+ static bool dpu_encoder_phys_wb_is_valid_for_commit(struct dpu_encoder_phys *phys_enc)
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_writeback.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_writeback.c
+index e7b0901..d3e954e 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_writeback.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_writeback.c
+@@ -97,9 +97,7 @@ static int dpu_wb_conn_prepare_job(struct drm_writeback_connector *connector,
+ 	if (!job->fb)
+ 		return 0;
+ 
+-	dpu_encoder_prepare_wb_job(dpu_wb_conn->wb_enc, job);
+-
+-	return 0;
++	return dpu_encoder_prepare_wb_job(dpu_wb_conn->wb_enc, job);
+ }
+ 
+ static void dpu_wb_conn_cleanup_job(struct drm_writeback_connector *connector,
+diff --git a/drivers/gpu/drm/msm/msm_fb.c b/drivers/gpu/drm/msm/msm_fb.c
+index 79d5b0c..b473ebd 100644
+--- a/drivers/gpu/drm/msm/msm_fb.c
++++ b/drivers/gpu/drm/msm/msm_fb.c
+@@ -11,6 +11,7 @@
+ #include <drm/drm_gem_framebuffer_helper.h>
+ #include <drm/drm_probe_helper.h>
+ #include <linux/moduleparam.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ 
+ #include "msm_drv.h"
+@@ -26,7 +27,8 @@ struct msm_framebuffer {
+ 
+ 	/* Framebuffer per-plane address, if pinned, else zero: */
+ 	uint64_t iova[DRM_FORMAT_MAX_PLANES];
+-	atomic_t prepare_count;
++	struct mutex prepare_lock;
++	unsigned int prepare_count;
+ 	bool uke_vma_retained;
+ };
+ #define to_msm_framebuffer(x) container_of(x, struct msm_framebuffer, base)
+@@ -69,6 +71,7 @@ static void msm_framebuffer_destroy(struct drm_framebuffer *fb)
+ 		atomic_dec(&uke_scanout_vmas);
+ 	}
+ 
++	mutex_destroy(&msm_fb->prepare_lock);
+ 	drm_gem_fb_destroy(fb);
+ }
+ 
+@@ -113,34 +116,56 @@ void msm_framebuffer_describe(struct drm_framebuffer *fb, struct seq_file *m)
+ }
+ #endif
+ 
+-/* prepare/pin all the fb's bo's for scanout.
+- */
++static void msm_framebuffer_unpin(struct msm_framebuffer *msm_fb, int planes)
++{
++	struct drm_framebuffer *fb = &msm_fb->base;
++	struct msm_drm_private *priv = fb->dev->dev_private;
++	struct drm_gpuvm *vm = priv->kms->vm;
++
++	lockdep_assert_held(&msm_fb->prepare_lock);
++	memset(msm_fb->iova, 0, sizeof(msm_fb->iova));
++	while (planes--) {
++		msm_gem_unpin_iova(fb->obj[planes], vm);
++		msm_gem_vma_put(fb->obj[planes]);
++	}
++}
++
++/* Prepare and pin all framebuffer planes. */
+ static int msm_framebuffer_pin(struct drm_framebuffer *fb, bool needs_dirtyfb,
+ 			       bool scanout)
+ {
+ 	struct msm_drm_private *priv = fb->dev->dev_private;
+ 	struct drm_gpuvm *vm = priv->kms->vm;
+ 	struct msm_framebuffer *msm_fb = to_msm_framebuffer(fb);
+-	int ret, i, n = fb->format->num_planes;
+-
+-	if (needs_dirtyfb)
+-		refcount_inc(&msm_fb->dirtyfb);
++	int i, n = fb->format->num_planes;
++	int ret = 0;
+ 
+-	if (atomic_inc_return(&msm_fb->prepare_count) > 1)
+-		return 0;
++	mutex_lock(&msm_fb->prepare_lock);
++	if (msm_fb->prepare_count)
++		goto prepared;
+ 
+ 	for (i = 0; i < n; i++) {
+ 		msm_gem_vma_get(fb->obj[i]);
+ 		ret = msm_gem_get_and_pin_iova(fb->obj[i], vm, &msm_fb->iova[i]);
+ 		drm_dbg_state(fb->dev, "FB[%u]: iova[%d]: %08llx (%d)\n",
+ 			      fb->base.id, i, msm_fb->iova[i], ret);
+-		if (ret)
+-			return ret;
++		if (ret) {
++			msm_gem_vma_put(fb->obj[i]);
++			msm_framebuffer_unpin(msm_fb, i);
++			goto unlock;
++		}
+ 	}
+ 
+ 	if (scanout)
+ 		msm_framebuffer_retain_uke_vma(msm_fb);
+-	return 0;
++
++prepared:
++	msm_fb->prepare_count++;
++	if (needs_dirtyfb)
++		refcount_inc(&msm_fb->dirtyfb);
++unlock:
++	mutex_unlock(&msm_fb->prepare_lock);
++	return ret;
+ }
+ 
+ int msm_framebuffer_prepare(struct drm_framebuffer *fb, bool needs_dirtyfb)
+@@ -156,23 +181,17 @@ int msm_framebuffer_prepare_scanout(struct drm_framebuffer *fb,
+ 
+ void msm_framebuffer_cleanup(struct drm_framebuffer *fb, bool needed_dirtyfb)
+ {
+-	struct msm_drm_private *priv = fb->dev->dev_private;
+-	struct drm_gpuvm *vm = priv->kms->vm;
+ 	struct msm_framebuffer *msm_fb = to_msm_framebuffer(fb);
+-	int i, n = fb->format->num_planes;
+ 
++	mutex_lock(&msm_fb->prepare_lock);
++	if (WARN_ON(!msm_fb->prepare_count))
++		goto unlock;
+ 	if (needed_dirtyfb)
+ 		refcount_dec(&msm_fb->dirtyfb);
+-
+-	if (atomic_dec_return(&msm_fb->prepare_count))
+-		return;
+-
+-	memset(msm_fb->iova, 0, sizeof(msm_fb->iova));
+-
+-	for (i = 0; i < n; i++) {
+-		msm_gem_unpin_iova(fb->obj[i], vm);
+-		msm_gem_vma_put(fb->obj[i]);
+-	}
++	if (!--msm_fb->prepare_count)
++		msm_framebuffer_unpin(msm_fb, fb->format->num_planes);
++unlock:
++	mutex_unlock(&msm_fb->prepare_lock);
+ }
+ 
+ uint32_t msm_framebuffer_iova(struct drm_framebuffer *fb, int plane)
+@@ -257,14 +276,15 @@ msm_framebuffer_init(struct drm_device *dev, const struct drm_format_info *info,
+ 
+ 	drm_helper_mode_fill_fb_struct(dev, fb, info, mode_cmd);
+ 
++	mutex_init(&msm_fb->prepare_lock);
++	refcount_set(&msm_fb->dirtyfb, 1);
+ 	ret = drm_framebuffer_init(dev, fb, &msm_framebuffer_funcs);
+ 	if (ret) {
+ 		DRM_DEV_ERROR(dev->dev, "framebuffer init failed: %d\n", ret);
++		mutex_destroy(&msm_fb->prepare_lock);
+ 		goto fail;
+ 	}
+ 
+-	refcount_set(&msm_fb->dirtyfb, 1);
+-
+ 	drm_dbg_state(dev, "create: FB ID: %d (%p)\n", fb->base.id, fb);
+ 
+ 	return fb;

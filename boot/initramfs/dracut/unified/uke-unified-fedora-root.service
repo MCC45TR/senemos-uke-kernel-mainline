@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Record the mounted unified Fedora root
+DefaultDependencies=no
+After=uke-root-guard.service sysroot.mount
+Before=initrd-switch-root.target
+ConditionPathExists=/.uke-boot-selection
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/uke-observe-fedora-root

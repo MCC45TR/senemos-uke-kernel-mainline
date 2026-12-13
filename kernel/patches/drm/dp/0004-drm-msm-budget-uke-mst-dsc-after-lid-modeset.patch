@@ -1,0 +1,693 @@
+Subject: [PATCH] drm/msm: share Uke DSC blocks after the lid modeset
+
+Use the fitted Hall switch and the new DSI route to admit MST DSC.
+Select the minimum DSC block count across the link in the atomic transaction.
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index 80e726d..30a3141 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -25,6 +25,7 @@
+ #include <linux/soc/qcom/ubwc.h>
+ 
+ #include "msm_drv.h"
++#include "dp/dp_display.h"
+ #include "msm_mmu.h"
+ #include "msm_gem.h"
+ #include "disp/msm_disp_snapshot.h"
+@@ -454,6 +455,7 @@ static void dpu_kms_disable_commit(struct msm_kms *kms)
+ 
+ static int dpu_kms_check_mode_changed(struct msm_kms *kms, struct drm_atomic_commit *state)
+ {
++	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
+ 	struct drm_crtc_state *new_crtc_state;
+ 	struct drm_crtc_state *old_crtc_state;
+ 	struct drm_crtc *crtc;
+@@ -462,6 +464,15 @@ static int dpu_kms_check_mode_changed(struct msm_kms *kms, struct drm_atomic_com
+ 	for_each_oldnew_crtc_in_state(state, crtc, old_crtc_state, new_crtc_state, i)
+ 		dpu_crtc_check_mode_changed(old_crtc_state, new_crtc_state);
+ 
++	if (IS_ENABLED(CONFIG_DRM_MSM_DP) && dpu_kms->catalog == &dpu_sm7675_cfg) {
++		for (i = 0; i < ARRAY_SIZE(kms->dp); i++) {
++			int ret = msm_dp_mst_add_lid_affected(kms->dp[i], state);
++
++			if (ret)
++				return ret;
++		}
++	}
++
+ 	return 0;
+ }
+ 
+@@ -478,6 +489,17 @@ static int dpu_kms_prepare_resources(struct msm_kms *kms,
+ 	if (dpu_kms->catalog != &dpu_sm7675_cfg)
+ 		return 0;
+ 
++	if (IS_ENABLED(CONFIG_DRM_MSM_DP)) {
++		for (i = 0; i < ARRAY_SIZE(kms->dp); i++) {
++			int ret = msm_dp_mst_allocate_lid_payloads(kms->dp[i], state,
++					dpu_kms->catalog->caps->max_mixer_width,
++					dpu_kms->catalog->dsc_count);
++
++			if (ret)
++				return ret;
++		}
++	}
++
+ 	for_each_new_crtc_in_state(state, crtc, crtc_state, i)
+ 		reassign |= crtc_state->mode_changed || crtc_state->connectors_changed;
+ 	if (!reassign)
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index cbd2b07..b5b0c69 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -8,6 +8,7 @@
+ #include <linux/uaccess.h>
+ #include <linux/debugfs.h>
+ #include <linux/component.h>
++#include <linux/input.h>
+ #include <linux/of_irq.h>
+ #include <linux/phy/phy.h>
+ #include <linux/delay.h>
+@@ -70,6 +71,10 @@ struct msm_dp_display_private {
+ 	bool dsc_policy_changed;
+ 	bool dsc_control_bound;
+ 	struct delayed_work dsc_health_work;
++	struct input_handler lid_handler;
++	struct input_handle lid_handle;
++	struct work_struct lid_modes_work;
++	bool lid_handler_registered;
+ 
+ 	struct mutex plugged_lock;
+ 	struct mutex cec_lock;
+@@ -229,6 +234,83 @@ void msm_dp_display_signal_audio_complete(struct msm_dp *msm_dp_display)
+ 	complete_all(&dp->audio_comp);
+ }
+ 
++static void msm_dp_lid_modes_work(struct work_struct *work)
++{
++	struct msm_dp_display_private *dp = container_of(work, typeof(*dp), lid_modes_work);
++	struct drm_device *drm = READ_ONCE(dp->drm_dev);
++
++	if (drm && READ_ONCE(drm->registered) && READ_ONCE(dp->msm_dp_display.mst_active))
++		drm_kms_helper_hotplug_event(drm);
++}
++
++static void msm_dp_set_lid_closed(struct msm_dp_display_private *dp, bool closed)
++{
++	if (READ_ONCE(dp->msm_dp_display.mst_lid_closed) == closed)
++		return;
++	WRITE_ONCE(dp->msm_dp_display.mst_lid_closed, closed);
++	schedule_work(&dp->lid_modes_work);
++}
++
++static void msm_dp_lid_event(struct input_handle *handle, unsigned int type,
++			     unsigned int code, int value)
++{
++	if (type == EV_SW && code == SW_LID)
++		msm_dp_set_lid_closed(handle->private, value != 0);
++}
++
++static int msm_dp_lid_connect(struct input_handler *handler, struct input_dev *input,
++			      const struct input_device_id *id)
++{
++	struct msm_dp_display_private *dp = container_of(handler, typeof(*dp), lid_handler);
++	struct input_handle *handle = &dp->lid_handle;
++	struct device *parent = input->dev.parent;
++	int ret;
++
++	if (!parent || !of_device_is_compatible(parent->of_node, "qcom,smp2p-switch") ||
++	    !of_node_name_eq(parent->of_node, "hall-lid") || handle->dev)
++		return -ENODEV;
++
++	handle->dev = input;
++	handle->handler = handler;
++	handle->private = dp;
++	handle->name = handler->name;
++	ret = input_register_handle(handle);
++	if (ret)
++		goto failed;
++	ret = input_open_device(handle);
++	if (ret) {
++		input_unregister_handle(handle);
++		goto failed;
++	}
++
++	scoped_guard(spinlock_irq, &input->event_lock)
++		msm_dp_set_lid_closed(dp, test_bit(SW_LID, input->sw));
++	return 0;
++
++failed:
++	handle->dev = NULL;
++	return ret;
++}
++
++static void msm_dp_lid_disconnect(struct input_handle *handle)
++{
++	struct msm_dp_display_private *dp = handle->private;
++
++	input_close_device(handle);
++	input_unregister_handle(handle);
++	handle->dev = NULL;
++	msm_dp_set_lid_closed(dp, false);
++}
++
++static const struct input_device_id msm_dp_lid_ids[] = {
++	{
++		.flags = INPUT_DEVICE_ID_MATCH_EVBIT | INPUT_DEVICE_ID_MATCH_SWBIT,
++		.evbit = { BIT_MASK(EV_SW) },
++		.swbit = { BIT_MASK(SW_LID) },
++	},
++	{}
++};
++
+ static int msm_dp_display_bind(struct device *dev, struct device *master,
+ 			   void *data)
+ {
+@@ -250,6 +332,19 @@ static int msm_dp_display_bind(struct device *dev, struct device *master,
+ 
+ 	scoped_guard(mutex, &dp->plugged_lock)
+ 		dp->dsc_control_bound = true;
++	if (IS_ENABLED(CONFIG_INPUT) && of_machine_is_compatible("xiaomi,uke") &&
++	    of_device_is_compatible(dev->of_node, "qcom,sm7675-dp")) {
++		struct input_handler *handler = &dp->lid_handler;
++
++		INIT_WORK(&dp->lid_modes_work, msm_dp_lid_modes_work);
++		handler->name = "msm-dp-uke-lid";
++		handler->id_table = msm_dp_lid_ids;
++		handler->event = msm_dp_lid_event;
++		handler->connect = msm_dp_lid_connect;
++		handler->disconnect = msm_dp_lid_disconnect;
++		dp->lid_handler_registered = !input_register_handler(handler);
++		dp->msm_dp_display.mst_lid_policy = true;
++	}
+ 	return 0;
+ end:
+ 	return rc;
+@@ -261,6 +356,11 @@ static void msm_dp_display_unbind(struct device *dev, struct device *master,
+ 	struct msm_dp_display_private *dp = dev_get_dp_display_private(dev);
+ 	struct msm_drm_private *priv = dev_get_drvdata(master);
+ 
++	if (dp->lid_handler_registered) {
++		input_unregister_handler(&dp->lid_handler);
++		cancel_work_sync(&dp->lid_modes_work);
++		dp->lid_handler_registered = false;
++	}
+ 	scoped_guard(mutex, &dp->plugged_lock) {
+ 		dp->dsc_control_bound = false;
+ 		dp->dsc_policy_changed = false;
+@@ -324,10 +424,12 @@ static int msm_dp_display_mst_enable(struct msm_dp_display_private *dp)
+ 		return ret;
+ 	}
+ 
+-	/* Explicit trial mode, selected before connecting a DSC-capable dock. */
++	/* Learn capability at discovery. The atomic transaction owns FEC use. */
+ 	msm_dp->mst_fec_cap = 0;
+ 	if (of_device_is_compatible(msm_dp->pdev->dev.of_node, "qcom,sm7675-dp") &&
+-	    dp->wide_bus_supported && READ_ONCE(dp->panel->dsc_force) &&
++	    dp->wide_bus_supported &&
++	    (msm_dp->mst_lid_policy ? READ_ONCE(dp->panel->dsc_requested) :
++				     READ_ONCE(dp->panel->dsc_force)) &&
+ 	    (dp->panel->fec_cap & DP_FEC_CAPABLE))
+ 		msm_dp->mst_fec_cap = dp->panel->fec_cap;
+ 	msm_dp->mst_active = true;
+@@ -960,7 +1062,7 @@ failed:
+ 
+ static int msm_dp_display_enable(struct msm_dp_display_private *dp,
+ 				 struct msm_dp_panel *msm_dp_panel,
+-				 const struct msm_dp_bridge_state *state)
++				 const struct msm_dp_bridge_state *state, u8 mst_fec)
+ {
+ 	int rc = 0;
+ 	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
+@@ -969,7 +1071,7 @@ static int msm_dp_display_enable(struct msm_dp_display_private *dp,
+ 	if (msm_dp_panel->stream_active)
+ 		return 0;
+ 	rc = msm_dp_ctrl_on_stream(dp->ctrl, msm_dp_panel, state, msm_dp_display->mst_active,
+-				   msm_dp_display->mst_active ? msm_dp_display->mst_fec_cap : 0);
++				   mst_fec);
+ 	if (!rc) {
+ 		msm_dp_panel->stream_active = true;
+ 		msm_dp_display->active_stream_cnt++;
+@@ -2361,7 +2463,7 @@ void msm_dp_display_atomic_enable(struct msm_dp *msm_dp_display,
+ 		goto failed;
+ 	}
+ 
+-	rc = msm_dp_display_enable(dp, dp->panel, color);
++	rc = msm_dp_display_enable(dp, dp->panel, color, 0);
+ 	if (rc) {
+ 		DRM_ERROR("DP display enable failed, rc=%d\n", rc);
+ 		goto failed;
+@@ -2389,7 +2491,7 @@ failed:
+ }
+ 
+ int msm_dp_display_enable_helper(struct msm_dp *msm_dp_display,
+-				  struct msm_dp_panel *msm_dp_panel)
++				  struct msm_dp_panel *msm_dp_panel, u8 fec)
+ {
+ 	struct msm_dp_display_private *dp =
+ 		container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
+@@ -2397,7 +2499,7 @@ int msm_dp_display_enable_helper(struct msm_dp *msm_dp_display,
+ 
+ 	if (!msm_dp_display->link_ready)
+ 		return -EIO;
+-	ret = msm_dp_display_enable(dp, msm_dp_panel, NULL);
++	ret = msm_dp_display_enable(dp, msm_dp_panel, NULL, fec);
+ 	if (ret) {
+ 		drm_err(dp->drm_dev, "MST stream enable failed: %d\n", ret);
+ 		return ret;
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.h b/drivers/gpu/drm/msm/dp/dp_display.h
+index 8e5d0aa..2dd129e 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.h
++++ b/drivers/gpu/drm/msm/dp/dp_display.h
+@@ -22,6 +22,8 @@ struct msm_dp {
+ 	bool mst_active;
+ 	/* Sampled on MST discovery, before any payload is active. */
+ 	u8 mst_fec_cap;
++	bool mst_lid_policy;
++	bool mst_lid_closed;
+ 	bool link_ready;
+ 	unsigned int connector_type;
+ 	bool is_edp;
+@@ -51,7 +53,7 @@ enum drm_mode_status msm_dp_display_mode_valid(struct msm_dp *dp,
+ int msm_dp_display_set_stream_info(struct msm_dp *msm_dp_display, struct msm_dp_panel *panel,
+ 				   u32 start_slot, u32 num_slots, u32 pbn);
+ int msm_dp_display_enable_helper(struct msm_dp *msm_dp_display,
+-				  struct msm_dp_panel *msm_dp_panel);
++				  struct msm_dp_panel *msm_dp_panel, u8 fec);
+ int msm_dp_display_mst_send_act(struct msm_dp *msm_dp_display, struct msm_dp_panel *panel);
+ void msm_dp_display_disable_helper(struct msm_dp *msm_dp_display,
+ 				   struct msm_dp_panel *msm_dp_panel);
+@@ -64,6 +66,9 @@ int msm_dp_display_set_mode_helper(struct msm_dp *msm_dp_display,
+ int msm_dp_display_prepare_link(struct msm_dp *msm_dp_display);
+ struct drm_dsc_config *msm_dp_mst_get_dsc_config(struct msm_dp *dp,
+ 				struct drm_encoder *encoder, struct drm_atomic_commit *state);
++int msm_dp_mst_add_lid_affected(struct msm_dp *dp, struct drm_atomic_commit *state);
++int msm_dp_mst_allocate_lid_payloads(struct msm_dp *dp, struct drm_atomic_commit *state,
++				     unsigned int mixer_width, unsigned int dsc_count);
+ void msm_dp_display_unprepare(struct msm_dp *dp);
+ void msm_dp_display_set_link_failure(struct msm_dp *dp, bool failed);
+ 
+diff --git a/drivers/gpu/drm/msm/dp/dp_mst_drm.c b/drivers/gpu/drm/msm/dp/dp_mst_drm.c
+index d28278b..7654cba 100644
+--- a/drivers/gpu/drm/msm/dp/dp_mst_drm.c
++++ b/drivers/gpu/drm/msm/dp/dp_mst_drm.c
+@@ -6,6 +6,7 @@
+ #include <drm/drm_edid.h>
+ #include <drm/drm_fixed.h>
+ #include <drm/drm_atomic_helper.h>
++#include <drm/drm_modeset_lock.h>
+ #include <drm/display/drm_dp_mst_helper.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/debugfs.h>
+@@ -38,6 +39,7 @@ struct msm_dp_mst_connector_state {
+ 	unsigned int bpp;
+ 	struct msm_dp_dsc_config dsc;
+ 	struct drm_dp_aux *dsc_aux;
++	u8 fec;
+ };
+ 
+ #define to_mst_state(x) container_of(x, struct msm_dp_mst_connector_state, base)
+@@ -228,6 +230,7 @@ static void msm_dp_mst_probe_dsc(struct msm_dp_mst_connector *conn, bool connect
+ 	u8 caps[DP_DSC_RECEIVER_CAP_SIZE];
+ 
+ 	if (connected && READ_ONCE(mst->msm_dp->mst_fec_cap) &&
++	    (!mst->msm_dp->mst_lid_policy || READ_ONCE(mst->msm_dp->mst_lid_closed)) &&
+ 	    pm_runtime_resume_and_get(dev) >= 0) {
+ 		aux = drm_dp_mst_dsc_aux_for_port(port);
+ 		/* Only accept a leaf or the physical branch, with no passthrough hop. */
+@@ -351,6 +354,7 @@ static enum drm_mode_status msm_dp_mst_connector_mode_valid(struct drm_connector
+ 	const struct drm_display_info *info = &connector->display_info;
+ 	struct msm_dp_dsc_config dsc;
+ 	struct drm_dp_aux *aux;
++	bool automatic = mst->msm_dp->mst_lid_policy;
+ 
+ 	if (drm_connector_is_unregistered(connector))
+ 		return MODE_OK;
+@@ -359,8 +363,10 @@ static enum drm_mode_status msm_dp_mst_connector_mode_valid(struct drm_connector
+ 
+ 	/* Advertise only modes feasible at the same SDR floor as atomic_check. */
+ 	if (msm_dp_mst_select_bpp(info, 8, mode, &mst->link->link_caps,
+-				  mst_conn->mst_port->full_pbn, READ_ONCE(mst->msm_dp->mst_fec_cap), NULL) < 0) {
+-		if (msm_dp_mst_prepare_dsc(mst_conn, mode, &dsc, &aux) > 0)
++				  mst_conn->mst_port->full_pbn,
++				  !automatic && READ_ONCE(mst->msm_dp->mst_fec_cap), NULL) < 0) {
++		if ((!automatic || READ_ONCE(mst->msm_dp->mst_lid_closed)) &&
++		    msm_dp_mst_prepare_dsc(mst_conn, mode, &dsc, &aux) > 0)
+ 			return MODE_OK;
+ 		return MODE_CLOCK_HIGH;
+ 	}
+@@ -535,7 +541,9 @@ int msm_dp_mst_stream_enable(struct drm_encoder *encoder,
+ 		return -EBUSY;
+ 	drm_connector_get(connector);
+ 	panel->connector = connector;
+-	if (conn_state->dsc_aux && !READ_ONCE(dp_display->mst_fec_cap)) {
++	if ((conn_state->fec && !READ_ONCE(dp_display->mst_fec_cap)) ||
++	    (conn_state->dsc_aux && dp_display->mst_lid_policy &&
++	     !READ_ONCE(dp_display->mst_lid_closed))) {
+ 		rc = -EAGAIN;
+ 		goto failed;
+ 	}
+@@ -576,8 +584,8 @@ int msm_dp_mst_stream_enable(struct drm_encoder *encoder,
+ 		    panel->stream_id, payload->vc_start_slot,
+ 		    payload->time_slots, payload->pbn);
+ 
+-	trial_stream |= !!READ_ONCE(dp_display->mst_fec_cap);
+-	rc = msm_dp_display_enable_helper(dp_display, panel);
++	trial_stream |= !!conn_state->fec;
++	rc = msm_dp_display_enable_helper(dp_display, panel, conn_state->fec);
+ 	if (rc)
+ 		goto failed;
+ 
+@@ -697,6 +705,8 @@ int msm_dp_mst_stream_atomic_check(struct drm_encoder *enc,
+ 		return 0;
+ 	if (conn_state->hdr_output_metadata || conn_state->colorspace)
+ 		return -EOPNOTSUPP;
++	if (mst->msm_dp->mst_lid_policy)
++		return 0;
+ 	bpp = msm_dp_mst_select_bpp(&conn_state->connector->display_info,
+ 				    conn_state->max_requested_bpc ?: 8,
+ 				    mode,
+@@ -736,6 +746,7 @@ int msm_dp_mst_stream_atomic_check(struct drm_encoder *enc,
+ 
+ 	/* The global DRM MST check still enforces aggregate topology bandwidth. */
+ 	stream->bpp = bpp;
++	stream->fec = READ_ONCE(mst->msm_dp->mst_fec_cap);
+ 	stream->dsc_aux = aux;
+ 	if (aux)
+ 		stream->dsc = dsc;
+@@ -744,6 +755,314 @@ int msm_dp_mst_stream_atomic_check(struct drm_encoder *enc,
+ 	return 0;
+ }
+ 
++static bool msm_dp_mst_atomic_modes_changed(struct drm_atomic_commit *state,
++					     struct msm_dp_mst *mst)
++{
++	struct drm_connector_state *old_conn, *new_conn;
++	struct drm_crtc_state *old_crtc, *new_crtc;
++	struct drm_connector *conn;
++	struct drm_crtc *crtc;
++	int i;
++
++	for_each_oldnew_crtc_in_state(state, crtc, old_crtc, new_crtc, i)
++		if (old_crtc->enable != new_crtc->enable || new_crtc->mode_changed ||
++		    new_crtc->connectors_changed || !drm_mode_equal(&old_crtc->mode, &new_crtc->mode))
++			return true;
++
++	for_each_oldnew_connector_in_state(state, conn, old_conn, new_conn, i) {
++		if (conn->connector_type != DRM_MODE_CONNECTOR_DSI &&
++		    (conn->funcs != &msm_dp_drm_mst_connector_funcs ||
++		     to_dp_mst_connector(conn)->dp_mst != mst))
++			continue;
++		if (old_conn->crtc != new_conn->crtc ||
++		    old_conn->max_requested_bpc != new_conn->max_requested_bpc ||
++		    old_conn->color_format != new_conn->color_format)
++			return true;
++	}
++	return false;
++}
++
++int msm_dp_mst_add_lid_affected(struct msm_dp *dp, struct drm_atomic_commit *state)
++{
++	struct msm_dp_mst *mst;
++	struct drm_connector_list_iter iter;
++	struct drm_connector *conn;
++	int ret;
++
++	if (!dp || !dp->mst_lid_policy || !READ_ONCE(dp->mst_active))
++		return 0;
++	mst = dp->msm_dp_mst;
++	if (!msm_dp_mst_atomic_modes_changed(state, mst))
++		return 0;
++
++	/*
++	 * A change to FEC or the allocation of one stream can change the
++	 * other stream's PBN. Include both before the modeset helper prepares
++	 * routing, old payloads, bridges and atomic commit dependencies.
++	 */
++	ret = drm_modeset_lock(&state->dev->mode_config.connection_mutex, state->acquire_ctx);
++	if (ret)
++		return ret;
++
++	drm_connector_list_iter_begin(state->dev, &iter);
++	drm_for_each_connector_iter(conn, &iter) {
++		struct drm_connector_state *conn_state;
++		struct drm_crtc_state *crtc_state;
++
++		if (conn->funcs != &msm_dp_drm_mst_connector_funcs ||
++		    to_dp_mst_connector(conn)->dp_mst != mst)
++			continue;
++		conn_state = drm_atomic_get_new_connector_state(state, conn) ?: conn->state;
++		if (!conn_state || !conn_state->crtc)
++			continue;
++		conn_state = drm_atomic_get_connector_state(state, conn);
++		if (IS_ERR(conn_state)) {
++			ret = PTR_ERR(conn_state);
++			break;
++		}
++		crtc_state = drm_atomic_get_crtc_state(state, conn_state->crtc);
++		if (IS_ERR(crtc_state)) {
++			ret = PTR_ERR(crtc_state);
++			break;
++		}
++		crtc_state->mode_changed = true;
++	}
++	drm_connector_list_iter_end(&iter);
++	return ret;
++}
++
++static bool msm_dp_mst_lid_allows_dsc(struct msm_dp *dp, struct drm_atomic_commit *state)
++{
++	struct drm_connector_list_iter iter;
++	struct drm_connector *conn;
++	bool panel_found = false;
++
++	if (!READ_ONCE(dp->mst_lid_closed))
++		return false;
++
++	/* An inactive CRTC with a DSI connector still owns its mode and blocks. */
++	drm_connector_list_iter_begin(state->dev, &iter);
++	drm_for_each_connector_iter(conn, &iter) {
++		struct drm_connector_state *conn_state;
++
++		if (conn->connector_type != DRM_MODE_CONNECTOR_DSI)
++			continue;
++		conn_state = drm_atomic_get_new_connector_state(state, conn) ?: conn->state;
++		if (!conn_state || conn_state->crtc) {
++			panel_found = false;
++			break;
++		}
++		panel_found = true;
++	}
++	drm_connector_list_iter_end(&iter);
++	return panel_found;
++}
++
++enum msm_dp_mst_lid_format {
++	MSM_DP_MST_RAW,
++	MSM_DP_MST_RAW_FEC,
++	MSM_DP_MST_DSC,
++	MSM_DP_MST_FORMATS,
++};
++
++struct msm_dp_mst_lid_stream {
++	struct msm_dp_mst_connector *conn;
++	struct msm_dp_mst_connector_state *state;
++	const struct drm_display_mode *mode;
++	struct msm_dp_dsc_config dsc;
++	struct drm_dp_aux *aux;
++	int bpp[MSM_DP_MST_FORMATS];
++	int pbn[MSM_DP_MST_FORMATS];
++	unsigned int blocks;
++};
++
++static enum msm_dp_mst_lid_format msm_dp_mst_lid_format(unsigned int mask,
++							unsigned int stream)
++{
++	if (!mask)
++		return MSM_DP_MST_RAW;
++	return mask & BIT(stream) ? MSM_DP_MST_DSC : MSM_DP_MST_RAW_FEC;
++}
++
++static int msm_dp_mst_lid_cost(const struct msm_dp_mst_lid_stream *streams,
++			       unsigned int count, unsigned int mask, fixed20_12 pbn_div)
++{
++	unsigned int blocks = 0, slots = 0, i;
++
++	for (i = 0; i < count; i++) {
++		enum msm_dp_mst_lid_format format = msm_dp_mst_lid_format(mask, i);
++
++		if (streams[i].pbn[format] <= 0)
++			return -ENOSPC;
++		slots += DIV_ROUND_UP(dfixed_const(streams[i].pbn[format]), pbn_div.full);
++		if (format == MSM_DP_MST_DSC)
++			blocks += streams[i].blocks;
++	}
++	return slots > MSM_DP_MST_8B10B_PAYLOAD_SLOTS ? -ENOSPC : (int)blocks;
++}
++
++static unsigned int msm_dp_mst_lid_dsc_choice(const struct msm_dp_mst_lid_stream *streams,
++					      unsigned int count, fixed20_12 pbn_div,
++					      unsigned int dsc_count, unsigned int attempted)
++{
++	unsigned int best = 0, mask;
++	int best_cost = dsc_count + 1;
++
++	for (mask = 1; mask < BIT(count); mask++) {
++		int cost;
++
++		if (attempted & BIT(mask))
++			continue;
++		cost = msm_dp_mst_lid_cost(streams, count, mask, pbn_div);
++		if (cost > 0 && cost < best_cost) {
++			best_cost = cost;
++			best = mask;
++		}
++	}
++	return best;
++}
++
++static void msm_dp_mst_lid_raw_format(struct msm_dp_mst_lid_stream *stream,
++				      const struct msm_dp_link_info *caps, bool fec)
++{
++	enum msm_dp_mst_lid_format format = fec ? MSM_DP_MST_RAW_FEC : MSM_DP_MST_RAW;
++	struct drm_connector_state *conn_state = &stream->state->base;
++	int bpp;
++
++	bpp = msm_dp_mst_select_bpp(&stream->conn->connector.display_info,
++				    conn_state->max_requested_bpc ?: 8, stream->mode, caps,
++				    READ_ONCE(stream->conn->mst_port->full_pbn), fec, NULL);
++	if (bpp <= 0)
++		return;
++	stream->bpp[format] = bpp;
++	stream->pbn[format] = msm_dp_mst_payload_pbn(stream->mode, bpp << 4, 0,
++						     READ_ONCE(caps->num_lanes), fec);
++}
++
++static int msm_dp_mst_lid_apply(struct msm_dp_mst *mst, struct drm_atomic_commit *commit,
++				struct drm_dp_mst_topology_state *topology,
++				struct msm_dp_mst_lid_stream *streams,
++				unsigned int count, unsigned int mask, u8 fec)
++{
++	struct drm_dp_mst_port *failing_port;
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < count; i++) {
++		enum msm_dp_mst_lid_format format = msm_dp_mst_lid_format(mask, i);
++		struct drm_dp_mst_port *port = streams[i].conn->mst_port;
++		struct drm_dp_mst_atomic_payload *payload;
++
++		ret = drm_dp_atomic_find_time_slots(commit, &mst->mst_mgr, port,
++						    streams[i].pbn[format]);
++		if (ret < 0)
++			return ret;
++		payload = drm_atomic_get_mst_payload_state(topology, port);
++		if (WARN_ON_ONCE(!payload))
++			return -EINVAL;
++		payload->dsc_enabled = format == MSM_DP_MST_DSC;
++	}
++
++	ret = drm_dp_mst_atomic_check_mgr(commit, &mst->mst_mgr, topology, &failing_port);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < count; i++) {
++		enum msm_dp_mst_lid_format format = msm_dp_mst_lid_format(mask, i);
++		struct msm_dp_mst_connector_state *state = streams[i].state;
++
++		state->bpp = streams[i].bpp[format];
++		state->fec = mask ? fec : 0;
++		if (format == MSM_DP_MST_DSC) {
++			state->dsc = streams[i].dsc;
++			state->dsc_aux = streams[i].aux;
++		} else {
++			memset(&state->dsc, 0, sizeof(state->dsc));
++			state->dsc_aux = NULL;
++		}
++	}
++	return 0;
++}
++
++int msm_dp_mst_allocate_lid_payloads(struct msm_dp *dp, struct drm_atomic_commit *state,
++				     unsigned int mixer_width, unsigned int dsc_count)
++{
++	struct msm_dp_mst_lid_stream streams[2] = {};
++	struct drm_dp_mst_topology_state *topology;
++	struct drm_connector_state *conn_state;
++	struct drm_connector *conn;
++	struct msm_dp_mst *mst;
++	fixed20_12 pbn_div;
++	unsigned int count = 0, mask, stream_index, attempted = 0;
++	bool changed = false;
++	int i, ret;
++	u8 fec;
++
++	if (!dp || !dp->mst_lid_policy || !READ_ONCE(dp->mst_active))
++		return 0;
++	mst = dp->msm_dp_mst;
++
++	for_each_new_connector_in_state(state, conn, conn_state, i) {
++		struct drm_crtc_state *crtc_state;
++		struct msm_dp_mst_lid_stream *stream;
++
++		if (!conn_state->crtc || conn->funcs != &msm_dp_drm_mst_connector_funcs ||
++		    to_dp_mst_connector(conn)->dp_mst != mst)
++			continue;
++		crtc_state = drm_atomic_get_new_crtc_state(state, conn_state->crtc);
++		if (!crtc_state)
++			continue;
++		changed |= crtc_state->mode_changed || crtc_state->connectors_changed;
++		if (count == ARRAY_SIZE(streams))
++			return -ENOSPC;
++		stream = &streams[count++];
++		stream->conn = to_dp_mst_connector(conn);
++		stream->state = to_mst_state(conn_state);
++		stream->mode = &crtc_state->adjusted_mode;
++	}
++	if (!changed || !count)
++		return 0;
++
++	pbn_div = drm_dp_get_vc_payload_bw(READ_ONCE(mst->link->link_caps.rate),
++					   READ_ONCE(mst->link->link_caps.num_lanes));
++	if (!pbn_div.full)
++		return -ENOLINK;
++	topology = drm_atomic_get_mst_topology_state(state, &mst->mst_mgr);
++	if (IS_ERR(topology))
++		return PTR_ERR(topology);
++	topology->pbn_div = pbn_div;
++
++	for (stream_index = 0; stream_index < count; stream_index++)
++		msm_dp_mst_lid_raw_format(&streams[stream_index], &mst->link->link_caps, false);
++	if (msm_dp_mst_lid_cost(streams, count, 0, pbn_div) == 0) {
++		ret = msm_dp_mst_lid_apply(mst, state, topology, streams, count, 0, 0);
++		if (ret != -ENOSPC)
++			return ret;
++	}
++
++	fec = READ_ONCE(dp->mst_fec_cap);
++	if (!fec || !msm_dp_mst_lid_allows_dsc(dp, state))
++		return -ENOSPC;
++
++	for (stream_index = 0; stream_index < count; stream_index++) {
++		struct msm_dp_mst_lid_stream *stream = &streams[stream_index];
++
++		msm_dp_mst_lid_raw_format(stream, &mst->link->link_caps, true);
++		stream->pbn[MSM_DP_MST_DSC] = msm_dp_mst_prepare_dsc(stream->conn, stream->mode,
++								    &stream->dsc, &stream->aux);
++		stream->bpp[MSM_DP_MST_DSC] = 24;
++		stream->blocks = stream->mode->hdisplay > mixer_width ? 2 : 1;
++	}
++
++	while ((mask = msm_dp_mst_lid_dsc_choice(streams, count, pbn_div, dsc_count, attempted))) {
++		ret = msm_dp_mst_lid_apply(mst, state, topology, streams, count, mask, fec);
++		if (ret != -ENOSPC)
++			return ret;
++		attempted |= BIT(mask);
++	}
++	return -ENOSPC;
++}
++
+ int msm_dp_mst_attach_encoder(struct msm_dp *dp_display, unsigned int stream_id,
+ 			      struct drm_encoder *encoder)
+ {

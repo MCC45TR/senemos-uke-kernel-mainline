@@ -1,0 +1,8 @@
+[Unit]
+Description=Senemos PC installation GPT write
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+ConditionKernelCommandLine=senemos.boot=provision-write-v1
+Requires=systemd-udev-trigger.service uke-provision-write.service
+After=systemd-udev-trigger.service
+Conflicts=sysroot.mount initrd-root-fs.target initrd-switch-root.target

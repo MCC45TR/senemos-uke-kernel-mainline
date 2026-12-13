@@ -1,0 +1,315 @@
+diff --git a/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-manual-pair b/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-manual-pair
+new file mode 100644
+index 0000000..5df6afd
+--- /dev/null
++++ b/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-manual-pair
+@@ -0,0 +1,24 @@
++What:		/sys/bus/auxiliary/devices/*/uke_charge_manual_pair
++Date:		December 2026
++Contact:	Senemos Maintainers
++Description:
++		O82 firmware-owned paired SOC settings. Privileged read returns
++		1 when the driver exposes the operation and its earlier delivery
++		is determinate. A write requires CAP_SYS_ADMIN and two unsigned
++		decimal numbers separated by whitespace. Start must be 50–95
++		and stop 55–100. Start must be less than stop.
++
++		The client must match the fitted ADSP firmware contract. The
++		driver requires the existing threshold feature enabled, a
++		present authenticated pack in good health, no reported connector
++		short, no latched fault and an unchanged source and firmware
++		instance. It sends one threshold-only request with the feature
++		enabled, verifies its result and reads back the exact pair.
++		There is no replay after an uncertain result.
++
++		Threshold application leaves the OEM electrical protections
++		under firmware control. It does not acquire the general charge
++		lease, change current/voltage, clear faults, suspend input,
++		or configure any detector. Success confirms the firmware
++		settings. It does not report physical cutoff or retention
++		after power loss.
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index a3616f9..6ce9f9b 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -484,6 +484,12 @@ struct qcom_battmgr {
+ 		s32 measured_temperature, measured_current;
+ 		struct qcom_battmgr_uke_current_band bands[8];
+ 	} control;
++	struct {
++		u64 began_ns;
++		u32 generation, firmware, source, settings;
++		u32 start, end;
++		bool armed, uncertain;
++	} manual_pair;
+ 	struct {
+ 		u64 received_ns, dry_since_ns, dry_last_ns, inhibit_readback_ns;
+ 		u32 generation, firmware, source, enabled, moisture, dry_samples, faults;
+@@ -579,6 +585,29 @@ static bool qcom_battmgr_uke_oem_status_property(u32 property)
+ 	}
+ }
+ 
++/* Called with the transaction lock held immediately before sending. */
++static bool qcom_battmgr_uke_manual_pair_matches(struct qcom_battmgr *battmgr,
++					const struct qcom_battmgr_charge_ctrl_request *msg)
++{
++	struct qcom_battmgr_uke_transaction *tx = &battmgr->transaction;
++	u64 now = ktime_get_boottime_ns();
++	u32 delta = battmgr->manual_pair.end - battmgr->manual_pair.start;
++
++	return battmgr->manual_pair.armed &&
++		battmgr->manual_pair.generation == tx->generation &&
++		battmgr->manual_pair.firmware == tx->firmware_generation &&
++		battmgr->manual_pair.source == tx->source_generation &&
++		battmgr->manual_pair.settings == tx->settings_generation &&
++		now >= battmgr->manual_pair.began_ns &&
++		now - battmgr->manual_pair.began_ns <= 5ULL * NSEC_PER_SEC &&
++		!battmgr->protection.wet_latched && !battmgr->protection.faults &&
++		le32_to_cpu(msg->hdr.owner) == PMIC_GLINK_OWNER_BATTMGR &&
++		le32_to_cpu(msg->hdr.type) == PMIC_GLINK_REQ_RESP &&
++		le32_to_cpu(msg->enable) == 1 &&
++		le32_to_cpu(msg->target_soc) == battmgr->manual_pair.end &&
++		le32_to_cpu(msg->delta_soc) == delta;
++}
++
+ static int qcom_battmgr_uke_request(struct qcom_battmgr *battmgr, void *data, size_t len,
+ 				    bool observe_fcc)
+ {
+@@ -589,7 +618,7 @@ static int qcom_battmgr_uke_request(struct qcom_battmgr *battmgr, void *data, si
+ 	unsigned long flags, left, now;
+ 	u32 generation, opcode = le32_to_cpu(hdr->opcode);
+ 	bool shutdown = opcode == BATTMGR_SHUTDOWN_REQUEST;
+-	bool preconfigured_enable, oem_status = false, timed_out = false;
++	bool admitted_one_shot, oem_status = false, timed_out = false;
+ 	int ret;
+ 
+ 	lockdep_assert_held(&battmgr->lock);
+@@ -678,6 +707,12 @@ static int qcom_battmgr_uke_request(struct qcom_battmgr *battmgr, void *data, si
+ 			ret = -EINVAL;
+ 			goto out_unlock;
+ 		}
++		if (battmgr->manual_pair.armed &&
++		    (opcode != BATTMGR_CHG_CTRL_LIMIT_EN ||
++		     !qcom_battmgr_uke_manual_pair_matches(battmgr, limit))) {
++			ret = -ESTALE;
++			goto out_unlock;
++		}
+ 		/*
+ 		 * Notifications can invalidate the fixed-band observation
+ 		 * between preflight and arming this request.
+@@ -689,12 +724,12 @@ static int qcom_battmgr_uke_request(struct qcom_battmgr *battmgr, void *data, si
+ 			ret = -ESTALE;
+ 			goto out_unlock;
+ 		}
+-		preconfigured_enable = battmgr->control.preconfigured_enable &&
++		admitted_one_shot = battmgr->control.preconfigured_enable &&
+ 			battmgr->control.preconfigured_generation == tx->generation &&
+ 			opcode == BATTMGR_BAT_PROPERTY_SET &&
+ 			le32_to_cpu(request->property) == BATT_CHG_CTRL_EN + 1 &&
+ 			le32_to_cpu(request->value) == 1;
+-		preconfigured_enable |= battmgr->control.preconfigured_apply &&
++		admitted_one_shot |= battmgr->control.preconfigured_apply &&
+ 			battmgr->control.preconfigured_generation == tx->generation &&
+ 			le32_to_cpu(hdr->owner) == PMIC_GLINK_OWNER_BATTMGR &&
+ 			le32_to_cpu(hdr->type) == PMIC_GLINK_REQ_RESP &&
+@@ -702,18 +737,19 @@ static int qcom_battmgr_uke_request(struct qcom_battmgr *battmgr, void *data, si
+ 			le32_to_cpu(limit->enable) == 1 &&
+ 			le32_to_cpu(limit->target_soc) == 80 &&
+ 			le32_to_cpu(limit->delta_soc) == 10;
+-		if (!preconfigured_enable && !qcom_battmgr_uke_control_live(battmgr, true)) {
++		admitted_one_shot |= battmgr->manual_pair.armed;
++		if (!admitted_one_shot && !qcom_battmgr_uke_control_live(battmgr, true)) {
+ 			ret = -EACCES;
+ 			goto out_unlock;
+ 		}
+ 		/* A preceding guard must cover this exact lifecycle generation. */
+-		if (!preconfigured_enable && (!battmgr->control.measurement_ns ||
++		if (!admitted_one_shot && (!battmgr->control.measurement_ns ||
+ 		    battmgr->control.measurement_generation != tx->generation ||
+ 		    ktime_get_boottime_ns() - battmgr->control.measurement_ns > 5ULL * NSEC_PER_SEC)) {
+ 			ret = -ESTALE;
+ 			goto out_unlock;
+ 		}
+-		if (!preconfigured_enable && opcode == BATTMGR_BAT_PROPERTY_SET &&
++		if (!admitted_one_shot && opcode == BATTMGR_BAT_PROPERTY_SET &&
+ 		    !((battmgr->control.may_enable &&
+ 		       le32_to_cpu(request->property) == BATT_CHG_CTRL_EN + 1 &&
+ 		       le32_to_cpu(request->value) <= 1) ||
+@@ -2823,11 +2859,18 @@ static void qcom_battmgr_uke_callback(struct qcom_battmgr *battmgr,
+ 		bool fixed_probe = battmgr->control.preconfigured_apply &&
+ 			battmgr->control.preconfigured_limit_attempted &&
+ 			battmgr->control.preconfigured_generation == tx->generation;
++		size_t expected = battmgr->control.ack_bytes;
+ 
+-		if ((!fixed_probe && len != battmgr->control.ack_bytes) || len < sizeof(resp->hdr) ||
++		if (battmgr->manual_pair.armed)
++			expected = sizeof(resp->hdr) + sizeof(resp->intval.property);
++		else if (fixed_probe)
++			expected = len;
++		if (len != expected || len < sizeof(resp->hdr) ||
+ 		    len > sizeof(*resp)) {
+ 			battmgr->error = -EPROTO;
+ 			tx->desynced = true;
++		} else if (battmgr->manual_pair.armed && resp->intval.property) {
++			battmgr->error = -EREMOTEIO;
+ 		} else {
+ 			memcpy(&tx->response, resp, len);
+ 			tx->response_len = len;
+@@ -3162,6 +3205,149 @@ static int qcom_battmgr_uke_oem_status_read(struct qcom_battmgr *battmgr,
+ 	return ret;
+ }
+ 
++/* The vendor SOC setter leaves CV, charge current and port protection
++ * under firmware control. This operation requires an already active cap.
++ */
++static int qcom_battmgr_uke_manual_pair(struct qcom_battmgr *battmgr, u32 start, u32 end)
++{
++	const unsigned int props[] = { BATT_PRESENT, BATT_HEALTH };
++	struct qcom_battmgr_uke_transaction *tx = &battmgr->transaction;
++	struct qcom_battmgr_uke_settings before, after;
++	struct qcom_battmgr_uke_protection protection;
++	struct qcom_battmgr_charge_ctrl_request limit = {
++		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
++		.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
++		.hdr.opcode = cpu_to_le32(BATTMGR_CHG_CTRL_LIMIT_EN),
++		.enable = cpu_to_le32(1),
++		.target_soc = cpu_to_le32(end),
++		.delta_soc = cpu_to_le32(end - start),
++	};
++	u64 began = ktime_get_boottime_ns();
++	unsigned long flags;
++	unsigned int i;
++	u32 value;
++	int ret;
++
++	lockdep_assert_held(&battmgr->lock);
++	if (!IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_THRESHOLDS) ||
++	    battmgr->variant != QCOM_BATTMGR_UKE)
++		return -EOPNOTSUPP;
++	if (battmgr->manual_pair.uncertain || battmgr->control.preconfigured_uncertain ||
++	    battmgr->protection.inhibit_uncertain)
++		return -EUCLEAN;
++	if (battmgr->protection.wet_latched || battmgr->protection.faults)
++		return -EACCES;
++
++	ret = qcom_battmgr_uke_settings_read(battmgr, &before, true);
++	if (ret)
++		return ret;
++	if (!before.enabled)
++		return -EOPNOTSUPP;
++
++	for (i = 0; i < ARRAY_SIZE(props); i++) {
++		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
++						   props[i], 0);
++		if (ret)
++			return ret;
++	}
++	if (!battmgr->info.present || battmgr->status.health != POWER_SUPPLY_HEALTH_GOOD)
++		return -ERANGE;
++
++	ret = qcom_battmgr_uke_protection_read(battmgr, &protection);
++	if (ret)
++		return ret;
++	if (protection.moisture || battmgr->protection.wet_latched)
++		return -EACCES;
++	ret = qcom_battmgr_uke_oem_status_read(battmgr, UKE_INPUT_SUSPEND_GET,
++					     UKE_XM_CC_SHORT_VBUS, &value);
++	if (ret || value)
++		return ret ? ret : -EACCES;
++	ret = qcom_battmgr_uke_oem_status_read(battmgr, UKE_INPUT_SUSPEND_GET,
++					     UKE_XM_PACK_AUTHENTIC, &value);
++	if (ret || value != 1)
++		return ret ? ret : -EACCES;
++
++	spin_lock_irqsave(&tx->lock, flags);
++	if (!battmgr->service_up || tx->desynced || tx->suspended || tx->removing ||
++	    before.instance != tx->instance_ns || before.generation != tx->generation ||
++	    before.firmware != tx->firmware_generation || before.source != tx->source_generation ||
++	    before.settings_generation != tx->settings_generation) {
++		ret = -ESTALE;
++	} else if (qcom_battmgr_uke_control_live(battmgr, false)) {
++		ret = -EBUSY;
++	} else {
++		battmgr->manual_pair.began_ns = began;
++		battmgr->manual_pair.generation = before.generation;
++		battmgr->manual_pair.firmware = before.firmware;
++		battmgr->manual_pair.source = before.source;
++		battmgr->manual_pair.settings = before.settings_generation;
++		battmgr->manual_pair.start = start;
++		battmgr->manual_pair.end = end;
++		battmgr->manual_pair.armed = true;
++		WRITE_ONCE(battmgr->manual_pair.uncertain, true);
++		ret = 0;
++	}
++	spin_unlock_irqrestore(&tx->lock, flags);
++	if (ret)
++		return ret;
++
++	ret = qcom_battmgr_request(battmgr, &limit, sizeof(limit));
++	spin_lock_irqsave(&tx->lock, flags);
++	battmgr->manual_pair.armed = false;
++	spin_unlock_irqrestore(&tx->lock, flags);
++	if (ret)
++		return ret;
++
++	ret = qcom_battmgr_uke_settings_read(battmgr, &after, false);
++	if (ret)
++		return ret;
++	if (!after.enabled || after.start != start || after.end != end ||
++	    after.instance != before.instance || after.generation != before.generation ||
++	    after.firmware != before.firmware || after.source != before.source)
++		return -EREMOTEIO;
++
++	WRITE_ONCE(battmgr->manual_pair.uncertain, false);
++	return 0;
++}
++
++static ssize_t uke_charge_manual_pair_show(struct device *dev, struct device_attribute *attr,
++					   char *buf)
++{
++	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	return sysfs_emit(buf, "%d\n", IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_THRESHOLDS) &&
++			  battmgr->variant == QCOM_BATTMGR_UKE &&
++			  !READ_ONCE(battmgr->manual_pair.uncertain));
++}
++
++static ssize_t uke_charge_manual_pair_store(struct device *dev, struct device_attribute *attr,
++					    const char *buf, size_t count)
++{
++	struct qcom_battmgr *battmgr = dev_get_drvdata(dev);
++	char data[64], *word[2];
++	u32 start, end;
++	int ret;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	ret = qcom_battmgr_uke_control_words(buf, count, data, sizeof(data),
++					     word, ARRAY_SIZE(word));
++	if (ret || kstrtou32(word[0], 10, &start) || kstrtou32(word[1], 10, &end) ||
++	    start < CHARGE_CTRL_START_THR_MIN || start > CHARGE_CTRL_START_THR_MAX ||
++	    end < CHARGE_CTRL_END_THR_MIN || end > CHARGE_CTRL_END_THR_MAX || start >= end)
++		return -EINVAL;
++
++	mutex_lock(&battmgr->lock);
++	ret = qcom_battmgr_uke_manual_pair(battmgr, start, end);
++	mutex_unlock(&battmgr->lock);
++	if (!ret)
++		power_supply_changed(battmgr->bat_psy);
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_ADMIN_RW(uke_charge_manual_pair);
++
+ static ssize_t qcom_battmgr_uke_oem_status_show(struct device *dev,
+ 					       struct device_attribute *attr, char *buf)
+ {
+@@ -3262,6 +3448,7 @@ UKE_OEM_STATUS_ATTR(uke_oem_usb_typec_compliant_raw, BATTMGR_USB_PROPERTY_GET,
+ 
+ static struct attribute *qcom_battmgr_uke_attrs[] = {
+ #if IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_OEM_STATUS)
++	&dev_attr_uke_charge_manual_pair.attr,
+ 	&dev_attr_uke_oem_connector_temp_raw.attr.attr,
+ 	&dev_attr_uke_oem_connector_temp2_raw.attr.attr,
+ 	&dev_attr_uke_oem_pack_authentic.attr.attr,

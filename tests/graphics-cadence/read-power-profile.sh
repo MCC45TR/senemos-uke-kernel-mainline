@@ -1,14 +1,8 @@
-#!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-
-read_power_profile() {
-    local value
-
-    value=$(busctl --system get-property org.freedesktop.UPower.PowerProfiles \
-        /org/freedesktop/UPower/PowerProfiles org.freedesktop.UPower.PowerProfiles ActiveProfile) || return
-    if ! [[ $value =~ ^s\ \"(power-saver|balanced|performance)\"$ ]]; then
-        printf 'PowerProfiles returned an unknown active profile\n' >&2
-        return 65
-    fi
-    printf '%s\n' "${BASH_REMATCH[1]}"
-}
+# Compatibility entry point for diagnostics that source this file from Bash.
+read_power_profile() (
+    set -eu
+    repo=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+    make -s -C "$repo" build/host/graphics-probe
+    exec "$repo/build/host/graphics-probe" power-profile
+)

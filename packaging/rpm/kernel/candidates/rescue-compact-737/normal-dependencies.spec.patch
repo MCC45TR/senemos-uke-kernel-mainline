@@ -1,0 +1,41 @@
+--- a/senemos-uke-linux-kernel-mainline-unstable.spec
++++ b/senemos-uke-linux-kernel-mainline-unstable.spec
+@@ -62,2 +62,16 @@
+ Requires: %{name}-boot = %{version}-%{release}
++Requires: uke-control >= 2.17.0-60
++Requires: uke-control(super-root-boot-v1) >= 1
++Requires: uke-control(offline-target-generator-v1) >= 1
++Requires: uke-kernel-update(o82-private-color-v5) >= 1
++Requires: uke-o82-color-profile >= 0.7.0-1
++Requires: uke-installation-profile(rtc-secure-offset-v1) >= 1
++Requires: uke-nfc-ir >= 1.0.0-1
++Requires: uke-kernel-update(inactive-slot-no-image-backup-v1) >= 1
++Requires: uke-kernel-update(device-local-video-import-v1) >= 1
++Requires: uke-kernel-update(guarded-automatic) >= 1
++Requires: uke-kernel-update(transaction-v1) >= 1
++Requires: uke-kernel-update(final-transaction-v2) >= 1
++Requires: uke-boot-integration(kernel-touch-input-v2) >= 1
++Requires: (uke-power-profile-backend(native-handoff-v1) >= 1 if uke-power-profile-backend)
+ Provides: installonlypkg(kernel)
+@@ -384,21 +398,5 @@
+ Provides: %{name}-dtbs%{?_isa} = %{version}-%{release}
+-Requires: uke-control >= 2.17.0-60
+ Requires: kmod
+ Requires: uke-firmware >= 3.0.304.0
+-Requires: uke-control(super-root-boot-v1) >= 1
+-Requires: uke-control(offline-target-generator-v1) >= 1
+ Provides: uke-kernel(offline-target-handoff-v2) = 1
+-Requires: uke-kernel-update(o82-private-color-v5) >= 1
+-Requires: uke-o82-color-profile >= 0.7.0-1
+-Requires: uke-installation-profile(rtc-secure-offset-v1) >= 1
+-Requires: uke-nfc-ir >= 1.0.0-1
+-Requires: uke-kernel-update >= 1.8.101
+-Requires: uke-kernel-update(alternating-checkpoint-v2) >= 1
+-Requires: uke-kernel-update(inactive-slot-no-image-backup-v1) >= 1
+-Requires: uke-kernel-update(device-local-video-import-v1) >= 1
+-Requires: uke-kernel-update(guarded-automatic) >= 1
+-Requires: uke-kernel-update(transaction-v1) >= 1
+-Requires: uke-kernel-update(final-transaction-v2) >= 1
+-Requires: uke-boot-integration(kernel-touch-input-v2) >= 1
+-Requires: (uke-power-profile-backend(native-handoff-v1) >= 1 if uke-power-profile-backend)
+ Provides: installonlypkg(kernel)

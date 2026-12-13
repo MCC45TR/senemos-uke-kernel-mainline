@@ -1,0 +1,6 @@
+kernel/drivers/phy/qualcomm/phy-qcom-qmp-ufs.ko.zst
+kernel/drivers/soc/qcom/qcom_ice.ko.zst
+kernel/drivers/ufs/host/ufs-qcom.ko.zst
+kernel/drivers/md/dm-mod.ko.zst
+kernel/drivers/md/dm-bufio.ko.zst
+kernel/drivers/md/dm-verity.ko.zst

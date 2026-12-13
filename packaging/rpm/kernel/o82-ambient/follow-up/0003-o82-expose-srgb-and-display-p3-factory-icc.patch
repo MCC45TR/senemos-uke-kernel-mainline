@@ -1,0 +1,205 @@
+diff --git a/drivers/gpu/drm/panel/panel-xiaomi-o82-factory-icc.h b/drivers/gpu/drm/panel/panel-xiaomi-o82-factory-icc.h
+index 1144cc2..d640f4f 100644
+--- a/drivers/gpu/drm/panel/panel-xiaomi-o82-factory-icc.h
++++ b/drivers/gpu/drm/panel/panel-xiaomi-o82-factory-icc.h
+@@ -53,75 +53,129 @@ static bool o82_factory_icc_valid(const u8 *data, size_t size)
+ 	return perceptual && relative;
+ }
+ 
+-static int o82_factory_icc_get(struct device *dev, struct o82_panel *ctx)
++static const struct {
++	const char *label;
++	const char *name_36;
++	const char *name_42;
++} o82_factory_profiles[O82_FACTORY_ICC_COUNT] = {
++	[O82_FACTORY_ICC_SRGB_D65] = {
++		.label = "O82 Factory sRGB D65",
++		.name_36 = "qcom/sm7675/uke/o82-36-02-0a-factory-srgb-d65.icc",
++		.name_42 = "qcom/sm7675/uke/o82-42-02-0b-factory-srgb-d65.icc",
++	},
++	[O82_FACTORY_ICC_P3_D65] = {
++		.label = "O82 Factory Display P3 D65",
++		.name_36 = "qcom/sm7675/uke/o82-36-02-0a-factory-p3-d65.icc",
++		.name_42 = "qcom/sm7675/uke/o82-42-02-0b-factory-p3-d65.icc",
++	},
++};
++
++static int o82_factory_icc_get(struct device *dev, struct o82_panel *ctx,
++			       enum o82_factory_icc_kind kind)
+ {
++	struct o82_factory_icc *icc = &ctx->factory_icc[kind];
+ 	const struct firmware *fw;
+ 	const char *name;
+ 	int ret;
+ 
+ 	if (READ_ONCE(ctx->removing))
+ 		return -ENODEV;
+-	if (ctx->factory_icc)
++	if (icc->firmware)
+ 		return 0;
+-	if (ctx->factory_icc_error && time_before(jiffies, ctx->factory_icc_retry))
+-		return ctx->factory_icc_error;
++	if (icc->error && time_before(jiffies, icc->retry))
++		return icc->error;
+ 
+ 	if (ctx->profiles == o82_36_02_0a_profiles)
+-		name = "qcom/sm7675/uke/o82-36-02-0a-factory-srgb-d65.icc";
++		name = o82_factory_profiles[kind].name_36;
+ 	else if (ctx->profiles == o82_42_02_0b_profiles)
+-		name = "qcom/sm7675/uke/o82-42-02-0b-factory-srgb-d65.icc";
++		name = o82_factory_profiles[kind].name_42;
+ 	else
+ 		return -ENODEV;
+ 	ret = request_firmware_direct(&fw, name, dev);
+ 	if (!ret) {
+ 		if (o82_factory_icc_valid(fw->data, fw->size))
+-			ctx->factory_icc = fw;
++			icc->firmware = fw;
+ 		else {
+ 			release_firmware(fw);
+ 			ret = -EINVAL;
+-			dev_warn_ratelimited(dev, "Rejected malformed O82 factory ICC\n");
++			dev_warn_ratelimited(dev, "Rejected malformed O82 factory ICC %s\n",
++					     o82_factory_profiles[kind].label);
+ 		}
+ 	}
+-	ctx->factory_icc_error = ret;
+-	ctx->factory_icc_retry = jiffies + 30 * HZ;
++	icc->error = ret;
++	icc->retry = jiffies + 30 * HZ;
+ 	return ret;
+ }
+ 
+-static ssize_t factory_color_profile_show(struct device *dev,
+-					   struct device_attribute *attr, char *buf)
++static ssize_t o82_factory_color_profile_show(struct device *dev, char *buf,
++					      enum o82_factory_icc_kind kind)
+ {
+ 	struct o82_panel *ctx = dev_get_drvdata(dev);
+ 	int ret;
+ 
+ 	mutex_lock(&ctx->factory_icc_lock);
+-	ret = o82_factory_icc_get(dev, ctx);
++	ret = o82_factory_icc_get(dev, ctx, kind);
+ 	mutex_unlock(&ctx->factory_icc_lock);
+-	return sysfs_emit(buf, "%s\n", ret ? "unavailable" : "O82 Factory sRGB D65");
++	return sysfs_emit(buf, "%s\n", ret ? "unavailable" : o82_factory_profiles[kind].label);
++}
++
++static ssize_t factory_color_profile_show(struct device *dev,
++					  struct device_attribute *attr, char *buf)
++{
++	return o82_factory_color_profile_show(dev, buf, O82_FACTORY_ICC_SRGB_D65);
+ }
+ static DEVICE_ATTR_RO(factory_color_profile);
+ 
+-static ssize_t factory_icc_read(struct file *file, struct kobject *kobj,
+-				const struct bin_attribute *attr, char *buffer,
+-				loff_t offset, size_t count)
++static ssize_t factory_color_profile_p3_d65_show(struct device *dev,
++						 struct device_attribute *attr, char *buf)
++{
++	return o82_factory_color_profile_show(dev, buf, O82_FACTORY_ICC_P3_D65);
++}
++static DEVICE_ATTR_RO(factory_color_profile_p3_d65);
++
++static ssize_t o82_factory_icc_read(struct device *dev, char *buf, loff_t offset,
++				    size_t count, enum o82_factory_icc_kind kind)
+ {
+-	struct device *dev = kobj_to_dev(kobj);
+ 	struct o82_panel *ctx = dev_get_drvdata(dev);
++	const struct firmware *fw;
+ 	ssize_t ret;
+ 
+ 	mutex_lock(&ctx->factory_icc_lock);
+-	ret = o82_factory_icc_get(dev, ctx);
+-	if (!ret)
+-		ret = memory_read_from_buffer(buffer, count, &offset, ctx->factory_icc->data,
+-					      ctx->factory_icc->size);
++	ret = o82_factory_icc_get(dev, ctx, kind);
++	if (!ret) {
++		fw = ctx->factory_icc[kind].firmware;
++		ret = memory_read_from_buffer(buf, count, &offset, fw->data, fw->size);
++	}
+ 	mutex_unlock(&ctx->factory_icc_lock);
+ 	return ret;
+ }
++
++static ssize_t factory_icc_read(struct file *file, struct kobject *kobj,
++				 const struct bin_attribute *attr, char *buf,
++				 loff_t offset, size_t count)
++{
++	return o82_factory_icc_read(kobj_to_dev(kobj), buf, offset, count,
++				    O82_FACTORY_ICC_SRGB_D65);
++}
+ static const BIN_ATTR_RO(factory_icc, O82_ICC_MAX_SIZE);
+ 
++static ssize_t factory_icc_p3_d65_read(struct file *file, struct kobject *kobj,
++					const struct bin_attribute *attr, char *buf,
++					loff_t offset, size_t count)
++{
++	return o82_factory_icc_read(kobj_to_dev(kobj), buf, offset, count,
++				    O82_FACTORY_ICC_P3_D65);
++}
++static const BIN_ATTR_RO(factory_icc_p3_d65, O82_ICC_MAX_SIZE);
++
+ static void o82_factory_icc_fini(struct o82_panel *ctx)
+ {
++	unsigned int i;
++
+ 	mutex_lock(&ctx->factory_icc_lock);
+-	release_firmware(ctx->factory_icc);
+-	ctx->factory_icc = NULL;
++	for (i = 0; i < O82_FACTORY_ICC_COUNT; i++) {
++		release_firmware(ctx->factory_icc[i].firmware);
++		ctx->factory_icc[i].firmware = NULL;
++	}
+ 	mutex_unlock(&ctx->factory_icc_lock);
+ }
+diff --git a/drivers/gpu/drm/panel/panel-xiaomi-o82.c b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+index 55e8b50..7893c37 100644
+--- a/drivers/gpu/drm/panel/panel-xiaomi-o82.c
++++ b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+@@ -63,6 +63,18 @@ struct o82_timing {
+ };
+ #include "o82-data.h"
+ 
++enum o82_factory_icc_kind {
++	O82_FACTORY_ICC_SRGB_D65,
++	O82_FACTORY_ICC_P3_D65,
++	O82_FACTORY_ICC_COUNT,
++};
++
++struct o82_factory_icc {
++	const struct firmware *firmware;
++	unsigned long retry;
++	int error;
++};
++
+ struct o82_panel {
+ 	struct drm_panel panel;
+ 	struct mipi_dsi_device *dsi[2];
+@@ -73,9 +85,7 @@ struct o82_panel {
+ 	struct drm_connector *ambient_connector;
+ 	struct delayed_work ambient_work;
+ 	struct mutex factory_icc_lock;
+-	const struct firmware *factory_icc;
+-	unsigned long factory_icc_retry;
+-	int factory_icc_error;
++	struct o82_factory_icc factory_icc[O82_FACTORY_ICC_COUNT];
+ 	struct drm_property_blob *ambient_blob, *ambient_original;
+ 	unsigned int ambient_generation, ambient_reference;
+ 	s32 ambient_filtered, ambient_applied;
+@@ -1041,10 +1051,12 @@ static DEVICE_ATTR_RO(touch_reset_state);
+ static struct attribute *o82_attrs[] = {
+ 	&dev_attr_touch_reset_state.attr,
+ 	&dev_attr_factory_color_profile.attr,
++	&dev_attr_factory_color_profile_p3_d65.attr,
+ 	NULL,
+ };
+ static const struct bin_attribute *const o82_bin_attrs[] = {
+ 	&bin_attr_factory_icc,
++	&bin_attr_factory_icc_p3_d65,
+ 	NULL,
+ };
+ static const struct attribute_group o82_group = {

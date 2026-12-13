@@ -1,0 +1,443 @@
+Subject: [PATCH] usb: typec: prepare Xiaomi Uke MiPPS data role before discovery
+
+Ask for the data host role on a charge-only PD sink after a scoped
+battery manager check. Keep the original Xiaomi verifier and bind its
+positive result to the adapter ID at proof delivery. Retry Uke PPM
+initialization only while GLINK still accepts fresh commands.
+
+Protocol reference: TongHuaQWQ, UniXNU-uke PR 10, ShengChargeAuth.c
+(BSD-2-Clause-Patent), d3250e8c1863455f631b8df49873b34d38e69f7c.
+Link: https://github.com/Allenwdk/UniXNU-uke/pull/10
+---
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index 73dc045..ef427a0 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -3748,6 +3748,7 @@ static int qcom_battmgr_uke_oem_status_read(struct qcom_battmgr *battmgr,
+ struct qcom_battmgr_uke_mifc_lease {
+ 	u64 instance;
+ 	u64 result_receipt_ns;
++	u32 proof_adapter_id;
+ 	u32 firmware;
+ 	u32 source;
+ 	unsigned long deadline;
+@@ -3782,12 +3783,6 @@ static int qcom_battmgr_uke_mifc_link(struct qcom_battmgr *battmgr,
+ 		return ret;
+ 	if (online != 1)
+ 		return -ENOLINK;
+-	ret = qcom_battmgr_uke_status_read(battmgr, observation, UKE_INPUT_SUSPEND_GET,
+-					   UKE_XM_ADAPTER_SVID, &svid);
+-	if (ret)
+-		return ret;
+-	if (svid != UKE_XM_MIFC_SVID)
+-		return -EACCES;
+ 	ret = qcom_battmgr_uke_status_read(battmgr, observation, UKE_INPUT_SUSPEND_GET,
+ 					   UKE_XM_PD_CURRENT_STATE, &pd_state);
+ 	if (ret)
+@@ -3798,6 +3793,12 @@ static int qcom_battmgr_uke_mifc_link(struct qcom_battmgr *battmgr,
+ 		return ret;
+ 	if (pd_state != UKE_XM_PD_SINK_READY || !pdo2)
+ 		return -EACCES;
++	ret = qcom_battmgr_uke_status_read(battmgr, observation, UKE_INPUT_SUSPEND_GET,
++					   UKE_XM_ADAPTER_SVID, &svid);
++	if (ret)
++		return ret;
++	if (svid != UKE_XM_MIFC_SVID)
++		return -EACCES;
+ 
+ 	ret = qcom_battmgr_uke_status_read(battmgr, observation, UKE_INPUT_SUSPEND_GET,
+ 					   UKE_XM_UVDM_STATE, uvdm);
+@@ -3813,6 +3814,27 @@ static void qcom_battmgr_uke_mifc_close_writes(struct qcom_battmgr_uke_mifc_leas
+ 	lease->query_pending = false;
+ 	lease->challenge_sent = false;
+ 	lease->proof_read = false;
++	lease->proof_adapter_id = 0;
++}
++
++/* Bind the OEM verifier's proof and positive verdict to the same adapter. */
++static int qcom_battmgr_uke_mifc_check_id(struct qcom_battmgr *battmgr,
++					  struct qcom_battmgr_uke_mifc_lease *lease,
++					  const struct qcom_battmgr_uke_observation *obs)
++{
++	u32 id;
++	int ret;
++
++	ret = qcom_battmgr_uke_status_read(battmgr, obs, UKE_INPUT_SUSPEND_GET,
++					   UKE_XM_ADAPTER_ID, &id);
++	if (ret)
++		return ret;
++	if (!id || id == U32_MAX)
++		return -ENODATA;
++	if (lease->proof_read && lease->proof_adapter_id != id)
++		return -ESTALE;
++	lease->proof_adapter_id = id;
++	return 0;
+ }
+ 
+ static int qcom_battmgr_uke_mifc_initial_status(struct qcom_battmgr *battmgr,
+@@ -3894,6 +3916,9 @@ qcom_battmgr_uke_mifc_command(struct qcom_battmgr *battmgr,
+ 			ret = -ESTALE;
+ 			goto retire;
+ 		}
++		ret = qcom_battmgr_uke_mifc_check_id(battmgr, lease, &obs);
++		if (ret)
++			goto retire;
+ 		ret = qcom_battmgr_uke_status_read(battmgr, &obs, UKE_INPUT_SUSPEND_GET,
+ 						   UKE_XM_PACK_AUTHENTIC, &authentic);
+ 		if (ret)
+@@ -4057,6 +4082,13 @@ qcom_battmgr_uke_mifc_exchange(struct qcom_battmgr *battmgr,
+ 		lease->next = UKE_MIFC_READ_REPLY;
+ 		break;
+ 	default:
++		observation.kind = UKE_OBSERVE_MIFC;
++		observation.mifc_reply = NULL;
++		ret = qcom_battmgr_uke_mifc_check_id(battmgr, lease, &observation);
++		if (ret) {
++			memzero_explicit(reply, sizeof(*reply));
++			goto retire;
++		}
+ 		lease->proof_read = true;
+ 		lease->next = UKE_MIFC_NO_STEP;
+ 		break;
+@@ -5415,6 +5447,94 @@ static int qcom_battmgr_uke_match_supplier(struct device *dev, const void *data)
+ 	return READ_ONCE(dev->driver) == data;
+ }
+ 
++#if IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_MIFC_BROKER)
++/*
++ * A charger may not expose its Xiaomi SVID until we are the data host.
++ * PDO2 only admits discovery. The verifier still needs a fresh Xiaomi
++ * identity, UVDM connect state and a genuine response on this attachment.
++ */
++static int qcom_battmgr_uke_mifc_preflight(struct qcom_battmgr *battmgr)
++{
++	struct qcom_battmgr_uke_transaction *tx = &battmgr->transaction;
++	struct qcom_battmgr_uke_observation obs;
++	struct qcom_battmgr_uke_protection protection;
++	unsigned long flags;
++	u32 online, type, state, pdo2, fault;
++	int ret;
++
++	lockdep_assert_held(&battmgr->lock);
++	obs = qcom_battmgr_uke_observation_begin(battmgr, UKE_OBSERVE_MIFC);
++	ret = qcom_battmgr_uke_status_read(battmgr, &obs, BATTMGR_USB_PROPERTY_GET,
++					   USB_ONLINE, &online);
++	if (ret || online != 1)
++		return ret ?: -EAGAIN;
++	ret = qcom_battmgr_uke_status_read(battmgr, &obs, UKE_INPUT_SUSPEND_GET,
++					   UKE_XM_REAL_TYPE, &type);
++	if (ret || type < UKE_XM_REAL_TYPE_PD || type > UKE_XM_REAL_TYPE_PD_PPS)
++		return ret ?: -EAGAIN;
++	ret = qcom_battmgr_uke_status_read(battmgr, &obs, UKE_INPUT_SUSPEND_GET,
++					   UKE_XM_PD_PDO2, &pdo2);
++	if (ret || !pdo2)
++		return ret ?: -EAGAIN;
++	ret = qcom_battmgr_uke_status_read(battmgr, &obs, UKE_INPUT_SUSPEND_GET,
++					   UKE_XM_PD_CURRENT_STATE, &state);
++	if (ret || state != UKE_XM_PD_SINK_READY)
++		return ret ?: -EAGAIN;
++	ret = qcom_battmgr_uke_mifc_initial_status(battmgr, &obs);
++	if (ret)
++		return ret;
++	ret = qcom_battmgr_uke_protection_read(battmgr, &protection);
++	if (ret || protection.moisture)
++		return ret ?: -EACCES;
++	ret = qcom_battmgr_uke_oem_status_read(battmgr, UKE_INPUT_SUSPEND_GET,
++					       UKE_XM_CC_SHORT_VBUS, &fault);
++	if (ret || fault)
++		return ret ?: -EACCES;
++	ret = qcom_battmgr_uke_status_read(battmgr, &obs, BATTMGR_USB_PROPERTY_GET,
++					   USB_ONLINE, &online);
++	if (ret || online != 1)
++		return ret ?: -ENOLINK;
++
++	spin_lock_irqsave(&tx->lock, flags);
++	ret = qcom_battmgr_uke_observation_check(battmgr, &obs);
++	if (!ret && (tx->mifc_uncertain || battmgr->protection.wet_latched ||
++		     battmgr->protection.faults || battmgr->protection.inhibit_uncertain))
++		ret = -EACCES;
++	spin_unlock_irqrestore(&tx->lock, flags);
++	return ret;
++}
++
++int qcom_battmgr_uke_mifc_ready(struct device *pmic)
++{
++	struct qcom_battmgr *battmgr;
++	struct device *supplier;
++	int ret = -EAGAIN;
++
++	if (!pmic || !of_machine_is_compatible("xiaomi,uke") ||
++	    !of_machine_is_compatible("qcom,sm7675") ||
++	    !of_device_is_compatible(pmic->of_node, "xiaomi,uke-typec-pmic-glink"))
++		return -EOPNOTSUPP;
++	/* Match the CC reader's lifetime and nonblocking lock order. */
++	if (!device_trylock(pmic))
++		return -EAGAIN;
++	supplier = device_find_child(pmic, &qcom_battmgr_driver.driver,
++				     qcom_battmgr_uke_match_supplier);
++	if (supplier && device_trylock(supplier)) {
++		battmgr = dev_get_drvdata(supplier);
++		if (supplier->driver == &qcom_battmgr_driver.driver && battmgr &&
++		    battmgr->variant == QCOM_BATTMGR_UKE && mutex_trylock(&battmgr->lock)) {
++			ret = qcom_battmgr_uke_mifc_preflight(battmgr);
++			mutex_unlock(&battmgr->lock);
++		}
++		device_unlock(supplier);
++	}
++	put_device(supplier);
++	device_unlock(pmic);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(qcom_battmgr_uke_mifc_ready);
++#endif
++
+ static int qcom_battmgr_uke_read_cc(struct device *dev, u32 *orientation)
+ {
+ 	struct qcom_battmgr *battmgr;
+diff --git a/drivers/usb/typec/ucsi/ucsi.c b/drivers/usb/typec/ucsi/ucsi.c
+index d20ae96..eb07474 100644
+--- a/drivers/usb/typec/ucsi/ucsi.c
++++ b/drivers/usb/typec/ucsi/ucsi.c
+@@ -292,7 +292,52 @@ EXPORT_SYMBOL_GPL(ucsi_write_message_out_command);
+ 
+ /* -------------------------------------------------------------------------- */
+ 
++/* Called on the connector's partner queue with con->lock held. */
++static int ucsi_uke_mifc_host(struct ucsi_connector *con)
++{
++	struct ucsi *ucsi = con->ucsi;
++	u64 command;
++	int ret;
++
++	/* Never take a data path from a computer, hub or display. */
++	if (!con->partner || !con->contract_status_ns ||
++	    !UCSI_CONSTAT(con, CONNECTED) || UCSI_CONSTAT(con, PWR_DIR) != TYPEC_SINK ||
++	    UCSI_CONSTAT(con, PARTNER_TYPE) != UCSI_CONSTAT_PARTNER_TYPE_DFP ||
++	    UCSI_CONSTAT(con, PARTNER_FLAGS) || con->partner_altmode[0] ||
++	    con->typec_cap.data != TYPEC_PORT_DRD ||
++	    typec_get_data_role(con->port) != TYPEC_DEVICE ||
++	    !ucsi->ops->contract_online(ucsi))
++		return 0;
++	if (UCSI_CONSTAT(con, PWR_OPMODE) != UCSI_CONSTAT_PWR_OPMODE_PD ||
++	    !(READ_ONCE(ucsi->ntfy) & UCSI_ENABLE_NTFY_CONNECTOR_CHANGE) ||
++	    test_bit(EVENT_PENDING, &ucsi->flags))
++		return -EBUSY;
++
++	ret = ucsi->ops->mifc_ready(con);
++	if (ret)
++		return ret == -EAGAIN ? -EBUSY : 0;
++
++	/* An event may have arrived during the battery manager reads. */
++	if (test_bit(EVENT_PENDING, &ucsi->flags) || !ucsi->ops->contract_online(ucsi))
++		return 0;
++
++	/*
++	 * One data-role request, never a power swap or connector reset.
++	 * A command ACK cannot establish the role. The normal partner-change
++	 * event updates Type-C and wakes the existing original verifier.
++	 */
++	command = UCSI_SET_UOR | UCSI_CONNECTOR_NUMBER(con->num) |
++		  UCSI_SET_UOR_ROLE(TYPEC_HOST) | UCSI_SET_UOR_ACCEPT_ROLE_SWAPS;
++	ret = ucsi_send_command(ucsi, command, NULL, 0);
++	if (ret < 0)
++		dev_dbg(ucsi->dev, "MiPPS data host request failed: %d\n", ret);
++
++	/* Do not replay even when the result is ambiguous. */
++	return 0;
++}
++
+ struct ucsi_work {
++	u64 uke_partner_generation;
+ 	struct delayed_work work;
+ 	struct list_head node;
+ 	unsigned long delay;
+@@ -309,7 +354,8 @@ static void ucsi_poll_worker(struct work_struct *work)
+ 
+ 	mutex_lock(&con->lock);
+ 
+-	if (!con->partner) {
++	if (!con->partner || (uwork->cb == ucsi_uke_mifc_host &&
++			      uwork->uke_partner_generation != con->uke_partner_generation)) {
+ 		list_del(&uwork->node);
+ 		mutex_unlock(&con->lock);
+ 		kfree(uwork);
+@@ -346,6 +392,7 @@ static int ucsi_partner_task(struct ucsi_connector *con,
+ 	uwork->delay = delay;
+ 	uwork->con = con;
+ 	uwork->cb = cb;
++	uwork->uke_partner_generation = con->uke_partner_generation;
+ 
+ 	list_add_tail(&uwork->node, &con->partner_tasks);
+ 	queue_delayed_work(con->wq, &uwork->work, delay);
+@@ -1376,6 +1423,13 @@ static int ucsi_register_partner(struct ucsi_connector *con)
+ 	}
+ 
+ 	con->partner = partner;
++	con->uke_partner_generation++;
++	if ((con->ucsi->quirks & UCSI_UKE_MIPPS) && con->num == 1 &&
++	    IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_MIFC_BROKER) &&
++	    UCSI_CONSTAT(con, PWR_DIR) == TYPEC_SINK &&
++	    !UCSI_CONSTAT(con, PARTNER_FLAGS) &&
++	    UCSI_CONSTAT(con, PARTNER_TYPE) == UCSI_CONSTAT_PARTNER_TYPE_DFP)
++		ucsi_partner_task(con, ucsi_uke_mifc_host, 5, msecs_to_jiffies(500));
+ 
+ 	if (con->ucsi->version >= UCSI_VERSION_3_0 &&
+ 	    UCSI_CONSTAT(con, PARTNER_FLAG_USB4_GEN4))
+@@ -2241,7 +2295,7 @@ static int ucsi_init(struct ucsi *ucsi)
+ 	if (ret < 0)
+ 		goto err_unregister;
+ 
+-	ucsi->ntfy = ntfy;
++	WRITE_ONCE(ucsi->ntfy, ntfy);
+ 
+ 	mutex_lock(&ucsi->ppm_lock);
+ 	ret = ucsi->ops->read_cci(ucsi, &cci);
+@@ -2306,6 +2360,7 @@ int ucsi_suspend(struct ucsi *ucsi)
+ 	for (i = 0; i < ucsi->cap.num_connectors; i++) {
+ 		cancel_work_sync(&ucsi->connector[i].work);
+ 		mutex_lock(&ucsi->connector[i].lock);
++		ucsi->connector[i].uke_partner_generation++;
+ 		ucsi->connector[i].contract_status_ns = 0;
+ 		ucsi->connector[i].contract_pdos_ns = 0;
+ 		mutex_unlock(&ucsi->connector[i].lock);
+@@ -2323,12 +2378,28 @@ int ucsi_resume(struct ucsi *ucsi)
+ }
+ EXPORT_SYMBOL_GPL(ucsi_resume);
+ 
++static bool ucsi_uke_retry_init(struct ucsi *ucsi, int error)
++{
++	/* No transaction IDs on GLINK. Only retry a live PPM after unwind. */
++	if (error != -ETIMEDOUT || !(ucsi->quirks & UCSI_UKE_MIPPS) ||
++	    ucsi->connector || ucsi->uke_init_retries >= 3 ||
++	    !ucsi->ops->contract_online(ucsi))
++		return false;
++
++	ucsi->uke_init_retries++;
++	return true;
++}
++
+ static void ucsi_init_work(struct work_struct *work)
+ {
+ 	struct ucsi *ucsi = container_of(work, struct ucsi, work.work);
+ 	int ret;
+ 
+ 	ret = ucsi_init(ucsi);
++	if (ucsi_uke_retry_init(ucsi, ret)) {
++		queue_delayed_work(system_dfl_long_wq, &ucsi->work, msecs_to_jiffies(500));
++		return;
++	}
+ 	if (ret)
+ 		dev_err_probe(ucsi->dev, ret, "PPM init failed\n");
+ 
+@@ -2446,6 +2517,7 @@ int ucsi_register(struct ucsi *ucsi)
+ {
+ 	int ret;
+ 
++	ucsi->uke_init_retries = 0;
+ 	ret = ucsi->ops->read_version(ucsi, &ucsi->version);
+ 	if (ret)
+ 		return ret;
+diff --git a/drivers/usb/typec/ucsi/ucsi.h b/drivers/usb/typec/ucsi/ucsi.h
+index 6f75993..09aee4f 100644
+--- a/drivers/usb/typec/ucsi/ucsi.h
++++ b/drivers/usb/typec/ucsi/ucsi.h
+@@ -73,6 +73,7 @@ struct dentry;
+  * @connector_status: Updates connector status, called holding connector lock
+  * @add_partner_altmodes: Start mode selection
+  * @remove_partner_altmodes: Clean mode selection
++ * @mifc_ready: Check Uke PD sink and pack before requesting the data host role
+  * @contract_online: Reports cached transport readiness without sending a command
+  *
+  * Read and write routines for UCSI interface. @sync_write must wait for the
+@@ -95,6 +96,7 @@ struct ucsi_operations {
+ 	void (*connector_status)(struct ucsi_connector *con);
+ 	void (*add_partner_altmodes)(struct ucsi_connector *con);
+ 	void (*remove_partner_altmodes)(struct ucsi_connector *con);
++	int (*mifc_ready)(struct ucsi_connector *con);
+ 	bool (*contract_online)(struct ucsi *ucsi);
+ };
+ 
+@@ -489,6 +491,7 @@ struct ucsi {
+ 	struct work_struct resume_work;
+ 	struct delayed_work work;
+ 	int work_count;
++	u8 uke_init_retries;
+ #define UCSI_ROLE_SWITCH_RETRY_PER_HZ	10
+ #define UCSI_ROLE_SWITCH_INTERVAL	(HZ / UCSI_ROLE_SWITCH_RETRY_PER_HZ)
+ #define UCSI_ROLE_SWITCH_WAIT_COUNT	(10 * UCSI_ROLE_SWITCH_RETRY_PER_HZ)
+@@ -512,6 +515,7 @@ struct ucsi {
+ 
+ /* USB4 connection can imply that USB communcation is supported */
+ #define UCSI_USB4_IMPLIES_USB	BIT(2)
++#define UCSI_UKE_MIPPS		BIT(3)
+ };
+ 
+ #define UCSI_MAX_DATA_LENGTH(u) (((u)->version < UCSI_VERSION_2_0) ? 0x10 : 0xff)
+@@ -567,6 +571,7 @@ struct ucsi_connector {
+ 	int contract_pdos_result;
+ 	bool contract_pdos_observed;
+ 	bool uke_attach_known, uke_attached;
++	u64 uke_partner_generation;
+ 
+ 	u32 peak_current;
+ 	u32 avg_current;
+diff --git a/drivers/usb/typec/ucsi/ucsi_glink.c b/drivers/usb/typec/ucsi/ucsi_glink.c
+index 69ec0f7..341731b 100644
+--- a/drivers/usb/typec/ucsi/ucsi_glink.c
++++ b/drivers/usb/typec/ucsi/ucsi_glink.c
+@@ -359,6 +359,14 @@ static bool pmic_glink_ucsi_contract_online(struct ucsi *__ucsi)
+ 	return online;
+ }
+ 
++static int pmic_glink_ucsi_mifc_ready(struct ucsi_connector *con)
++{
++	if (con->num != 1)
++		return -EOPNOTSUPP;
++
++	return qcom_battmgr_uke_mifc_ready(con->ucsi->dev->parent);
++}
++
+ static const struct ucsi_operations pmic_glink_ucsi_ops = {
+ 	.read_version = pmic_glink_ucsi_read_version,
+ 	.read_cci = pmic_glink_ucsi_read_cci,
+@@ -368,6 +376,7 @@ static const struct ucsi_operations pmic_glink_ucsi_ops = {
+ 	.async_control = pmic_glink_ucsi_async_control,
+ 	.update_connector = pmic_glink_ucsi_update_connector,
+ 	.connector_status = pmic_glink_ucsi_connector_status,
++	.mifc_ready = pmic_glink_ucsi_mifc_ready,
+ 	.contract_online = pmic_glink_ucsi_contract_online,
+ };
+ 
+@@ -594,6 +603,11 @@ static int pmic_glink_ucsi_probe(struct auxiliary_device *adev,
+ 	if (match)
+ 		ucsi->ucsi->quirks = *(unsigned long *)match->data;
+ 
++	if (of_machine_is_compatible("xiaomi,uke") &&
++	    of_machine_is_compatible("qcom,sm7675") &&
++	    of_device_is_compatible(dev->parent->of_node, "xiaomi,uke-typec-pmic-glink"))
++		ucsi->ucsi->quirks |= UCSI_UKE_MIPPS;
++
+ 	ucsi_set_drvdata(ucsi->ucsi, ucsi);
+ 
+ 	device_for_each_child_node_scoped(dev, fwnode) {
+diff --git a/include/linux/power/uke-typec.h b/include/linux/power/uke-typec.h
+index c1c64c0..16ec3e3 100644
+--- a/include/linux/power/uke-typec.h
++++ b/include/linux/power/uke-typec.h
+@@ -8,6 +8,16 @@
+ 
+ struct device;
+ 
++#if IS_REACHABLE(CONFIG_BATTERY_QCOM_BATTMGR) && \
++	IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_MIFC_BROKER)
++int qcom_battmgr_uke_mifc_ready(struct device *pmic);
++#else
++static inline int qcom_battmgr_uke_mifc_ready(struct device *pmic)
++{
++	return -EOPNOTSUPP;
++}
++#endif
++
+ /* The fitted Uke firmware reports 0 for detached, 1 for CC1 and 2 for CC2. */
+ #if IS_REACHABLE(CONFIG_BATTERY_QCOM_BATTMGR)
+ int qcom_battmgr_uke_read_cc_orientation(struct device *pmic, u32 *orientation);

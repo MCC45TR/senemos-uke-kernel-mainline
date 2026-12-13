@@ -1,0 +1,22 @@
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platform/qcom/camss/camss-vfe.c
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -344,18 +344,6 @@
+ 	  PER_PLANE_DATA(0, 1, 1, 1, 1, 16) },
+ };
+ 
+-static bool __vfe_pix_fmt_is_raw(const struct camss_formats *fmts, u32 code)
+-{
+-	unsigned int i;
+-
+-	for (i = 0; i < fmts->nformats; i++) {
+-		if (fmts->formats[i].code == code)
+-			return true;
+-	}
+-
+-	return false;
+-}
+-
+ const struct camss_formats vfe_formats_rdi_8x16 = {
+ 	.nformats = ARRAY_SIZE(formats_rdi_8x16),
+ 	.formats = formats_rdi_8x16

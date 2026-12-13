@@ -1,13 +1,14 @@
-#!/usr/bin/bash
+#!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-set -Eeuo pipefail
-export LC_ALL=C
-[[ $# == 1 ]]
-for item in 'CONFIG_CORESIGHT_SOURCE_ETM4X=m' 'CONFIG_PID_IN_CONTEXTIDR=y' \
-    '# CONFIG_ETM4X_IMPDEF_FEATURE is not set' '# CONFIG_CORESIGHT_TRBE is not set'; do
-    [[ $(grep -Fxc "$item" "$1") == 1 ]]
-done
-sed -e 's/^CONFIG_CORESIGHT_SOURCE_ETM4X=m$/# CONFIG_CORESIGHT_SOURCE_ETM4X is not set/' \
-    -e 's/^CONFIG_PID_IN_CONTEXTIDR=y$/# CONFIG_PID_IN_CONTEXTIDR is not set/' \
-    -e '/^# CONFIG_ETM4X_IMPDEF_FEATURE is not set$/d' \
-    -e '/^# CONFIG_CORESIGHT_TRBE is not set$/d' "$1"
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -f "$here/configure-kernel-feature.rs" ]; then
+    work=$(mktemp -d)
+    trap 'unlink "$work/configure-kernel-feature" 2>/dev/null || :; rmdir -- "$work"' EXIT
+    "${RUSTC:-rustc}" --edition=2021 -D warnings "$here/configure-kernel-feature.rs" -o "$work/configure-kernel-feature"
+    "$work/configure-kernel-feature" project-coresight "$@"
+    exit
+fi
+repo=$(CDPATH= cd -- "$here/../../../.." && pwd)
+make -s -C "$repo" build/host/configure-kernel-feature
+exec "$repo/build/host/configure-kernel-feature" project-coresight "$@"

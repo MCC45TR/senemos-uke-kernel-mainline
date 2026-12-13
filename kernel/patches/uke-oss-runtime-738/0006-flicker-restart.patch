@@ -1,0 +1,228 @@
+diff --git a/drivers/media/common/camera_demand.rs b/drivers/media/common/camera_demand.rs
+--- a/drivers/media/common/camera_demand.rs
++++ b/drivers/media/common/camera_demand.rs
+@@ -2,19 +2,27 @@
+ 
+ use crate::{Calibration, Detector, Frequency, SCAN_SIZE};
+ 
++/// Sensor index used by the native camera callbacks.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ #[repr(usize)]
+ pub enum Camera {
++    /// Front-facing camera.
+     Front,
++    /// Rear-facing camera.
+     Rear,
+ }
+ 
++/// Power-line frequency policy requested through the V4L2 control.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ #[repr(u32)]
+ pub enum PowerLine {
++    /// Do not constrain the exposure to a mains period.
+     Off = 0,
++    /// Use the 50 Hz shutter setting.
+     Hz50 = 1,
++    /// Use the 60 Hz shutter setting.
+     Hz60 = 2,
++    /// Follow the calibrated ambient waveform detector.
+     Auto = 3,
+ }
+ 
+@@ -51,10 +59,14 @@
+ /// Program the effective shutter with the sensor's existing exposure setter.
+ /// Stop the firmware subscription only after the final automatic stream leaves.
+ pub trait Device {
++    /// Error returned by the sensor or waveform provider.
+     type Error;
+ 
++    /// Subscribe to waveform scans for the first automatic stream.
+     fn start_samples(&mut self) -> Result<(), Self::Error>;
++    /// Release the waveform subscription after the last automatic stream.
+     fn stop_samples(&mut self);
++    /// Program the sensor or clear its constraint when the frequency is None.
+     fn set_shutter_frequency(
+         &mut self,
+         camera: Camera,
+@@ -62,12 +74,16 @@
+     ) -> Result<(), Self::Error>;
+ }
+ 
++/// Reason a camera policy or streaming transition could not be applied.
+ #[derive(Debug, Eq, PartialEq)]
+ pub enum ChangeError<E> {
++    /// No detector with valid calibration is available.
+     AutoUnavailable,
++    /// A provider rejected the requested change.
+     Device(E),
+ }
+ 
++/// Coordinates two independently controlled cameras sharing one detector.
+ pub struct CameraDemand {
+     detector: Option<Detector>,
+     streams: [Stream; 2],
+@@ -75,6 +91,7 @@
+ }
+ 
+ impl CameraDemand {
++    /// Initialize both streams idle. Manual modes remain available without calibration.
+     pub fn new(calibration: Option<Calibration>) -> Self {
+         Self {
+             detector: calibration.and_then(Detector::new),
+@@ -83,10 +100,12 @@
+         }
+     }
+ 
++    /// Return whether calibration allowed the detector to start.
+     pub fn has_auto(&self) -> bool {
+         self.detector.is_some()
+     }
+ 
++    /// Change the requested policy and apply it immediately to an active stream.
+     pub fn set_policy<D: Device>(
+         &mut self,
+         device: &mut D,
+@@ -106,6 +125,7 @@
+         )
+     }
+ 
++    /// Update streaming state and acquire or release the shared subscription as needed.
+     pub fn set_streaming<D: Device>(
+         &mut self,
+         device: &mut D,
+@@ -122,10 +142,12 @@
+         )
+     }
+ 
++    /// Return the requested mode, including when the camera is idle.
+     pub fn policy(&self, camera: Camera) -> PowerLine {
+         self.streams[camera as usize].mode
+     }
+ 
++    /// Return the most recent effective shutter frequency tracked for this camera.
+     pub fn applied_frequency(&self, camera: Camera) -> Option<Frequency> {
+         self.applied[camera as usize]
+     }
+@@ -146,7 +168,8 @@
+     /// Keep the last applied setting until the new waveform is qualified.
+     pub fn discontinuity(&mut self) {
+         if let Some(detector) = &mut self.detector {
+-            detector.reset_epoch();
++            // A failed shutter update must not cross an SSC epoch.
++            detector.reset();
+         }
+     }
+ 
+@@ -161,7 +184,7 @@
+         let stream = self.streams[slot];
+         if stream.needs_samples() {
+             let frequency = stream.shutter_frequency(self.confirmed());
+-            if self.applied[slot] != frequency {
++            if frequency.is_some() && self.applied[slot] != frequency {
+                 device.set_shutter_frequency(camera, frequency)?;
+                 self.applied[slot] = frequency;
+             }
+@@ -189,7 +212,12 @@
+             device.start_samples().map_err(ChangeError::Device)?;
+         }
+ 
+-        let frequency = next.shutter_frequency(self.confirmed());
++        // Repeating Auto while the detector recovers must not clear a working shutter.
++        let frequency = if old.needs_samples() && next.needs_samples() {
++            self.confirmed().or(self.applied[slot])
++        } else {
++            next.shutter_frequency(self.confirmed())
++        };
+         if next.streaming
+             && (!old.streaming || old.mode != next.mode || self.applied[slot] != frequency)
+         {
+diff --git a/drivers/media/common/kernel_ffi.rs b/drivers/media/common/kernel_ffi.rs
+--- a/drivers/media/common/kernel_ffi.rs
++++ b/drivers/media/common/kernel_ffi.rs
+@@ -9,7 +9,7 @@
+ const EOPNOTSUPP: c_int = -95;
+ 
+ #[repr(C)]
+-pub struct FlickerOps {
++struct FlickerOps {
+     context: *mut c_void,
+     start: Option<unsafe extern "C" fn(*mut c_void) -> c_int>,
+     stop: Option<unsafe extern "C" fn(*mut c_void)>,
+diff --git a/drivers/media/common/uke-flicker-rust.rs b/drivers/media/common/uke-flicker-rust.rs
+--- a/drivers/media/common/uke-flicker-rust.rs
++++ b/drivers/media/common/uke-flicker-rust.rs
+@@ -1,29 +1,42 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+-#![no_std]
++//! Classify ambient flicker and coordinate anti-banding for both Uke cameras.
+ 
++// Kbuild supplies no_std as a crate attribute for kernel objects.
++#![cfg_attr(not(CONFIG_RUST), no_std)]
++
++/// Shared sampling and per-camera shutter policy.
+ pub mod camera_demand;
+ #[cfg(feature = "kernel-ffi")]
+ mod kernel_ffi;
+ 
+ const MAX_SAMPLES: usize = 120;
++/// Size in bytes of one complete SSC waveform scan, including padding.
+ pub const SCAN_SIZE: usize = 1024;
+ const MAX_GAP_NS: u64 = 200_000_000;
+ const WINDOW: u8 = 5;
+ const VOTES: u8 = 4;
+ const SCALE: i64 = 127;
+ 
++/// Mains frequency inferred from optical modulation at twice the line rate.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub enum Frequency {
++    /// 50 Hz mains with a 100 Hz optical component.
+     Hz50,
++    /// 60 Hz mains with a 120 Hz optical component.
+     Hz60,
+ }
+ 
++/// Parameters measured for the fitted waveform sensor.
+ pub struct Calibration {
++    /// Sampling rate of the waveform in millihertz.
+     pub sample_rate_millihz: u32,
++    /// Minimum accepted modulation in parts per million.
+     pub minimum_modulation_ppm: u32,
++    /// Sensor sample threshold at which clipping invalidates the waveform.
+     pub saturation: i32,
+ }
+ 
++/// Fixed-size waveform classifier with consecutive voting windows.
+ pub struct Detector {
+     calibration: Calibration,
+     waves: [[[i16; MAX_SAMPLES]; 2]; 2],
+@@ -36,6 +49,7 @@
+ }
+ 
+ impl Detector {
++    /// Prepare both reference waveforms, returning None for unsupported calibration.
+     pub fn new(calibration: Calibration) -> Option<Self> {
+         if calibration.sample_rate_millihz <= 240_000
+             || calibration.sample_rate_millihz > MAX_SAMPLES as u32 * 40_000
+@@ -68,10 +82,12 @@
+         })
+     }
+ 
++    /// Return the last confirmed selection for the current sampling epoch.
+     pub fn confirmed(&self) -> Option<Frequency> {
+         self.confirmed
+     }
+ 
++    /// Discard timing, votes and frequency selection before a new epoch.
+     pub fn reset(&mut self) {
+         self.reset_epoch();
+         self.confirmed = None;
+@@ -101,7 +117,8 @@
+             return None;
+         }
+         if self.last_arrival != 0 && arrival - self.last_arrival > MAX_GAP_NS {
+-            self.clear_window();
++            // Expire unacknowledged shutter changes. Each stream keeps its applied setting.
++            self.reset();
+         }
+         self.last_tick = tick;
+         self.last_arrival = arrival;

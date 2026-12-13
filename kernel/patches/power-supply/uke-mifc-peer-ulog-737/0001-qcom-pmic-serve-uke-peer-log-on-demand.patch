@@ -1,0 +1,365 @@
+diff --git a/Documentation/ABI/testing/sysfs-driver-uke-mifc-peer-log b/Documentation/ABI/testing/sysfs-driver-uke-mifc-peer-log
+new file mode 100644
+index 0000000..4f110b5
+--- /dev/null
++++ b/Documentation/ABI/testing/sysfs-driver-uke-mifc-peer-log
+@@ -0,0 +1,32 @@
++What:		/sys/bus/rpmsg/devices/*/uke_mifc_peer_log
++Date:		December 2026
++Contact:	Linux power supply subsystem maintainers
++Description:
++		Root-only observation of the Xiaomi Uke charger diagnostic
++		channel. A read requests one BATTMAN ULog reply. The driver
++		keeps its endpoint registered and does not poll.
++
++		schema=1 identifies the space-separated fields. instance
++		identifies the driver probe during this boot. receipt counts
++		admitted replies within that instance. payload_bytes counts
++		bytes before the first NUL or the end of the fixed buffer.
++		reply_nul reports whether a NUL occurred. partial_line
++		indicates a trailing fragment that was excluded.
++
++		complete_lines counts newline-terminated lines.
++		metadata_records counts matching OEM header metadata lines.
++		xiaomi_cmd6_records counts metadata lines with Xiaomi SVID
++		0x2717 and unstructured command 6. All fields are numeric.
++		Raw headers, logged data words and the text remain private.
++
++		A receipt identifies the diagnostic reply, not when its
++		records were written or the state of any charging session.
++		Authentication and current attachment require independent
++		evidence. A reply may contain earlier, omitted or truncated
++		firmware records.
++
++		A read can return EBUSY if another reader owns the request
++		or the transport has no send intent. It returns
++		ETIMEDOUT if the reply is late and EAGAIN until the old
++		reply has been discarded. Removal ends an in-flight read
++		with ENODEV. There is no firmware setting exposed here.
+diff --git a/drivers/soc/qcom/pmic_pdcharger_ulog.c b/drivers/soc/qcom/pmic_pdcharger_ulog.c
+index 06cd9c4..d2c2eaa 100644
+--- a/drivers/soc/qcom/pmic_pdcharger_ulog.c
++++ b/drivers/soc/qcom/pmic_pdcharger_ulog.c
+@@ -3,6 +3,13 @@
+  * Copyright (c) 2019-2022, The Linux Foundation. All rights reserved.
+  * Copyright (c) 2023, Linaro Ltd
+  */
++#include <linux/atomic.h>
++#include <linux/bits.h>
++#include <linux/completion.h>
++#include <linux/hex.h>
++#include <linux/jiffies.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
+ #include <linux/of_device.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+@@ -10,6 +17,9 @@
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/pdr.h>
+ #include <linux/debugfs.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/unaligned.h>
+ 
+ #define CREATE_TRACE_POINTS
+ #include "pmic_pdcharger_ulog.h"
+@@ -23,6 +33,36 @@
+ #define LOG_DEFAULT_TIME_MS		1000
+ 
+ #define MAX_ULOG_SIZE			8192
++#define UKE_PEER_REPLY_TIMEOUT_MS	2000
++#define UKE_PEER_VENDOR_ID		0x2717
++#define UKE_PEER_VERDICT_COMMAND	6
++
++enum uke_peer_log_state {
++	UKE_PEER_IDLE,
++	UKE_PEER_WAITING,
++	UKE_PEER_READY,
++	UKE_PEER_DRAINING,
++	UKE_PEER_REMOVED,
++};
++
++struct uke_peer_log_summary {
++	size_t payload_bytes;
++	unsigned int complete_lines;
++	unsigned int metadata_records;
++	unsigned int xiaomi_cmd6_records;
++	bool reply_nul;
++	bool partial_line;
++};
++
++struct uke_peer_log {
++	struct mutex request_lock;
++	spinlock_t state_lock;
++	struct completion reply;
++	enum uke_peer_log_state state;
++	struct uke_peer_log_summary summary;
++	u64 instance;
++	u64 receipt;
++};
+ 
+ struct pmic_pdcharger_ulog_hdr {
+ 	__le32 owner;
+@@ -33,11 +73,12 @@ struct pmic_pdcharger_ulog_hdr {
+ struct pmic_pdcharger_ulog {
+ 	struct rpmsg_device *rpdev;
+ 	struct delayed_work ulog_work;
++	struct uke_peer_log *peer;
+ };
+ 
+ struct get_ulog_req_msg {
+ 	struct pmic_pdcharger_ulog_hdr	hdr;
+-	u32				log_size;
++	__le32				log_size;
+ };
+ 
+ struct get_ulog_resp_msg {
+@@ -45,10 +86,9 @@ struct get_ulog_resp_msg {
+ 	u8				buf[MAX_ULOG_SIZE];
+ };
+ 
+-static int pmic_pdcharger_ulog_write_async(struct pmic_pdcharger_ulog *pg, void *data, size_t len)
+-{
+-	return rpmsg_send(pg->rpdev->ept, data, len);
+-}
++static atomic64_t uke_peer_instance = ATOMIC64_INIT(0);
++static const char uke_peer_log_header_prefix[] =
++	"Warn: pe_vdm_cust_cmd_verified_ack_init: pe_vdm_cust_cmd_verified_ack_init.vdm_hdr =0x";
+ 
+ static int pmic_pdcharger_ulog_request(struct pmic_pdcharger_ulog *pg)
+ {
+@@ -58,12 +98,168 @@ static int pmic_pdcharger_ulog_request(struct pmic_pdcharger_ulog *pg)
+ 			.type = cpu_to_le32(MSG_TYPE_REQ_RESP),
+ 			.opcode = cpu_to_le32(GET_CHG_ULOG_REQ)
+ 		},
+-		.log_size = MAX_ULOG_SIZE
++		.log_size = cpu_to_le32(MAX_ULOG_SIZE)
+ 	};
+ 
+-	return pmic_pdcharger_ulog_write_async(pg, &req_msg, sizeof(req_msg));
++	if (pg->peer)
++		return rpmsg_trysend(pg->rpdev->ept, &req_msg, sizeof(req_msg));
++
++	return rpmsg_send(pg->rpdev->ept, &req_msg, sizeof(req_msg));
++}
++
++/* Accept only the complete OEM metadata line, never its adjacent data words. */
++static bool uke_peer_log_header(const char *line, const char *end, u32 *header)
++{
++	static const char count[] = " NumberOfDataObject=";
++	const char *start, *pos;
++	u32 value = 0;
++	int digit;
++
++	if (end > line && end[-1] == '\r')
++		end--;
++
++	start = strnstr(line, uke_peer_log_header_prefix, end - line);
++	if (!start)
++		return false;
++	start += sizeof(uke_peer_log_header_prefix) - 1;
++
++	for (pos = start; pos < end; pos++) {
++		digit = hex_to_bin(*pos);
++		if (digit < 0)
++			break;
++		if (pos - start == 8)
++			return false;
++		value = (value << 4) | digit;
++	}
++
++	if (pos == start || end - pos != sizeof(count) ||
++	    memcmp(pos, count, sizeof(count) - 1) ||
++	    end[-1] < '1' || end[-1] > '7')
++		return false;
++
++	*header = value;
++	return true;
++}
++
++static void uke_peer_log_summarize(const u8 *payload, struct uke_peer_log_summary *summary)
++{
++	const char *line = (const char *)payload;
++	const char *nul = memchr(line, '\0', MAX_ULOG_SIZE);
++	const char *end = nul ? nul : line + MAX_ULOG_SIZE;
++	const char *newline;
++	u32 header;
++
++	summary->reply_nul = !!nul;
++	summary->payload_bytes = end - line;
++
++	while ((newline = memchr(line, '\n', end - line))) {
++		summary->complete_lines++;
++		if (uke_peer_log_header(line, newline, &header)) {
++			summary->metadata_records++;
++			if ((header >> 16) == UKE_PEER_VENDOR_ID &&
++			    !(header & BIT(15)) &&
++			    (header & 0x1f) == UKE_PEER_VERDICT_COMMAND)
++				summary->xiaomi_cmd6_records++;
++		}
++		line = newline + 1;
++	}
++	summary->partial_line = line != end;
++}
++
++static void uke_peer_log_receive(struct uke_peer_log *peer, const u8 *payload)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&peer->state_lock, flags);
++	switch (peer->state) {
++	case UKE_PEER_WAITING:
++		memset(&peer->summary, 0, sizeof(peer->summary));
++		uke_peer_log_summarize(payload, &peer->summary);
++		peer->receipt++;
++		peer->state = UKE_PEER_READY;
++		complete(&peer->reply);
++		break;
++	case UKE_PEER_DRAINING:
++		/* The earlier unnumbered request still owns this reply. */
++		peer->state = UKE_PEER_IDLE;
++		break;
++	default:
++		break;
++	}
++	spin_unlock_irqrestore(&peer->state_lock, flags);
++}
++
++static ssize_t uke_mifc_peer_log_show(struct device *dev, struct device_attribute *attr,
++				    char *buf)
++{
++	struct pmic_pdcharger_ulog *pg = dev_get_drvdata(dev);
++	struct uke_peer_log *peer = pg->peer;
++	struct uke_peer_log_summary summary;
++	unsigned long flags;
++	long waited = 0;
++	ssize_t result;
++	u64 receipt;
++	int ret;
++
++	if (!mutex_trylock(&peer->request_lock))
++		return -EBUSY;
++
++	spin_lock_irqsave(&peer->state_lock, flags);
++	if (peer->state == UKE_PEER_REMOVED) {
++		result = -ENODEV;
++		goto unlock_state;
++	}
++	if (peer->state != UKE_PEER_IDLE) {
++		result = -EAGAIN;
++		goto unlock_state;
++	}
++	reinit_completion(&peer->reply);
++	peer->state = UKE_PEER_WAITING;
++	spin_unlock_irqrestore(&peer->state_lock, flags);
++
++	ret = pmic_pdcharger_ulog_request(pg);
++	if (!ret)
++		waited = wait_for_completion_interruptible_timeout(&peer->reply,
++					msecs_to_jiffies(UKE_PEER_REPLY_TIMEOUT_MS));
++
++	spin_lock_irqsave(&peer->state_lock, flags);
++	if (peer->state == UKE_PEER_REMOVED) {
++		result = -ENODEV;
++		goto unlock_state;
++	}
++	if (ret) {
++		peer->state = UKE_PEER_IDLE;
++		result = ret;
++		goto unlock_state;
++	}
++	if (peer->state != UKE_PEER_READY) {
++		peer->state = UKE_PEER_DRAINING;
++		result = waited < 0 ? waited : -ETIMEDOUT;
++		goto unlock_state;
++	}
++
++	summary = peer->summary;
++	receipt = peer->receipt;
++	peer->state = UKE_PEER_IDLE;
++	spin_unlock_irqrestore(&peer->state_lock, flags);
++
++	result = sysfs_emit(buf,
++		"schema=1 instance=%llu receipt=%llu payload_bytes=%zu reply_nul=%u partial_line=%u complete_lines=%u metadata_records=%u xiaomi_cmd6_records=%u\n",
++		(unsigned long long)peer->instance, (unsigned long long)receipt,
++		summary.payload_bytes, summary.reply_nul, summary.partial_line,
++		summary.complete_lines, summary.metadata_records,
++		summary.xiaomi_cmd6_records);
++	goto unlock_request;
++
++unlock_state:
++	spin_unlock_irqrestore(&peer->state_lock, flags);
++unlock_request:
++	mutex_unlock(&peer->request_lock);
++	return result;
+ }
+ 
++static DEVICE_ATTR(uke_mifc_peer_log, 0400, uke_mifc_peer_log_show, NULL);
++
+ static void pmic_pdcharger_ulog_work(struct work_struct *work)
+ {
+ 	struct pmic_pdcharger_ulog *pg = container_of(work, struct pmic_pdcharger_ulog,
+@@ -102,10 +298,23 @@ static int pmic_pdcharger_ulog_rpmsg_callback(struct rpmsg_device *rpdev, void *
+ 					      int len, void *priv, u32 addr)
+ {
+ 	struct pmic_pdcharger_ulog *pg = dev_get_drvdata(&rpdev->dev);
+-	struct pmic_pdcharger_ulog_hdr *hdr = data;
++	const struct get_ulog_resp_msg *resp = data;
+ 	u32 opcode;
+ 
+-	opcode = le32_to_cpu(hdr->opcode);
++	if (!pg)
++		return -ENODEV;
++	if (len < (int)sizeof(resp->hdr))
++		return -EPROTO;
++
++	opcode = get_unaligned_le32(&resp->hdr.opcode);
++	if (pg->peer) {
++		if (len != sizeof(*resp) || opcode != GET_CHG_ULOG_REQ ||
++		    get_unaligned_le32(&resp->hdr.owner) != MSG_OWNER_CHG_ULOG ||
++		    get_unaligned_le32(&resp->hdr.type) != MSG_TYPE_REQ_RESP)
++			return -EPROTO;
++		uke_peer_log_receive(pg->peer, resp->buf);
++		return 0;
++	}
+ 
+ 	switch (opcode) {
+ 	case GET_CHG_ULOG_REQ:
+@@ -130,6 +339,18 @@ static int pmic_pdcharger_ulog_rpmsg_probe(struct rpmsg_device *rpdev)
+ 		return -ENOMEM;
+ 
+ 	pg->rpdev = rpdev;
++	if (of_machine_is_compatible("xiaomi,uke")) {
++		pg->peer = devm_kzalloc(dev, sizeof(*pg->peer), GFP_KERNEL);
++		if (!pg->peer)
++			return -ENOMEM;
++		mutex_init(&pg->peer->request_lock);
++		spin_lock_init(&pg->peer->state_lock);
++		init_completion(&pg->peer->reply);
++		pg->peer->instance = atomic64_inc_return(&uke_peer_instance);
++		dev_set_drvdata(dev, pg);
++		return device_create_file(dev, &dev_attr_uke_mifc_peer_log);
++	}
++
+ 	INIT_DELAYED_WORK(&pg->ulog_work, pmic_pdcharger_ulog_work);
+ 
+ 	dev_set_drvdata(dev, pg);
+@@ -142,6 +363,17 @@ static int pmic_pdcharger_ulog_rpmsg_probe(struct rpmsg_device *rpdev)
+ static void pmic_pdcharger_ulog_rpmsg_remove(struct rpmsg_device *rpdev)
+ {
+ 	struct pmic_pdcharger_ulog *pg = dev_get_drvdata(&rpdev->dev);
++	struct uke_peer_log *peer = pg->peer;
++	unsigned long flags;
++
++	if (peer) {
++		spin_lock_irqsave(&peer->state_lock, flags);
++		peer->state = UKE_PEER_REMOVED;
++		complete_all(&peer->reply);
++		spin_unlock_irqrestore(&peer->state_lock, flags);
++		device_remove_file(&rpdev->dev, &dev_attr_uke_mifc_peer_log);
++		return;
++	}
+ 
+ 	disable_delayed_work_sync(&pg->ulog_work);
+ }

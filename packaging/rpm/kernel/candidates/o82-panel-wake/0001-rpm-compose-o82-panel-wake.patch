@@ -1,0 +1,67 @@
+--- a/senemos-uke-linux-kernel-mainline-unstable.spec
++++ b/senemos-uke-linux-kernel-mainline-unstable.spec
+@@ -18,7 +18,7 @@
+ %global senemos_build_release 13
+ %endif
+ %global source_krel %{uke_seed_version}-%{senemos_build_release}-unstable
+-%global normal_rpm_release 51
++%global normal_rpm_release 52
+ %global normal_parent_copr 11386885
+ %global krel %{version}-%{normal_rpm_release}-unstable
+ %global uke_audio_driver %(printf 'uke%%s' '%{uke_seed_version}-%{senemos_build_release}u' | tr '.' '_')
+@@ -326,6 +326,7 @@
+ Source515: uke-camera-crm-timeout-736.tar.xz
+ Source516: uke-charge-threshold-pair-736.tar.xz
+ Source517: uke-msm-fb-lifetime-736.tar.xz
++Source518: uke-o82-panel-wake-736.tar.xz
+ 
+ %description
+ Source-built kernel with the reviewed O82 native display profile.
+@@ -2058,6 +2059,10 @@
+ printf "%%s  %%s\n" acc64cb18d321dd3eaf78c0a9e21fcfc6e741867e4d78c87154d6fbcba3af59c "%{SOURCE517}" | sha256sum -c --strict
+ mkdir "$msm_lifetime_assets"
+ tar -xJf "%{SOURCE517}" -C "$msm_lifetime_assets"
++panel_wake_assets=$PWD/native-generated/uke-o82-panel-wake
++printf "%%s  %%s\n" 63ce2f69d909dedd2c9a543a61d53024a16bea9e9483d1efd3d13aac67a74c6d "%{SOURCE518}" | sha256sum -c --strict
++mkdir "$panel_wake_assets"
++tar -xJf "%{SOURCE518}" -C "$panel_wake_assets"
+ bash "$runtime_736_assets/build-with-runtime-layer.sh" "$PWD" %{_uke_out} "$runtime_736_assets" %{SOURCE0} %{SOURCE485} \
+     bash "$candidate_assets/build-with-73629.sh" "$PWD" %{_uke_out} "$candidate_assets" \
+         bash "$candidate_73630/build-with-73630.sh" "$PWD" %{_uke_out} "$candidate_73630" \
+@@ -2087,8 +2092,15 @@
+         bash "$touch_motion/with-touch-motion.sh" "$PWD" %{_uke_out} \
+         bash "$charge_pair_assets/build-with-charge-threshold-pair.sh" "$PWD" \
+         bash "$msm_lifetime_assets/build-with-retention.sh" "$PWD" %{_uke_out} \
++        bash "$panel_wake_assets/build-with-layer.sh" "$PWD" "$panel_wake_assets" \
+         bash boot-recipe/src/boot/build-payload.sh "$PWD" %{_uke_out} %{uke_boot_userspace}/base '%{krel}' "$jobs" fs19xx-vi-diagnostic
+ journal_out=%{_uke_out}/uke-journal-736
++panel_wake_out=%{_uke_out}/uke-o82-panel-wake
++mkdir -p "$panel_wake_out"
++panel_wake_object=drivers/gpu/drm/panel/panel-xiaomi-o82.o
++readelf -h "%{_uke_out}/$panel_wake_object" | grep -E 'Machine:.*AArch64'
++(cd %{_uke_out}; sha256sum "$panel_wake_object") > "$panel_wake_out/object.sha256"
++cp "$panel_wake_assets"/{preimages,postimages}.sha256 "$panel_wake_out/"
+ mkdir -p "$journal_out"
+ for object in sound/core/pcm_drm_eld.o drivers/gpu/drm/msm/dp/dp_display.o drivers/net/wireless/ath/ath11k/core.o; do
+     readelf -h "%{_uke_out}/$object" | grep -E 'Machine:.*AArch64'
+@@ -3271,6 +3283,9 @@
+ install -Dm644 %{_uke_out}/uke-camera-crm-timeout/objects.sha256 "$identity/camera-crm-timeout-objects.sha256"
+ install -Dm644 %{_uke_out}/uke-camera-crm-timeout/source.sha256 "$identity/camera-crm-timeout-source.sha256"
+ install -Dm644 %{_uke_out}/uke-gem-folio-policy/source.sha256 "$identity/uke-gem-folio-policy-source.sha256"
++for receipt in preimages.sha256 postimages.sha256 object.sha256; do
++    install -Dm644 "%{_uke_out}/uke-o82-panel-wake/$receipt" "$identity/uke-o82-panel-wake-$receipt"
++done
+ install -Dm644 %{_uke_out}/uke-journal-736/source.sha256 "$identity/uke-journal-736-source.sha256"
+ install -Dm644 %{_uke_out}/uke-journal-736/objects.sha256 "$identity/uke-journal-736-objects.sha256"
+ install -Dm644 %{_uke_out}/uke-journal-736/msm-kms-open-source.sha256 "$identity/uke-msm-kms-open-source.sha256"
+@@ -3418,6 +3433,10 @@
+ /usr/lib/senemos/default-boot.img
+ 
+ %changelog
++* Tue Dec 01 2026 Uke Linux Maintainers - 7.3.6-52
++- Narrow O82-42 power-up timer ranges at the existing minimum delays.
++- Use the qualified OEM batch path for O82-36 and retain serial selection.
++
+ * Mon Nov 30 2026 Uke Linux Maintainers - 7.3.6-51
+ - Retain a bounded set of native scanout VMA references for framebuffer lifetime (opt-in).
+ - Recheck KMS VMA ownership after waiting for the GEM and VM locks.

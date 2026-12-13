@@ -1,0 +1,5 @@
+androidboot.hardware=android-desktop
+androidboot.hardware.platform=android-desktop
+androidboot.boot_devices=soc/1d84000.ufshc
+androidboot.bootdevice=1d84000.ufshc
+kernel.firmware_class.path=/vendor/firmware

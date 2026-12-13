@@ -1,0 +1,136 @@
+# Senemos early boot selector
+
+The kernel boot recipe builds `/usr/libexec/uke-boot-selector` into the initramfs and installs the shared-boot coordinator before `sysroot.mount`. It runs on the `linux` root profile when `/etc/uke-shared-boot.profile` is present. That root-owned file in the verified ramdisk contains `uke-shared-boot-v1` and the exact kernel release on separate lines. The file is identical across devices using the same boot cohort.
+
+The coordinator discovers the registered partition through the live GPT and checks each PARTUUID against its expected label and the physical Uke UFS topology. The Fedora path continues through the existing root guard. For Android, a qualified first-stage adapter is required at `/usr/libexec/uke-android-first-stage`. It must be supplied by the verified ramdisk. The coordinator calls these fixed operations.
+
+```text
+uke-android-first-stage probe DATA_DEVICE SUPER_DEVICE KERNEL_RELEASE
+uke-android-first-stage prepare DATA_DEVICE SUPER_DEVICE KERNEL_RELEASE /sysroot.android
+```
+
+The adapter's read-only probe checks compatibility with the current Android firmware, boot configuration, verified mounts and storage state, including any outstanding resume case. Preparation supplies a mounted tmpfs root with a root-owned `/init`. On success, systemd switches root to that init as PID 1 under the running kernel. A failed preparation leaves normal root mounting blocked. The optional rescue adapter `/usr/libexec/uke-shared-rescue` uses `probe DEVICE RELEASE` and `prepare DEVICE RELEASE /sysroot.rescue` to supply its independently verified root.
+
+`choose` prints a JSON result with `target`, `menu` and `timeout`. `route` makes the same interactive decision and prints just the target name. Both return 3 if every boot path is unavailable. A single available operating system returns immediately. `decide` applies the same selection policy to an explicit cover observation without opening input or display devices.
+
+```text
+uke-boot-selector choose PARTUUID FEDORA_READY ANDROID_READY RESCUE_READY
+uke-boot-selector decide PARTUUID FEDORA_READY ANDROID_READY RESCUE_READY open|closed|unknown
+```
+
+Each readiness argument is `0` or `1`. The coordinator must derive readiness from its verified boot profile, exact partition identity and usable handoff. Mutable selector preferences cannot authorize an operating system. Pass `-` for the PARTUUID on paths with fewer than two operating systems.
+
+On the two-system path, menu mode uses the early framebuffer with volume and short power keys from the native input devices. Cover mode reads the Uke lid switch without opening the display. An unavailable or ambiguous lid state uses the configured default. Menu mode falls back to its initial selection when input or the framebuffer is unavailable.
+
+## State and host interfaces
+
+The state device must be the 4 MiB `uke_boot_state` GPT partition on the Uke UFS controller. Its GPT PARTUUID identifies the installation. Format version 1 stores two 4096-byte records at offsets 0 and 1 MiB. Each contains the PARTUUID, generation, mode, preferences, verified layout probe count and a CRC. The writer holds an exclusive device lock, updates the older copy and synchronizes and verifies it. The reader selects the newest valid record and rejects conflicting records with the same generation.
+
+- After verifying the written GPT and boot payloads, the installer calls `register STATE_UUID FEDORA_UUID USERDATA_UUID SUPER_UUID RESCUE_UUID_OR_DASH`. Source UUIDs are taken from the reviewed installer's `boot_registration` object. This starts with default Fedora, a five-second timeout and a probe count of zero. The runtime uses `registration STATE_UUID` to read the current provisioning record.
+- After verifying an active shared installation, the Fedora coordinator calls `publish PARTUUID`. The versioned selector under `/usr/lib/modules/<release>/` exposes read-only preferences in `/run/uke-boot-selector/status`. The record contains the schema tag, PARTUUID, current boot ID, mode, default, timeout, remember flag, closed-cover target and generation, one value per line.
+- Uke Control's privileged adapter uses `configure-active GENERATION menu|cover fedora|android SECONDS REMEMBER CLOSED_TARGET`. The selector checks the active boot ID and partition identity, compares the generation under the partition lock and republishes after writing and verifying the state. The timeout is 0–60 seconds and remember is `0` or `1`.
+- The coordinator calls `probe-confirmed PARTUUID` once per boot after verifying both targets, up to three durable observations. A Fedora service after local filesystems verifies the real mounted root and updates the last successful entry on a registered boot. On a Fedora-only installation it records three distinct boot IDs for the physical root in its persistent state directory. Android's eventual health adapter calls `boot-confirmed PARTUUID android` after its own acceptance conditions.
+
+Shared activation requires the qualified Android first-stage adapter and its matching boot cohort. The initramfs source package includes the coordinator without enabling a shared profile by default.
+
+For PC provisioning, `tools/boot/boot-state-image.cpp` emits a 4 MiB
+state image containing two valid registration records. Supply the
+verified GPT PARTUUIDs for the state, Fedora, Android userdata and
+Android super partitions, followed by the optional Fedora rescue PARTUUID
+or a dash and a new installation UUID. The PC tool writes the image to
+standard output. Recheck the disk identity and GPT through the installer
+before provisioning the partition.
+
+The PC capture target uses `senemos.boot=provision-v1` and
+`rd.systemd.unit=uke-provision-capture.target` in a dedicated initramfs.
+`src/boot/provision/stage-capture.sh` installs its ARM64 responder and
+units into that initramfs. The target uses the existing Uke CDC ACM
+gadget owner and opens the UFS user area read-only. It answers
+`GET GPT1\n` with checksummed copies of the protective MBR and both
+GPT headers and tables. The PC can also send
+`GET ANDROID1 SLOT CHALLENGE SIZES\n` for installed Android verification.
+The responder checks the bootloader slot and reads a fixed set of boot
+companions and logical images from the selected `super` metadata.
+It returns their SHA-256 digests, the challenge, UFS identity and five
+GPT region digests. The PC supplies and verifies the exact image lengths
+from the release inventory.
+The `GET ANDROID2` form also captures the complete `boot`, `vbmeta`
+and `vbmeta_system` partitions of that slot. The responder sends each
+partition's length and SHA-256 digest before the raw bytes, and rechecks
+the slot and GPT before ending the stream. These images form the local
+PC boot-chain backup.
+After the PC writes or restores the shared boot images, it can send
+`GET BOOTCHAIN1 SLOT CHALLENGE BOOT_BYTES VBMETA_BYTES VBMETA_SYSTEM_BYTES\n`.
+The capture target reads those three ranges back from the active slot and
+returns their digests along with the slot, challenge, UFS identity and GPT
+region digests. The PC compares them with the reviewed GPT and the expected
+image digests in its completed Fastboot transfer receipt.
+The PC installer must pair the captured UFS unit with the originating
+Fastboot device before using it for installation.
+
+The provisioning GPT transaction checks the original userdata extent,
+Android userdata identity, factory partition records and both GPT
+copies. It writes the backup copy first, verifies each synced write
+and checks both copies at the end. An explicit resume can continue from
+an exact checkpoint of the same transaction. The host fixture tool
+rehearses the transaction on a regular file.
+
+The boot builder enables the shared profile when supplied with both
+`UKE_SHARED_ANDROID_FRAGMENT` and `UKE_SHARED_ANDROID_FRAGMENT_SHA256`.
+The latter pins the fragment's `SHA256SUMS` file. The fragment carries the
+profile, a static AArch64 adapter, the compressed first-stage archive and
+its manifest. The builder verifies the archive's module signatures against
+the certificate for the Image it is linking.
+
+The same build can produce the fragment after building its modules. Set
+`UKE_SHARED_ANDROID_BUILD_SOURCE` to the checked unified-boot source,
+`UKE_SHARED_ANDROID_BUILD_INPUT` to the pinned Android input directory
+including `vbmeta_system.img`, and `UKE_SHARED_ANDROID_VBMETA_SHA256` to
+that independently obtained child's SHA-256. This flow requires the
+reviewed Android device-mapper source and an AArch64 build host. The
+build checks the installed modules before producing the archive, then
+records the Senemos boot image, module inventory and certificate digests
+in `shared-android-build/senemos-boot.json`. It exports the bootloader
+compatible image and verifies the embedded Linux configuration and Android
+archive in `shared-android-build/final`. The Android AVB signer consumes
+that directory. The cohort verifier can then export the three shared
+Fastboot images with their verification receipt.
+
+Set `UKE_EXPORT_PROVISIONING_PROFILES=1` on that build to link the
+dedicated capture and write profiles from its existing compiled kernel.
+The builder emits both Fastboot boot wrappers and their checksums under
+`provisioning-images/`. The normal kernel image is linked again using
+the original shared-profile configuration after the two exports.
+
+At startup the adapter checks the registered
+UFS devices, the wrapped-key ICE profile and the active slot's
+`vbmeta_system` digest. Preparation verifies the ramdisk again, stages
+Android's root in tmpfs and makes the physical persist device read-only
+before handing control to Android init.
+
+The shared build adds `senemos.boot=shared-v1` to the compiled command
+line. Senemos retains its root and init arguments and accepts the
+recognized Android boot properties from the ABL handoff. The kernel
+adds `senemos.android_handoff=valid` only after validating the supplied
+properties and their size. The adapter requires both markers. Duplicate
+or malformed additional Android properties suppress Android admission
+while Fedora retains the same root selection. Bootconfig remains
+available through its normal kernel interface, and the adapter compares
+any slot suffix supplied by both sources.
+
+## Shared kernel updates
+
+Registration assigns an installation epoch. Two additional 4096-byte records at offsets 2 MiB and 3 MiB in the same partition store the update journal for that epoch. The journal binds each cohort to its physical slot, exact kernel release, full boot image SHA-256 and signed cohort receipt SHA-256.
+
+```text
+uke-boot-selector trial-status STATE_UUID
+uke-boot-selector trial-seed STATE_UUID RUNNING_COHORT
+uke-boot-selector trial-begin STATE_UUID RUNNING_COHORT CANDIDATE_COHORT
+uke-boot-selector trial-verified STATE_UUID CANDIDATE_COHORT
+uke-boot-selector trial-arm STATE_UUID RUNNING_COHORT CANDIDATE_COHORT
+uke-boot-selector trial-health STATE_UUID fedora|android RUNNING_COHORT
+uke-boot-selector trial-accepted STATE_UUID RUNNING_COHORT
+uke-boot-selector trial-returned STATE_UUID RUNNING_COHORT
+```
+
+A cohort argument expands to `a|b RELEASE BOOT_SHA256 RECEIPT_SHA256`. The status reports both cohort identities for recovery, with a null candidate while stable. The writer must read back and verify the inactive cohort before arming it. The journal requires Fedora and Android health from two distinct candidate boots before recording acceptance. The backend verifies the physical slot, Android snapshot status and health evidence before calling the journal. It owns the platform's slot mutation and Android update lease. Slot acceptance is recorded after platform readback. A verified return records the accepted baseline and prevents automatic retry of the failed release.

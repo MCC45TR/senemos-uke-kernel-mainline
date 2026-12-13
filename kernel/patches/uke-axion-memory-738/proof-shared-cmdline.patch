@@ -1,0 +1,23 @@
+--- a/boot/image/set-unified-kernel-cmdline.sh
++++ b/boot/image/set-unified-kernel-cmdline.sh
+@@ -18,10 +18,12 @@
+ neutral=(rdinit=/init senemos.boot=unified-v1)
+ init=0
+ root=0
++shared=0
+ for argument in "${args[@]}"; do
+     case $argument in
+         rdinit=/usr/lib/systemd/systemd) init=$((init + 1));;
+         root=PARTLABEL=linux) root=$((root + 1));;
++        senemos.boot=shared-v1) shared=$((shared + 1));;
+         ro|rw|rootfstype=*|rootflags=*|rootwait|rootwait=*|rootdelay=*|rd.*|systemd.*|splash|plymouth.*) ;;
+         root=*|rdinit=*|androidboot.*|senemos.boot=*|senemos.root=*|senemos.super=*|senemos.role=*|resume=*|resume_offset=*)
+             echo "Refusing conflicting kernel argument $argument" >&2
+@@ -29,6 +31,6 @@
+         *) neutral+=("$argument");;
+     esac
+ done
+-[[ $init:$root == 1:1 ]]
++[[ $init:$root == 1:1 && $shared -le 1 ]]
+ bash "$tree/scripts/config" --file "$config" --set-str CMDLINE "${neutral[*]}"
+ grep -Fxq -- "CONFIG_CMDLINE=\"${neutral[*]}\"" "$config"

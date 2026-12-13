@@ -107,7 +107,7 @@ EOF
     jq -n '{profile_id:"fixture"}' > "$work/android/android-ramdisk.json"
 fi
 bootstrap=$(jq -er '.profile_id' "$work/android/android-ramdisk.json")
-bash "$initramfs/build-unified-initramfs.sh" "$build/usr/gen_init_cpio" "$work/dispatcher" \
+sh "$initramfs/build-unified-initramfs.sh" "$build/usr/gen_init_cpio" "$work/dispatcher" \
     "$work/fedora.cpio.gz" "$work/android/first-stage.cpio.gz" "$release" "$bootstrap" "$epoch" "$work/compose"
 
 # The ABL header returns to its original timestamp after the variant link.
@@ -137,7 +137,9 @@ jq --arg source_commit "$source_commit" --arg recovery_digest "$recovery_digest"
     . + {proof_only:true, proof_source_commit:$source_commit, android_bootstrap:$android[0]} |
     if $axion_modules_digest != "" then
         .android_bootstrap += {boot_modules_helper_sha256:$axion_modules_digest,
-                              native_hardware_loader:"firmware-readback-v1"}
+                              native_hardware_loader:"firmware-readback-v1",
+                              turnip_bind_probe:"readonly-inode-v1",
+                              wireless_loader:"wpss-registration-v1"}
     else . end |
     if $recovery_digest != "" then . + {fedora_recovery: {input_inventory_sha256: $recovery_digest}} else . end
 ' "$manifest" > "$work/proof-manifest.json"
