@@ -5,4 +5,4 @@
 90a590e9048aed48be12d6cc18fd99eef0bc136a099079683bd56e5c75ba0f6a  include/media/uke-camera-flicker-queue.h
 e05a53a78ff5cbac63728c6fbbe5942d770b464d0bb522edb2c1f143c7a3d240  include/media/uke-camera-flicker.h
 c8a159f82419ebccdaf7b7686282df79fe6cb1e0af571aad84dadc4dbb0b5d2f  include/uapi/linux/android/binder.h
-02d74e18707bb463a6c368ce3fca7a0a63535dcccffd295c0806bba9ad25d010  include/uapi/linux/qcom-camss-config.h
+89fa896edf9eacc06af94a768b24425251660aab1fd1cc69c8972e1e174f6cd2  include/uapi/linux/qcom-camss-config.h

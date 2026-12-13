@@ -43,6 +43,7 @@ mkdir -p builddir/build/{SOURCES,SPECS}
     [[ $(find . -mindepth 1 |wc -l) == $(wc -l <../../../members.sha256) ]]
     mv "$family.spec" ../SPECS/
 )
+bash "$here/pc-camss-headers.sh" "builddir/build/SPECS/$family.spec" builddir/build/SOURCES
 cp evr builddir/
 cp "$here/pc-worker-build.sh" builddir/build.sh
 if [[ $4 == --check-production ]];then
