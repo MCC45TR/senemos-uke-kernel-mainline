@@ -200,3 +200,28 @@ temporary test files. Keep them out of RPMs and boot images.
 This mode exercises software fallback. Encrypted root boot, hardware-wrapped
 keys, secure firmware, physical UFS and recovery on the tablet require
 separate validation.
+
+## Driver group in the ARM64 guest
+
+`./senemos-derle.sh --test-drivers-arm64 CORE_SHA256` runs the storage
+checks plus the following tests in a single VM. It also requires the
+existing ARM64 ALSA development files and QEMU USB audio, keyboard and
+xHCI support.
+
+- Allocate and synchronize system DMA buffers, close duplicated file
+  descriptors and check the second mapping after releasing the first.
+- Compress and read back 64 pages with each of seven zram algorithms.
+  Reset only the guest's own empty test device between runs.
+- Load xt_connbytes and check registration for IPv4 and IPv6.
+- Verify a USB keyboard and load the xpad, Microsoft, Sony, PlayStation and
+  Nintendo modules. A virtual Bluetooth gamepad exercises the Microsoft
+  driver, evdev, joydev and both nonzero and stop rumble reports.
+- Send 15,360 stereo PCM frames at 48 kHz to the virtual USB audio sink
+  and drain the stream. No physical sound output is attached.
+- Use UHID with a synthetic Bluetooth report to exercise all 8,192 Focus Pen
+  pressure values, duplicate samples, invalid levels, close and reopen, and
+  removal with an active reader.
+
+These tests exercise the signed kernel on virtual hardware. Physical
+controller behavior, DSP routing, audio quality, GPU performance, real
+Bluetooth transport and pen coordinates remain outside the guest.

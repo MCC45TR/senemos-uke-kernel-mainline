@@ -18,11 +18,7 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
-#if !defined(__aarch64__)
-#error This test is for the private ARM64 VM only
-#endif
-
-#define VERIFY(cond) do { if (!(cond)) fail(__LINE__, #cond, errno); } while (0)
+#include "../oss/pc-guest.h"
 
 static _Noreturn void finish(void)
 {
@@ -32,9 +28,9 @@ static _Noreturn void finish(void)
 		pause();
 }
 
-static void fail(int line, const char *expr, int saved)
+_Noreturn void guest_fail(const char *file, int line, const char *expr, int saved)
 {
-	dprintf(2, "UKE_FAIL line=%d %s errno=%d\n", line, expr, saved);
+	dprintf(2, "UKE_FAIL %s line=%d %s errno=%d\n", file, line, expr, saved);
 	finish();
 }
 
@@ -159,7 +155,7 @@ extern int crypt_deactivate(struct crypt_device *, const char *);
 extern void crypt_free(struct crypt_device *);
 extern void dm_udev_set_sync_support(int);
 
-static void load(const char *name)
+void load_module(const char *name)
 {
 	int fd = open(name, O_RDONLY|O_CLOEXEC);
 
@@ -207,9 +203,9 @@ static void test_volume(void)
 	int fd, rc;
 
 	check_sysfs("/sys/class/block/vda3/partition", "3");
-	load("/modules/libmd5.ko");
-	load("/modules/dm-mod.ko");
-	load("/modules/dm-crypt.ko");
+	load_module("/modules/libmd5.ko");
+	load_module("/modules/dm-mod.ko");
+	load_module("/modules/dm-crypt.ko");
 	dprintf(1, "UKE_DM_MODULES_OK\n");
 	/* PID 1 runs alone here, with devtmpfs and no guest udev daemon. */
 	dm_udev_set_sync_support(0);
@@ -275,5 +271,9 @@ int main(void)
 	check_sysfs("/sys/class/block/vda2/partition", "2");
 	test_files("inlinecrypt");
 	test_volume();
+#ifdef TEST_PERIPHERALS
+	test_memory();
+	test_peripherals();
+#endif
 	finish();
 }
