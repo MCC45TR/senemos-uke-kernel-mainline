@@ -17,7 +17,7 @@ exec 9<"$state"
 flock -n 9 || { echo 'Build in progress' >&2;exit 1; }
 cd "$state"
 case $mode in
-    --production) needed=50; files=500000; mem=8192 ;;
+    --production) needed=44; files=500000; mem=8192 ;;
     --verify-production) needed=29; files=160000; mem=4096 ;;
     --check-production) needed=26; files=120000; mem=2048 ;;
 esac

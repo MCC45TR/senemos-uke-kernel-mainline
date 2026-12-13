@@ -42,6 +42,27 @@ refuse --check-production
 grep -Fq "VM fixture digest mismatch" refused
 install -m600 "$settings" pc-production.env
 refuse --production fixture
+# Exercise the filesystem gate without consuming space or starting a build.
+mkdir simulated
+cat >simulated/df <<'SH'
+#!/usr/bin/bash
+if [[ $1 == -Pk ]];then
+    echo "Filesystem 1024-blocks Used Available Capacity Mounted"
+    echo "test 99999999 0 $((SPACE_GIB * 1024 * 1024)) 0% /"
+else
+    exec /usr/bin/df "$@"
+fi
+SH
+chmod 755 simulated/df
+(
+    export PATH="$scratch/simulated:$PATH" SPACE_GIB=43
+    invalid=$(printf %064d 0)
+    refuse --production "$SRPM" "$invalid"
+    grep -Fq 'Need 44 GiB free including reserve' refused
+    export SPACE_GIB=44
+    refuse --production "$SRPM" "$invalid"
+    grep -Fq 'Source digest mismatch' refused
+)
 refuse --production "$SRPM" bad
 refuse --check-production "$SRPM" "$(printf %064d 0)"
 grep -Fq 'Source digest mismatch' refused
