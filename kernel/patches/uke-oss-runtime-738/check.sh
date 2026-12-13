@@ -41,6 +41,8 @@ check_source dpu-scanout
     cat gem.inc
 } > "$tmp/gem.c"
 check_source gem
+bash prime.sh "$root" "$tmp"
+check_source prime
 bash eva-replies.sh "$root" "$tmp"
 check_source eva
 bash usb-role.sh "$root" "$tmp"

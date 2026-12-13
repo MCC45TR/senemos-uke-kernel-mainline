@@ -3,6 +3,7 @@ d5e44bdd991345b62fdfcf38a1c1bafd04843b7e9508ac189fa5a4686cc032ac  drivers/gpu/dr
 a763d323f40d63ea5ecdeb2075fb5e2a6f435b75788db61dff6f4c9bbb1713cd  drivers/gpu/drm/msm/dp/dp_link.c
 af6bbde0c4e396f47c33a32b91fa961d4ec3a2d51f30b9000292c17516f70739  drivers/gpu/drm/msm/dp/dp_link.h
 11a364baae3912c052e61fe746d37a66fecd7fb2b2c125ca581a52b06e272be1  drivers/gpu/drm/msm/msm_gem.c
+f63789ffdc318f0ead723953554efbfc96fbae878455f32f50638a0620a820cf  drivers/gpu/drm/msm/msm_gem_prime.c
 b2f0745f7326f82a18a0fd25860da0851addab806982cc0368fe2600828fd17e  drivers/hid/Kconfig
 d12c3b5d449884aa54de7ccd28379d20e416fcb61ebb2145fd0e1f3fdfbf4d78  drivers/hid/hid-xiaomi.c
 c5e0e725b7c1c37199ec271ed16eb4932efa7eb4d6a00d121a8ffce423cbe3af  drivers/iio/adc/qcom-spmi-adc5-gen3.c
