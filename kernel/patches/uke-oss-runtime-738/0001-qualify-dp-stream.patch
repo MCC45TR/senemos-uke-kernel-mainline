@@ -1,7 +1,15 @@
 diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
 --- a/drivers/gpu/drm/msm/dp/dp_display.c
 +++ b/drivers/gpu/drm/msm/dp/dp_display.c
-@@ -403,7 +403,7 @@
+@@ -17,6 +17,7 @@
+ #include <drm/display/drm_dp_mst_helper.h>
+ #include <drm/display/drm_hdmi_audio_helper.h>
+ #include <drm/drm_edid.h>
++#include <drm/uke-o82-fit.h>
+ #include <drm/drm_fourcc.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_modeset_lock.h>
+@@ -403,7 +404,7 @@
  		}
  	}
  
@@ -10,7 +18,7 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_dis
  
  	if (!dp->msm_dp_display.is_edp)
  		drm_dp_set_subconnector_property(connector,
-@@ -811,6 +811,16 @@
+@@ -811,6 +812,16 @@
  	return 0;
  }
  
@@ -27,7 +35,7 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_dis
  static int msm_dp_irq_hpd_handle(struct msm_dp_display_private *dp)
  {
  	u32 sink_request;
-@@ -832,7 +842,7 @@
+@@ -832,7 +843,7 @@
  	}
  
  	/* check for any test request issued by sink */
@@ -36,7 +44,7 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_dis
  	if (!rc) {
  		sink_request = dp->link->sink_request;
  		drm_dbg_dp(dp->drm_dev, "sink_request=%d\n", sink_request);
-@@ -1150,14 +1160,19 @@
+@@ -1150,14 +1161,19 @@
  {
  	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
  
@@ -63,7 +71,7 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_dis
  
  	msm_dp_display->audio_enabled = false;
  }
-@@ -1798,28 +1813,35 @@
+@@ -1798,28 +1814,35 @@
  {
  	struct msm_dp_display_private *dp = dev_get_dp_display_private(dev);
  	struct msm_dp_panel *panel = dp->panel;
@@ -106,3 +114,147 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_dis
  		msm_dp_ctrl_get_lane_count(dp->ctrl), panel->dsc_force,
  		panel->dsc_failed, panel->dsc_fallbacks, panel->dsc_last_error,
  		dsc_counter_valid, dsc_counter_valid ? panel->dsc_uncorrected : 0);
+@@ -2450,6 +2473,89 @@
+ 		drm_mode_is_420_only(&msm_dp_display->connector->display_info, mode);
+ }
+ 
++/* The CTA Colorimetry Data Block advertises non-constant-luminance
++ * BT.2020 YCC separately from BT.2020 RGB and constant-luminance YCC.
++ * drm_edid_raw() bounds the extension count against the cached allocation.
++ */
++static bool msm_dp_has_bt2020_ycc(const struct edid *edid)
++{
++	unsigned int i;
++
++	if (!edid)
++		return false;
++	for (i = 1; i <= edid->extensions; i++) {
++		const u8 *cta = (const u8 *)edid + i * EDID_LENGTH;
++		unsigned int pos, end = cta[2];
++
++		if (cta[0] != CEA_EXT || cta[1] < 3 || end < 4 || end > 127)
++			continue;
++		for (pos = 4; pos < end; ) {
++			unsigned int header = cta[pos++];
++			unsigned int len = header & 31;
++
++			if (len > end - pos)
++				break;
++			if ((header >> 5) == 7 && len >= 3 && cta[pos] == 5 &&
++			    (cta[pos + 1] & BIT(6)))
++				return true;
++			pos += len;
++		}
++	}
++	return false;
++}
++
++/* A leased DSI connector still owns the pair. Observe the requested route
++ * under the connector lock, including a detach in the same commit.
++ */
++static bool msm_dp_panel_uses_pair(struct drm_atomic_commit *state)
++{
++	struct drm_connector_list_iter iter;
++	struct drm_connector *conn;
++	bool needed = false;
++
++	drm_modeset_lock_assert_held(&state->dev->mode_config.connection_mutex);
++	drm_connector_list_iter_begin(state->dev, &iter);
++	drm_for_each_connector_iter(conn, &iter) {
++		struct drm_connector_state *cs;
++		struct drm_crtc_state *crtc;
++
++		if (conn->connector_type != DRM_MODE_CONNECTOR_DSI)
++			continue;
++		cs = drm_atomic_get_new_connector_state(state, conn) ?: conn->state;
++		if (!cs || !cs->crtc)
++			continue;
++		crtc = drm_atomic_get_new_crtc_state(state, cs->crtc);
++		if (!crtc || !qcom_uke_o82_raw_link_mode(&crtc->adjusted_mode)) {
++			needed = true;
++			break;
++		}
++	}
++	drm_connector_list_iter_end(&iter);
++	return needed;
++}
++
++static bool msm_dp_hdr_422_fits(const struct msm_dp_display_private *dp,
++				const struct drm_connector_state *conn_state,
++				const struct drm_display_mode *mode)
++{
++	const struct drm_display_info *info = &conn_state->connector->display_info;
++	const struct msm_dp_link_info *link = &dp->link->link_caps;
++
++	/* Keep the native SST, CDM, VSC, sink and forced DSC restrictions.
++	 * A 10-bit 4:2:2 pixel takes 20 bits of link payload, not 30.
++	 */
++	return mode->hdisplay > 2560 && mode->hdisplay <= 3840 &&
++	       conn_state->colorspace == DRM_MODE_COLORIMETRY_BT2020_RGB &&
++	       conn_state->max_requested_bpc >= 10 && info->bpc >= 10 &&
++	       of_machine_is_compatible("xiaomi,uke") &&
++	       msm_dp_sdr_422_fallback(dp, info, mode) &&
++	       msm_dp_utils_link_fits(mode->clock, 20, link->rate, link->num_lanes, false) &&
++	       msm_dp_utils_tmds_fits(mode->clock, 30,
++				      info->is_hdmi ? info->max_tmds_clock : 0, false) &&
++	       msm_dp_has_bt2020_ycc(drm_edid_raw(dp->cached_edid)) &&
++	       msm_dp_panel_uses_pair(conn_state->state);
++}
++
+ int msm_dp_display_atomic_check(struct msm_dp *display,
+ 			       const struct drm_display_mode *mode,
+ 			       struct drm_connector_state *conn_state,
+@@ -2481,6 +2587,15 @@
+ 		mode->clock, dp->link->link_caps.rate, dp->link->link_caps.num_lanes,
+ 		pixel_format == DP_PIXELFORMAT_YUV420, hdr,
+ 		info->is_hdmi ? info->max_tmds_clock : 0);
++	/* Choose the packing before the bridge compares old and new streams.
++	 * Cliffs has only one paired DSC route, needed by the bonded panel.
++	 */
++	if (hdr && bpp == -ENOSPC && pixel_format == DP_PIXELFORMAT_RGB &&
++	    msm_dp_hdr_422_fits(dp, conn_state, mode)) {
++		pixel_format = DP_PIXELFORMAT_YUV422;
++		bpp = 30;
++	}
++
+ 	/* Keep eight-bit samples when chroma subsampling fits the link. */
+ 	if ((bpp == -ENOSPC || bpp == 18) && pixel_format == DP_PIXELFORMAT_RGB &&
+ 	    !state->hdr_enabled &&
+@@ -2535,7 +2650,8 @@
+ 		return bpp;
+ 	state->bpp = bpp;
+ 	state->pixel_format = pixel_format;
+-	state->colorspace = conn_state->colorspace;
++	state->colorspace = hdr && pixel_format == DP_PIXELFORMAT_YUV422 ?
++			    DRM_MODE_COLORIMETRY_BT2020_YCC : conn_state->colorspace;
+ 	state->vsc_enabled = pixel_format != DP_PIXELFORMAT_RGB || state->hdr_enabled ||
+ 		state->colorspace != DRM_MODE_COLORIMETRY_DEFAULT;
+ 	if (!state->vsc_enabled)
+@@ -2552,6 +2668,7 @@
+ 	const struct msm_dp_display_private *dp;
+ 	struct drm_bridge_state *bridge_state;
+ 	enum dp_pixelformat pixel_format;
++	u32 bpp;
+ 
+ 	if (!display || display->is_edp || display->mst_active ||
+ 	    !display->bridge ||
+@@ -2564,16 +2681,18 @@
+ 		if (!bridge_state)
+ 			return 0;
+ 		pixel_format = to_dp_bridge_state(bridge_state)->pixel_format;
++		bpp = to_dp_bridge_state(bridge_state)->bpp;
+ 	} else {
+ 		dp = container_of(display, struct msm_dp_display_private, msm_dp_display);
+ 		pixel_format = dp->panel->msm_dp_mode.pixel_format;
++		bpp = dp->panel->msm_dp_mode.bpp;
+ 	}
+ 
+ 	switch (pixel_format) {
+ 	case DP_PIXELFORMAT_YUV420:
+ 		return DRM_FORMAT_YUV420;
+ 	case DP_PIXELFORMAT_YUV422:
+-		return DRM_FORMAT_YUYV;
++		return bpp == 30 ? DRM_FORMAT_Y210 : DRM_FORMAT_YUYV;
+ 	default:
+ 		return 0;
+ 	}
