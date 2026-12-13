@@ -106,15 +106,17 @@ check_source stats
 batt="$root/drivers/power/supply/qcom_battmgr.c"
 {
     cat charge.h
-    echo 'enum {'
-    grep -E '^[[:space:]]*UKE_XM_(CP|FG1)_[A-Z0-9_]+ = ' "$batt"
-    echo '};'
+    grep -E '^#define (BATTMGR_(BAT|USB|WLS)_PROPERTY_GET|BATT_(STATUS|HEALTH)|USB_ONLINE|UKE_USB_REAL_TYPE|WLS_ONLINE|UKE_BATT_FCC_WIRE)[[:space:]]' "$batt"
+    sed -n '/^enum uke_xm_status_property {/,/^};/p; /^struct qcom_battmgr_property_request {/,/^};/p' "$batt"
     sed -n '/^enum qcom_battmgr_uke_observation_kind {/,/^struct qcom_battmgr_uke_observation {/{ /^struct qcom_battmgr_uke_observation {/!p; }' "$batt"
     cat charge-stub.inc
     sed -n '/^static bool qcom_battmgr_uke_can_publish(.*)$/,/^}/p' "$batt"
     sed -n '/^static struct qcom_battmgr_uke_observation$/,/^}/p; /^static int qcom_battmgr_uke_observation_check(/,/^}/p' "$batt"
+    sed -n '/^struct qcom_battmgr_uke_observation_send {/,/^};/p; /^static int qcom_battmgr_uke_observation_validate_send(/,/^}/p' "$batt"
+    echo 'static bool'
+    sed -n '/^qcom_battmgr_uke_observation_request_valid(/,/^}/p' "$batt"
     cat charge-read.inc
-    sed -n '/^static ssize_t uke_snapshot_show(/,/^}/p' "$batt"
+    sed -n '/^static int qcom_battmgr_uke_status_read(/,/^}/p; /^static ssize_t uke_snapshot_show(/,/^}/p' "$batt"
     cat charge.inc
 } > "$tmp/charge.c"
 check_source charge

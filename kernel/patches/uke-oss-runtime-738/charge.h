@@ -27,6 +27,7 @@ typedef int32_t s32;
 struct qcom_battmgr_uke_transaction {
 	u32 generation, firmware_generation, source_generation, settings_generation;
 	u64 instance_ns;
+	struct { struct { u32 value; } intval; } response;
 	bool desynced, suspended, removing, mifc_uncertain, lock;
 };
 struct qcom_battmgr {
@@ -39,3 +40,11 @@ struct device { struct qcom_battmgr mgr; };
 static unsigned long jiffies;
 static bool admin, interrupted;
 static int change, inject, reads;
+#define __le32 u32
+#define le32_to_cpu(v) (v)
+#define cpu_to_le32(v) (v)
+#define PMIC_GLINK_OWNER_BATTMGR 32778
+#define PMIC_GLINK_REQ_RESP 1
+#define IS_ENABLED(c) enabled
+struct pmic_glink_hdr { u32 owner, type, opcode; };
+static bool enabled = true;

@@ -1,7 +1,7 @@
 diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
 --- a/drivers/power/supply/qcom_battmgr.c
 +++ b/drivers/power/supply/qcom_battmgr.c
-@@ -480,8 +480,46 @@
+@@ -480,8 +480,45 @@
  	UKE_OBSERVE_MIFC_WIDE,
  	UKE_OBSERVE_MIFC_SCALAR,
  	UKE_OBSERVE_WIRED_RECHARGE,
@@ -44,11 +44,19 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
 +	return false;
 +}
 +
-+
  struct qcom_battmgr_uke_observation {
  	enum qcom_battmgr_uke_observation_kind kind;
  	enum qcom_battmgr_uke_mifc_step mifc_step;
-@@ -826,6 +864,8 @@
+@@ -776,6 +813,8 @@
+ 		return -EAGAIN;
+ 	if (time_after_eq(jiffies, obs->deadline))
+ 		return -ETIMEDOUT;
++	if (uke_snapshot_kind(obs->kind) && fatal_signal_pending(current))
++		return -EINTR;
+ 	if (obs->kind == UKE_OBSERVE_MIFC_WIDE || obs->kind == UKE_OBSERVE_MIFC_SCALAR) {
+ 		if (fatal_signal_pending(current))
+ 			return -EINTR;
+@@ -826,6 +865,8 @@
  
  	opcode = le32_to_cpu(request->hdr.opcode);
  	property = le32_to_cpu(request->property);
@@ -57,7 +65,7 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
  	if (kind == UKE_OBSERVE_WIRED_RECHARGE) {
  		switch (opcode) {
  		case BATTMGR_USB_PROPERTY_GET:
-@@ -971,7 +1011,8 @@
+@@ -971,7 +1012,8 @@
  	bool wide = obs && obs->kind == UKE_OBSERVE_MIFC_WIDE;
  	bool scalar = obs && obs->kind == UKE_OBSERVE_MIFC_SCALAR;
  	bool authentication = wide || scalar;
@@ -67,7 +75,7 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
  	bool unsent = false;
  	bool admitted_one_shot, oem_status = false, timed_out = false, night_set = false;
  	bool quarantined;
-@@ -1226,6 +1267,8 @@
+@@ -1226,6 +1268,8 @@
  	tx->request_session = tx->ready_session;
  	generation = tx->generation;
  	tx->deadline = jiffies + HZ;
@@ -76,7 +84,7 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
  	if (opcode == BATTMGR_CHG_CTRL_LIMIT_EN ||
  	    opcode == BATTMGR_BAT_PROPERTY_SET || night_set)
  		tx->settings_generation++;
-@@ -4974,6 +5017,78 @@
+@@ -4974,6 +5018,78 @@
  }
  static DEVICE_ATTR_WO(uke_charge_night_mode);
  
@@ -114,7 +122,7 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
 +			goto out;
 +		}
 +		ret = qcom_battmgr_uke_status_read(battmgr, &obs, UKE_INPUT_SUSPEND_GET,
-+						    fields[i], &values[i]);
++						   fields[i], &values[i]);
 +		if (ret)
 +			goto out;
 +	}
@@ -155,7 +163,7 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
  static ssize_t qcom_battmgr_uke_oem_status_show(struct device *dev,
  					       struct device_attribute *attr, char *buf)
  {
-@@ -5086,6 +5201,8 @@
+@@ -5086,6 +5202,8 @@
  
  static struct attribute *qcom_battmgr_uke_attrs[] = {
  #if IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_OEM_STATUS)
