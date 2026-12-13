@@ -292,7 +292,7 @@ diff --git a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/at
  
  	/* Copy destination address */
  	memcpy(new_hdr_pattern->addr1, old_hdr_pattern->h_dest, ETH_ALEN);
-@@ -255,16 +256,30 @@
+@@ -255,16 +256,31 @@
  	int i, j;
  	u8 ssid_len;
  
@@ -305,7 +305,8 @@ diff --git a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/at
 +	/* Validate the cfg80211 values before narrowing them to WMI fields. */
 +	if (nd_config->n_match_sets < 1 ||
 +	    nd_config->n_match_sets > WMI_PNO_MAX_SUPP_NETWORKS ||
-+	    nd_config->n_channels > WMI_PNO_MAX_NETW_CHANNELS_EX)
++	    nd_config->n_channels > WMI_PNO_MAX_NETW_CHANNELS_EX ||
++	    nd_config->delay > U32_MAX / MSEC_PER_SEC)
  		return -EINVAL;
  
 -	if (nd_config->n_channels > WMI_PNO_MAX_NETW_CHANNELS_EX)
@@ -330,7 +331,7 @@ diff --git a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/at
  
  	/* Filling per profile params */
  	for (i = 0; i < pno->uc_networks_count; i++) {
-@@ -318,13 +333,10 @@
+@@ -318,13 +334,10 @@
  		pno->fast_scan_max_cycles = nd_config->scan_plans[0].iterations;
  		pno->slow_scan_period =
  			nd_config->scan_plans[1].interval * MSEC_PER_SEC;
@@ -345,7 +346,17 @@ diff --git a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/at
  	}
  
  	if (nd_config->flags & NL80211_SCAN_FLAG_RANDOM_ADDR) {
-@@ -343,6 +355,34 @@
+@@ -334,7 +347,8 @@
+ 		memcpy(pno->mac_addr_mask, nd_config->mac_addr_mask, ETH_ALEN);
+ 	}
+ 
+-	pno->delay_start_time = nd_config->delay;
++	/* cfg80211 supplies seconds, WMI NLO expects milliseconds. */
++	pno->delay_start_time = nd_config->delay * MSEC_PER_SEC;
+ 
+ 	/* Current FW does not support min-max range for dwell time */
+ 	pno->active_max_time = WMI_ACTIVE_MAX_CHANNEL_TIME;
+@@ -343,6 +357,34 @@
  	return 0;
  }
  
@@ -380,7 +391,7 @@ diff --git a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/at
  static int ath11k_vif_wow_set_wakeups(struct ath11k_vif *arvif,
  				      struct cfg80211_wowlan *wowlan)
  {
-@@ -378,23 +418,11 @@
+@@ -378,23 +420,11 @@
  			__set_bit(WOW_MAGIC_PKT_RECVD_EVENT, &wow_mask);
  
  		if (wowlan->nd_config) {
@@ -408,7 +419,7 @@ diff --git a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/at
  		}
  		break;
  	default:
-@@ -485,49 +513,24 @@
+@@ -485,49 +515,24 @@
  	return 0;
  }
  
@@ -463,7 +474,7 @@ diff --git a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/at
  }
  
  static int ath11k_wow_set_hw_filter(struct ath11k *ar)
-@@ -693,7 +696,11 @@
+@@ -693,7 +698,11 @@
  		goto exit;
  	}
  
@@ -476,7 +487,7 @@ diff --git a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/at
  	if (ret) {
  		ath11k_warn(ar->ab, "failed to clear wow wakeup events: %d\n",
  			    ret);
-@@ -740,7 +747,7 @@
+@@ -740,7 +749,7 @@
  		ath11k_warn(ar->ab,
  			    "failed to stop dp rx pktlog during wow suspend: %d\n",
  			    ret);
@@ -485,7 +496,7 @@ diff --git a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/at
  	}
  
  	ath11k_ce_stop_shadow_timers(ar->ab);
-@@ -761,6 +768,7 @@
+@@ -761,6 +770,7 @@
  	ath11k_wow_wakeup(ar->ab);
  
  cleanup:

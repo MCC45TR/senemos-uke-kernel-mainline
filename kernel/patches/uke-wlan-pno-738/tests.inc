@@ -72,6 +72,16 @@ int main(void)
 	REJECT(n_scan_plans, 3);
 	REJECT(scan_plans[0].interval, 0);
 	REJECT(scan_plans[0].interval, U32_MAX / 1000 + 1);
+	for (u32 i = 0; i <= UINT16_MAX; ++i) {
+		struct wmi_pno_scan_req req = {};
+
+		nd.delay = i;
+		assert(!ath11k_wmi_pno_check_and_convert(&ar, 1, &nd, &req));
+		assert(req.delay_start_time == i * 1000);
+	}
+	REJECT(delay, U32_MAX / 1000 + 1);
+	REJECT(delay, U32_MAX);
+	nd.delay = U32_MAX / 1000;
 	nd.n_scan_plans = 2;
 	nd.scan_plans[1].interval = 60;
 	REJECT(scan_plans[0].iterations, 0);
@@ -87,6 +97,8 @@ int main(void)
 	fail_vdev = -1;
 	assert(!ath11k_vif_wow_set_nlo(&a, &nd) && a.nlo_enabled);
 	assert(last.fast_scan_period == 20000 && last.fast_scan_max_cycles == 255);
+	assert(last.delay_start_time == (U32_MAX / 1000) * 1000);
+	puts("PNO delay: 65537 valid values and two overflow refusals passed");
 	assert(last.slow_scan_period == 60000 && last.do_passive_scan);
 	assert(last.a_networks[0].channels[0] == 5180);
 	assert(ath11k_vif_wow_set_nlo(&a, &nd) == -EBUSY && starts[1] == 2);
