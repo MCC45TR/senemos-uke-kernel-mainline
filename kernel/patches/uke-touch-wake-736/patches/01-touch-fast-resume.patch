@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 14:26:55 +0530
+Subject: [PATCH] input: nt36532-uke: resume touch without repeating boot
+ diagnostics
+
+After the panel is powered on, touch on the Xiaomi Pad 7 became usable
+about 1.1 s after the first frame (nvt_uke_boot 631 ms, coordinate mode
+135 ms, charger filter 130 ms, then 32 calibration frames). The OEM
+HyperOS kernel enables the touch IRQ about 130 ms after its resume
+starts: it downloads the firmware without a read-back, enables the IRQ
+and sends its slower commands afterwards.
+
+Keep the full download read-back, the three mode queries and the
+coordinate-mode readback for the first boot of the image and after any
+fault, which clears boot_verified. Later boots of the same verified
+image rely on the reset-state and metadata checks.
+
+Enable the IRQ as soon as the firmware runs and let charger_work apply
+the charger filter afterwards.
+
+After a reload, reuse the previous baseline when the first frame
+matches it within the noise floor on every node; otherwise calibrate
+as before.
+
+Signed-off-by: Shantil Khadatkar <89357370+Shantil-K@users.noreply.github.com>
+---
+ .../nt36532-uke/nt36532-uke-matrix.c          | 22 +++++++++++++++++++
+ .../nt36532-uke/nt36532-uke-matrix.h          |  3 +++
+ .../nt36532-uke/nt36532-uke-protocol.c        | 19 +++++++++++-----
+ .../nt36532-uke/nt36532-uke-protocol.h        |  5 +++--
+ .../touchscreen/nt36532-uke/nt36532-uke-spi.c | 16 ++++++++++----
+ 5 files changed, 54 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c
+index 59fa28c..9944024 100644
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c
+@@ -18,6 +18,10 @@
+ 
+ void nvt_uke_matrix_reset(struct nvt_uke_matrix *m)
+ {
++	if (m->samples == NVT_UKE_CALIBRATION_FRAMES) {
++		memcpy(m->saved_reference, m->reference, sizeof(m->reference));
++		m->saved_valid = true;
++	}
+ 	memset(m->reference, 0, sizeof(m->reference));
+ 	m->samples = 0;
+ 	m->quiet = 0;
+@@ -151,6 +155,24 @@ int nvt_uke_matrix_process(struct nvt_uke_matrix *m,
+ 		if (m->rows[node] > max_y ||
+ 		    (node && m->rows[node] <= m->rows[node - 1]))
+ 			return -EINVAL;
++	/*
++	 * After a firmware reload, reuse the previous baseline when the first
++	 * frame matches it within the noise floor on every node. Otherwise, for
++	 * example with a finger already on the panel, calibrate as before.
++	 */
++	if (!m->samples && m->saved_valid) {
++		for (node = 0; node < NVT_UKE_NODES; node++) {
++			value = (s16)get_unaligned_le16(frame->matrix_le + node * 2) -
++				m->saved_reference[node] / 32;
++			if (value >= NVT_NOISE || value <= -NVT_NOISE)
++				break;
++		}
++		m->saved_valid = false;
++		if (node == NVT_UKE_NODES) {
++			memcpy(m->reference, m->saved_reference, sizeof(m->reference));
++			m->samples = NVT_UKE_CALIBRATION_FRAMES;
++		}
++	}
+ 	if (m->samples < NVT_UKE_CALIBRATION_FRAMES) {
+ 		for (node = 0; node < NVT_UKE_NODES; node++)
+ 			m->reference[node] += (s16)get_unaligned_le16(frame->matrix_le + node * 2);
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.h b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.h
+index 2c07b45..a8ea641 100644
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.h
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.h
+@@ -23,6 +23,9 @@ struct nvt_uke_matrix {
+ 	u16 parent[NVT_UKE_NODES];
+ 	u32 columns[NVT_UKE_COLUMNS], rows[NVT_UKE_ROWS];
+ 	unsigned int samples, quiet;
++	/* Baseline of the previous firmware run, offered to the next one. */
++	s32 saved_reference[NVT_UKE_NODES];
++	bool saved_valid;
+ 	struct nvt_uke_wet_state wet;
+ 	bool wet_filter_enabled;
+ };
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c
+index db13bf0..df5d832 100644
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c
+@@ -235,7 +235,8 @@ static int nvt_uke_custom(const struct nvt_uke_io *io, u8 command, u16 *value)
+ 	return -ETIMEDOUT;
+ }
+ 
+-int nvt_uke_boot(const struct nvt_uke_io *io, const u8 *data, size_t size, bool idle_reset)
++int nvt_uke_boot(const struct nvt_uke_io *io, const u8 *data, size_t size, bool idle_reset,
++		 bool verify)
+ {
+ 	static const struct {
+ 		u32 address;
+@@ -319,7 +320,12 @@ int nvt_uke_boot(const struct nvt_uke_io *io, const u8 *data, size_t size, bool
+ 	ret = nvt_uke_wait(io, 0x1fc925, 200, 1, 0, 0);
+ 	if (ret)
+ 		return ret;
+-	for (i = 0; i < sizeof(nvt_uke_banks) / sizeof(nvt_uke_banks[0]); i++) {
++	/*
++	 * The full read-back proves the SPI download path. Once one verified
++	 * boot of this image has succeeded, a resume relies on the reset-state
++	 * and metadata checks below, like the OEM driver.
++	 */
++	for (i = 0; verify && i < sizeof(nvt_uke_banks) / sizeof(nvt_uke_banks[0]); i++) {
+ 		const struct nvt_uke_bank *bank = &nvt_uke_banks[i];
+ 
+ 		for (offset = 0; offset < bank->size; offset += chunk) {
+@@ -352,7 +358,8 @@ int nvt_uke_boot(const struct nvt_uke_io *io, const u8 *data, size_t size, bool
+ 	ret = nvt_uke_wait(io, 0x11c460, 50, 10, 0xa1, 0xaf);
+ 	if (ret)
+ 		return ret;
+-	for (i = 0; i < 3; i++) {
++	/* Mode diagnostics cost ~70 ms each; check them on verified boots. */
++	for (i = 0; verify && i < 3; i++) {
+ 		ret = nvt_uke_custom(io, ((const u8[]){ 1, 5, 0x0e })[i], &mode);
+ 		if (ret)
+ 			return ret;
+@@ -440,12 +447,14 @@ static int nvt_uke_setting(const struct nvt_uke_io *io, u8 command, u16 value)
+ 	return actual == value ? 0 : -EPROTO;
+ }
+ 
+-int nvt_uke_coordinate_mode(const struct nvt_uke_io *io, bool enabled)
++int nvt_uke_coordinate_mode(const struct nvt_uke_io *io, bool enabled, bool verify)
+ {
+ 	int ret = nvt_uke_guard(io);
+ 
++	/* The ACK confirms the setter; the value readback runs on verified boots. */
+ 	if (!ret)
+-		ret = nvt_uke_setting(io, 0x15, enabled);
++		ret = verify ? nvt_uke_setting(io, 0x15, enabled) :
++			       nvt_uke_setting_ack(io, 0x15, enabled);
+ 	return ret ? ret : nvt_uke_guard(io);
+ }
+ 
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.h b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.h
+index bdbf200..a9a5b48 100644
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.h
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.h
+@@ -46,10 +46,11 @@ int nvt_uke_panel_id(enum nvt_uke_variant variant, int direction, int level);
+ int nvt_uke_decode(const u8 *data, size_t size, struct nvt_uke_frame *frame);
+ int nvt_uke_watchdog(const u8 *data, size_t size, unsigned int *consecutive);
+ int nvt_uke_validate_image(const struct nvt_uke_io *io, const u8 *data, size_t size);
+-int nvt_uke_boot(const struct nvt_uke_io *io, const u8 *data, size_t size, bool idle_reset);
++int nvt_uke_boot(const struct nvt_uke_io *io, const u8 *data, size_t size, bool idle_reset,
++		 bool verify);
+ int nvt_uke_read_frame(const struct nvt_uke_io *io, u8 data[NVT_UKE_FRAME_SIZE]);
+ int nvt_uke_charger(const struct nvt_uke_io *io, bool connected);
+-int nvt_uke_coordinate_mode(const struct nvt_uke_io *io, bool enabled);
++int nvt_uke_coordinate_mode(const struct nvt_uke_io *io, bool enabled, bool verify);
+ int nvt_uke_gesture_enter(const struct nvt_uke_io *io);
+ int nvt_uke_double_tap(const u8 *data, size_t size);
+ 
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+index a40b642..76b9963 100644
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+@@ -54,6 +54,8 @@ struct nvt_uke_touch {
+ 	bool irq_enabled, booted, idle_reset;
+ 	bool gesture_io, gesture_armed, irq_wake;
+ 	bool firmware_ready;
++	/* A full download read-back and mode check has passed for this image. */
++	bool boot_verified;
+ 	bool charger_known, charger_online;
+ 	unsigned int watchdog;
+ 	u64 input_packets, input_errors;
+@@ -391,6 +393,7 @@ static void nvt_fault(struct nvt_uke_touch *t)
+ 	unsigned long flags;
+ 
+ 	t->firmware_ready = false;
++	t->boot_verified = false;
+ 	spin_lock_irqsave(&t->state_lock, flags);
+ 	t->fault = true;
+ 	t->epoch++;
+@@ -448,6 +451,7 @@ static void nvt_boot_worker(struct work_struct *work)
+ {
+ 	struct nvt_uke_touch *t = container_of(work, struct nvt_uke_touch, boot_work);
+ 	unsigned long flags;
++	bool verify;
+ 	int ret;
+ 
+ 	nvt_irq_set(t, false);
+@@ -460,28 +464,32 @@ static void nvt_boot_worker(struct work_struct *work)
+ 	nvt_release_contacts(t);
+ 	nvt_uke_matrix_reset(&t->matrix);
+ 	t->frame_counter_valid = false;
++	verify = !t->boot_verified || t->idle_reset;
+ 	ret = nvt_ready(t);
+ 	if (!ret)
+ 		ret = nvt_uke_boot(&t->io, t->firmware->data, t->firmware->size,
+-				   t->idle_reset);
++				   t->idle_reset, verify);
+ 	if (!ret)
+-		ret = nvt_uke_coordinate_mode(&t->io, false);
++		ret = nvt_uke_coordinate_mode(&t->io, false, verify);
+ 	t->idle_reset = false;
+ 	t->watchdog = 0;
+ 	if (!ret) {
+ 		t->booted = true;
+ 		t->firmware_ready = true;
++		t->boot_verified = true;
+ 		t->charger_known = false;
+ 		t->last_irq = t->last_valid = jiffies;
+-		nvt_apply_charger(t);
+ 		nvt_schedule_poll(t);
+ 	} else if (ret != -ESHUTDOWN) {
+ 		nvt_fault(t);
+ 		dev_err_ratelimited(&t->spi->dev, "THP firmware start failed: %d\n", ret);
+ 	}
+ 	mutex_unlock(&t->io_lock);
+-	if (!ret)
++	if (!ret) {
+ 		nvt_irq_set(t, true);
++		/* Report contacts first; the charger filter follows, as on the OEM kernel. */
++		queue_work(system_long_wq, &t->charger_work);
++	}
+ }
+ 
+ static void nvt_read_contacts(struct nvt_uke_touch *t)
+-- 
+2.43.0
+
