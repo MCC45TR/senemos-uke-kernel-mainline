@@ -43,6 +43,7 @@ awk -v sha="$sha" -v name="$name" '
     /^bash "\$mipps_assets\/check-linked.sh"/ {
         print
         print "grep -aFq \"EVA HFI event\" \"%{_uke_out}/drivers/media/platform/qcom/sm7675-eva.ko\""
+        print "grep -aFq \"parmtype=uke_ss_link_pm:bool\" \"%{_uke_out}/drivers/usb/dwc3/dwc3.ko\""
         print "grep -Fxq CONFIG_HID_XIAOMI=y \"%{_uke_out}/.config\""
         print "llvm-nm --defined-only \"%{_uke_out}/drivers/hid/hid-xiaomi.o\" | grep -w xiaomi_focus_event"
         print "llvm-nm --defined-only \"%{_uke_out}/drivers/power/supply/qcom_battmgr.o\" | grep -w uke_oem_charge_pump_snapshot_show"

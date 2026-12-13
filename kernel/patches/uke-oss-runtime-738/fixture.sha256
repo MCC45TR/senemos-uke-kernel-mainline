@@ -4,3 +4,6 @@ ff798839913b914553bccf9ad6f1a03371590f9a45742c314ea3536e0bf44056  drivers/soc/qc
 4cdc3d2e8b9485702e13e78507e194d1f4dad35fddb872b457d4050681072cd7  native-profile/tests/hall-startup.c
 1a7697390786b4347c79758236ddd20c3428395e07c67e3490c96501651f4860  native-profile/tests/hall-initial-gpio.c
 092b07abab11a3adeb9467fa250364e2f4d400fa8dee7052a45aa1061ee778d9  native-profile/tests/hall-initial-gpio-provider.h
+57888b2a8b81b15fda4adc019fa698ac16cb390a7043d310f07100826a1ab544  drivers/usb/dwc3/core.h
+e8f7782b37c75b679eb0caab30b20cbcd4015552bc95cb9e420a0c3ca7e8f643  drivers/usb/dwc3/ep0.c
+daa0e47c4e2a06ace725e27ce8ba5b40a51a444e3ebf56f2068d8e49a2f0cade  drivers/usb/dwc3/gadget.h
