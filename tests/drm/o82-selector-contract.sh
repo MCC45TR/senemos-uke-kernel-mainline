@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Execute the actual early selector with bounded FDT access stubs; no device I/O.
 set -Eeuo pipefail
-root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 cat > "$work/check.c" <<'C'

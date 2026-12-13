@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../boot/image/boot-avb-core.hpp"
+#include "../../boot/image/boot-avb-core.hpp"
 #include <cassert>
 int main(int argc,char** argv) {
     using namespace uke_boot_avb;

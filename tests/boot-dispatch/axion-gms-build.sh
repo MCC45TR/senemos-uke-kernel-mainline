@@ -20,7 +20,7 @@ trap 'find "$tmp" -depth -delete' EXIT
 cd "$tmp"
 digest() { sha256sum < "$1" | cut -d ' ' -f1; }
 release=$(jq -er .release_id "$first/android-ramdisk.json")
-profile=$repo/kernel/patches/uke-axion-memory-738/axion-uke-20261208-gms.json
+profile=$repo/kernel/patches/boot/uke-axion-memory-738/axion-uke-20261208-gms.json
 cp -- "$gms/vbmeta_system.img" ref
 root=$(printf 'test fixture' | sha256sum | cut -d ' ' -f1)
 printf '%s' "$root" | xxd -r -p | dd of=ref bs=1 seek=1970 conv=notrunc status=none

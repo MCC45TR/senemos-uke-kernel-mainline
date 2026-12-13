@@ -7,7 +7,7 @@
 #include <map>
 #include <string>
 #include <vector>
-#include "../boot/image/boot-avb-policy.h"
+#include "../../boot/image/boot-avb-policy.h"
 using UINT32 = uint32_t;
 using UINTN = size_t;
 using CHAR8 = char;

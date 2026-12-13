@@ -11,7 +11,7 @@ umask 077
     exit 2
 }
 repo=$(cd -- "$(dirname -- "$0")/../../.." && pwd)
-layer=$repo/kernel/patches/uke-axion-memory-738
+layer=$repo/kernel/patches/boot/uke-axion-memory-738
 stock=$(realpath -e -- "$1")
 [[ -d $stock && -f $2 && ! -L $2 && ! -e $6 && ! -L $6 ]]
 output=$(realpath -m -- "$6")

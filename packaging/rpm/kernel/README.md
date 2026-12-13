@@ -29,7 +29,7 @@ together. Apply the [deployment controls](deploy-control/README.md) last
 after composing the cumulative spec and setting the package revision.
 A later parent that already carries these inputs needs no second insertion.
 
-The kernel exposes the [Focus Pen pressure interface](../../../kernel/patches/uke-oss-runtime-738/pen-abi.txt)
-and [charge telemetry](../../../kernel/patches/uke-oss-runtime-738/charge-abi.txt).
+The kernel exposes the [Focus Pen pressure interface](../../../kernel/patches/platform/uke-oss-runtime-738/pen-abi.txt)
+and [charge telemetry](../../../kernel/patches/platform/uke-oss-runtime-738/charge-abi.txt).
 See [device checks](../../../tests/oss/README.md) for the inventory and
 separate hardware tests.

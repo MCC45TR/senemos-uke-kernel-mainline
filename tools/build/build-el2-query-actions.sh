@@ -4,7 +4,7 @@ set -Eeuo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_REF:-} == refs/heads/7.3.5-kvm && $(uname -m) == aarch64 ]] || {
     echo 'Run this artifact-only producer in the 7.3.5-kvm GitHub Actions job.' >&2; exit 78;
 }
-owner=$(cd -- "$(dirname -- "$0")/.." && pwd)
+owner=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 lock=$owner/manifests/el2-query-20261103.json
 release=$(jq -er .kernel_release "$lock")
 revision=$(jq -er .rpm_revision "$lock")
@@ -37,9 +37,10 @@ cp "$profile/SHA256SUMS" "$work/parent-profile.sha256"
 cp "$profile/source-composition.json" "$profile/source-composition-before-query.json"
 
 for relative in src/boot/uke-el2-query.h src/boot/prepare-el2-query-source.sh \
-    patches/boot/0072-uke-el2-query.patch tests/el2-query-built.sh; do
+    patches/boot/0072-uke-el2-query.patch; do
     install -Dm644 "$owner/$relative" "$profile/$relative"
 done
+install -Dm644 "$owner/tests/arm64/el2-query-built.sh" "$profile/tests/el2-query-built.sh"
 printf '\nbash "$profile/src/boot/prepare-el2-query-source.sh" "$kernel"\n' >> "$profile/prepare.sh"
 for config in "$profile/native.config" "$boot/packaging/native/native.config"; do
     sed -i -E '/^(# )?CONFIG_QCOM_UKE_(EL2_QUERY|EL2_ENTRY|GUNYAH_EXIT)(=| is not set)/d' "$config"
@@ -160,7 +161,7 @@ audio_driver=uke${release//./_}
 [[ -s $work/audio-policy-fixture/usr/share/wireplumber/wireplumber.conf.d/95-uke-microphone-array-$release.conf ]]
 printf 'Retained audio policy packaging passed for %s\n' "$release"
 cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
-    "$owner/tests/el2-query-host.c" -o "$work/el2-query-host"
+    "$owner/tests/arm64/el2-query-host.c" -o "$work/el2-query-host"
 "$work/el2-query-host"
 jobs=$(nproc)
 ((jobs <= 6)) || jobs=6
@@ -180,7 +181,7 @@ install -m644 "$out/userdata.img" "$artifact/boot-userdata.img"
 install -m644 "$out/linux.img" "$artifact/boot-linux.img"
 install -m644 "$out/.config" "$artifact/kernel.config"
 install -m755 "$owner/src/boot/collect-el2-query.sh" "$artifact/collect-el2-query.sh"
-install -m644 "$owner/docs/EL2-QUERY-ACTIONS.md" "$artifact/README.md"
+install -m644 "$owner/docs/development/el2-query-actions.md" "$artifact/README.md"
 install -m644 "$profile/source-composition.json" "$artifact/source-composition.json"
 jq --arg source "$commit" --arg run "${GITHUB_RUN_ID:?}" \
     --arg config "$(sha256sum "$out/.config" | cut -d ' ' -f1)" \

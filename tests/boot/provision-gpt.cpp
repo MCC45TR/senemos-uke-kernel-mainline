@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../boot/image/provision/android-idle.hpp"
+#include "../../boot/image/provision/android-idle.hpp"
 
 #include <cassert>
 

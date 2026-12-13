@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 kernel=${1:?Pass kernel source with Uke clock bindings}
 shift
-root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 mkdir -p "$work/kernel/include" "$work/kernel/arch/arm64/kernel" "$work/generated"

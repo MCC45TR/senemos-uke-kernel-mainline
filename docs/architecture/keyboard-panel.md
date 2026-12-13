@@ -35,7 +35,7 @@ only after confirming scanout.
 
 ## Output check
 
-Run `tests/uke-keyboard-panel.sh desktop` before entry and after returning
+Run `tests/platform/uke-keyboard-panel.sh desktop` before entry and after returning
 with DP still connected. Compare both JSON results for layout and mode
 restoration. Run the same check with `scanout` during dedicated operation.
 It verifies KScreen and Wayland output visibility with a stable kernel role

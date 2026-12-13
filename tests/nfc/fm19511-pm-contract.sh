@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # COPR only: run the actual IRQ/status/sleep functions with explicit bus boundaries.
 set -Eeuo pipefail
-root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 awk '/^struct fm19511 \{/ {copy=1} copy {print} copy && /^};/ {exit}' "$root/src/nfc/fm19511-uke.c" > "$work/struct.inc"

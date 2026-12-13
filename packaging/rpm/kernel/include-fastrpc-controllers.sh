@@ -11,7 +11,7 @@ name=uke-fastrpc-controllers-738
 [[ ! -e $sources/$name.tar.xz && ! -L $sources/$name.tar.xz ]]
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-for item in patches/uke-fastrpc-ready-738 configs/oss-738; do
+for item in patches/misc/uke-fastrpc-ready-738 configs/oss-738; do
     (
         cd "$repo/kernel/$item"
         sha256sum -c --strict SHA256SUMS
@@ -21,7 +21,7 @@ for item in patches/uke-fastrpc-ready-738 configs/oss-738; do
     )
 done
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='u+rwX,go+rX,go-w' \
-    -cJf "$tmp/$name.tar.xz" -C "$repo/kernel/patches" uke-fastrpc-ready-738 \
+    -cJf "$tmp/$name.tar.xz" -C "$repo/kernel/patches/misc" uke-fastrpc-ready-738 \
     -C "$repo/kernel/configs" oss-738
 sha=$(sha256sum <"$tmp/$name.tar.xz" | cut -d ' ' -f1)
 awk -v sha="$sha" -v name="$name" '

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Native AArch64 build dependency stage, with optional reviewed touch firmware.
+# Native AArch64 build dependency stage; no prebuilt or OEM firmware input.
 set -Eeuo pipefail
 [[ $# == 2 && $2 =~ ^[0-9]+[.][0-9]+[.][0-9]+-[1-9][0-9]*(-kvm|-unstable)?$ ]] || exit 2
 here=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -9,21 +9,6 @@ mkdir -p "$work/dracut/modules.d/92uke-abl" "$work/empty-config" "$work/base"
 cp -a /usr/lib/dracut/. "$work/dracut/"
 cp "$here/dracut/"* "$work/dracut/modules.d/92uke-abl/"
 chmod 755 "$work/dracut/modules.d/92uke-abl/module-setup.sh"
-if [[ -n ${UKE_INITRD_TOUCH_INPUTS:-} ]]; then
-    touch_module=$work/dracut/modules.d/92uke-abl
-    emergency=$work/dracut/modules.d/77dracut-systemd/dracut-emergency.sh
-    [[ $(grep -Ec '^[[:blank:]]+exec sulogin -e$' "$emergency") == 1 ]]
-    [[ $(grep -Ec '^[[:blank:]]+exec sulogin$' "$emergency") == 1 ]]
-    sed -i -E 's@^([[:blank:]]+exec )sulogin( -e)?$@\1/usr/libexec/senemos-uke/uke-emergency-touch-start\2@' "$emergency"
-    pkg-config --exists libtsm libevdev
-    read -r -a touch_cflags <<< "$(pkg-config --cflags libtsm libevdev)"
-    read -r -a touch_libs <<< "$(pkg-config --libs libtsm libevdev)"
-    g++ -std=c++20 -O2 -Wall -Wextra -Werror -ffile-prefix-map="$PWD"=. \
-        "${touch_cflags[@]}" "$here/emergency-terminal.cpp" \
-        "${touch_libs[@]}" -lutil -o "$touch_module/uke-emergency-terminal"
-    readelf -h "$touch_module/uke-emergency-terminal" | grep -E 'Machine:.*AArch64' >/dev/null
-    bash "$here/stage-emergency-touch.sh" "$UKE_INITRD_TOUCH_INPUTS" "$touch_module"
-fi
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -ffile-prefix-map="$PWD"=. \
     "$here/boot-status.cpp" -o "$work/dracut/modules.d/92uke-abl/uke-boot-status"
 readelf -h "$work/dracut/modules.d/92uke-abl/uke-boot-status" | grep -E 'Machine:.*AArch64' >/dev/null
@@ -46,18 +31,7 @@ dracutbasedir="$work/dracut" dracut --conf /dev/null --confdir "$work/empty-conf
 if grep -rE '(^|[[:space:]])(root|rootfstype|panic)=' "$work/base/etc/cmdline.d"; then
     echo 'Embedded dracut defaults must not override the selected root policy' >&2; exit 1
 fi
-[[ ! -e $work/base/usr/lib/modules ]]
-if [[ -n ${UKE_INITRD_TOUCH_INPUTS:-} ]]; then
-    [[ -s $work/base/usr/share/terminfo/x/xterm ]]
-    [[ $(grep -Ec '^[[:blank:]]+exec /usr/libexec/senemos-uke/uke-emergency-touch-start( -e)?$' \
-        "$work/base/usr/bin/dracut-emergency") == 2 ]]
-    for variant in csot tm; do
-        cmp "$UKE_INITRD_TOUCH_INPUTS/$variant/normal.bin" "$work/base/usr/lib/firmware/qcom/uke/touch/$variant/normal.bin"
-    done
-    [[ $(find "$work/base/usr/lib/firmware" -type f | wc -l) == 2 ]]
-else
-    [[ ! -e $work/base/usr/lib/firmware ]]
-fi
+[[ ! -e $work/base/usr/lib/modules && ! -e $work/base/usr/lib/firmware ]]
 [[ ! -s $work/base/etc/machine-id && ! -e $work/base/etc/shadow ]]
 [[ -x $work/base/usr/libexec/uke-userdata-grow && -x $work/base/usr/sbin/fsck.f2fs && -x $work/base/usr/sbin/resize.f2fs ]]
 [[ -z $(find "$work/base" -type f \( -name '*.py' -o -name '*.pyc' -o -iname '*python*' -o -iname '*pypy*' \) -print -quit) ]]
@@ -92,7 +66,4 @@ done > "$work/build-rpms.tsv"
 (cd "$work"; find base licenses -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$work/base-files.sha256"
 find "$work/base" -type l -printf '%P\t%l\n' | LC_ALL=C sort > "$work/base-links.tsv"
 sha256sum "$here/boot-status.cpp" "$here/userdata-grow.cpp" "$here/userdata-grow.hpp" "$here/make-initramfs-base.sh" "$here/dracut/"* | sed "s|$here/||" > "$work/recipe-files.sha256"
-if [[ -n ${UKE_INITRD_TOUCH_INPUTS:-} ]]; then
-    (cd "$here"; sha256sum emergency-terminal.cpp emergency-keyboard.hpp stage-emergency-touch.sh) >> "$work/recipe-files.sha256"
-fi
 printf '%s\n' "$release" > "$work/kernel-release"

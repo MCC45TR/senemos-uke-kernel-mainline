@@ -63,7 +63,7 @@ printf 'uke-android-first-stage 1\n%s\n%s %s %s\n4096 %s\n' "$release" \
     "$(stat -c %s first-stage.cpio.gz)" "$(jq -er .archive_bytes android)" \
     "$(digest first-stage.cpio.gz)" "$(digest result/vbmeta_system.img)" | cmp - manifest
 bash "$repo/packaging/rpm/kernel/axion-gms/first-stage-header.sh" \
-    "$repo/kernel/patches/uke-axion-memory-738/axion-uke-20261208-gms.json" android first-stage.cpio.gz "$release" > header
+    "$repo/kernel/patches/boot/uke-axion-memory-738/axion-uke-20261208-gms.json" android first-stage.cpio.gz "$release" > header
 for part in system vendor odm; do
     path=$logical
     if [[ $part == system ]]; then path=$pre; fi

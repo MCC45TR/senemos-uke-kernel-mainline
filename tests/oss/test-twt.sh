@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-patch=../../kernel/patches/uke-wlan-pno-738/0001-ath11k-track-network-detection-per-interface.patch
+patch=../../kernel/patches/net/wireless/ath11k/uke-wlan-pno-738/0001-ath11k-track-network-detection-per-interface.patch
 {
     echo 'NIC statistics:'
     echo '   unrelated: 999'

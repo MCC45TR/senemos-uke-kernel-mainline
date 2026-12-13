@@ -151,3 +151,28 @@ For an offline AArch64 archive check on another architecture, pass the
 native host inspector as the optional final argument to
 `boot/initramfs/build-unified-initramfs.sh`. The embedded dispatcher remains
 the AArch64 executable supplied to the composer.
+
+## Working with the 7.3.x branch
+
+The branch contains the pinned release inputs and later development layers,
+including Linux 7.3.8. Choose the exact kernel and RPM revision from the
+matching recipe. A branch tip alone does not identify a signed build.
+
+Keep new Linux files at their upstream paths under `kernel/overlay/`.
+Group patch sets by subsystem under `kernel/patches/`, for example
+`drm/msm/`, `media/iris/`, `net/wireless/ath11k/` and `soc/qcom/`.
+The `platform/` directory holds ordered changes spanning several subsystems.
+Keep the directory name used as the RPM archive root and the filenames in
+each series intact. The packaging helpers select the parent directory
+before creating an archive.
+
+Place tests under the matching subsystem in `tests/`. Use `make validate`
+to build the host tools, check release inputs and exercise the Android
+source review and image configuration fixtures. Device tests require a
+separate target.
+
+The signed boot recipe maps to `boot/initramfs/make-initramfs-base.sh`.
+For a prepared boot recipe with the optional emergency terminal sources,
+stage `boot/initramfs/make-initramfs-emergency.sh` alongside the recipe's
+C++ sources and dracut modules. Its touch path requires reviewed firmware
+inputs in `UKE_INITRD_TOUCH_INPUTS`.

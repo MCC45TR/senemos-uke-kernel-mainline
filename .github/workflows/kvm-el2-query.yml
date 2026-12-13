@@ -4,14 +4,14 @@ on:
     branches: [7.3.5-kvm]
     paths:
       - .github/workflows/kvm-el2-query.yml
-      - scripts/build-el2-query-actions.sh
+      - tools/build/build-el2-query-actions.sh
       - src/boot/uke-el2-query.h
       - src/boot/prepare-el2-query-source.sh
       - src/boot/collect-el2-query.sh
       - patches/boot/0072-uke-el2-query.patch
-      - tests/el2-query-*
+      - tests/arm64/el2-query-*
       - manifests/el2-query-20261103.json
-      - docs/EL2-QUERY-ACTIONS.md
+      - docs/development/el2-query-actions.md
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,7 +34,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build retained kernel with query-only SCM observation
-        run: bash scripts/build-el2-query-actions.sh
+        run: bash tools/build/build-el2-query-actions.sh
       - name: Upload test images and matching packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Execute the diagnostic's actual bounded GET function with SCMI fault injection.
 set -Eeuo pipefail
-root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 source=${1:-$root/tests/memlat-scmi-live-probe.c}
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT

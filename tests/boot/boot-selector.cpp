@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-#include "../boot/image/boot-selector/input.hpp"
-#include "../boot/image/boot-selector/publication.hpp"
-#include "../boot/image/boot-selector/fedora-health.hpp"
-#include "../boot/image/boot-selector/state.hpp"
+#include "../../boot/image/boot-selector/input.hpp"
+#include "../../boot/image/boot-selector/publication.hpp"
+#include "../../boot/image/boot-selector/fedora-health.hpp"
+#include "../../boot/image/boot-selector/state.hpp"
 
 #include <cassert>
 #include <cstdlib>

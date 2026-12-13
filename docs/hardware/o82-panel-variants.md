@@ -54,8 +54,8 @@ policy. These are source checks; no additional hardware operation was performed.
 Focused checks on a prepared source tree:
 
 ```sh
-bash tests/o82-variants-contract.sh /path/to/prepared-kernel
-bash tests/o82-variants-dt-contract.sh /path/to/prepared-kernel
+bash tests/drm/o82-variants-contract.sh /path/to/prepared-kernel
+bash tests/drm/o82-variants-dt-contract.sh /path/to/prepared-kernel
 bash tests/o82-panel-contract.sh src/display/panel-xiaomi-o82.c src/display/o82-data.h /path/to/prepared-kernel
 ```
 

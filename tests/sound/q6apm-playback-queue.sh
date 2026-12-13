@@ -17,5 +17,5 @@ flags=(-std=gnu11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer)
 if [[ ${SANITIZE:-0} == 1 ]]; then
     flags+=(-fsanitize=address,undefined -fno-sanitize-recover=all)
 fi
-"${CC:-cc}" "${flags[@]}" -I "$work" "$tests/q6apm-playback-queue.c" -o "$work/check"
+"${CC:-cc}" "${flags[@]}" -I "$work" "$tests/sound/q6apm-playback-queue.c" -o "$work/check"
 timeout -k 1s 10s "$work/check"

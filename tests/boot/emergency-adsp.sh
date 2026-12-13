@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 set -Eeuo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
-# shellcheck source=../boot/initramfs/dracut/uke-emergency-adsp.sh
-source "$here/../boot/initramfs/dracut/uke-emergency-adsp.sh"
+# shellcheck source=../../boot/initramfs/dracut/uke-emergency-adsp.sh
+source "$here/../../boot/initramfs/dracut/uke-emergency-adsp.sh"
 [[ $(boot_slot 'rootwait androidboot.slot_suffix=_b quiet') == b ]]
 [[ $(boot_slot 'rootwait androidboot.slot_suffix=_a quiet') == a ]]
 [[ -z $(boot_slot 'rootwait') ]]

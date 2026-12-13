@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../boot/image/boot-selector/trial.hpp"
+#include "../../boot/image/boot-selector/trial.hpp"
 
 #include <cassert>
 #include <cstdlib>

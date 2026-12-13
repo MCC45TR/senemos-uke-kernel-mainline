@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Execute the real supplier ON grouping and verify every transferred packet.
 set -Eeuo pipefail
-root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 cat > "$work/check.c" <<'C'

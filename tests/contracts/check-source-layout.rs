@@ -46,14 +46,16 @@ fn run(child: &mut Command) -> Result<()> {
     Ok(())
 }
 
-fn validate_wrappers(path: &Path) -> Result<()> {
+fn validate_layers(path: &Path) -> Result<()> {
+    if path.join("SHA256SUMS").is_file() || path.join("build-with-layer.sh").is_file() {
+        run(command("sha256sum", path).args(["--check", "--strict", "--quiet", "SHA256SUMS"]))?;
+    }
     let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         if entry.file_type()?.is_dir() {
-            validate_wrappers(&entry.path())?;
+            validate_layers(&entry.path())?;
         } else if entry.file_name() == "build-with-layer.sh" {
-            run(command("sha256sum", path).args(["--check", "--strict", "--quiet", "SHA256SUMS"]))?;
             let source = fs::read(entry.path())?;
             let shell = if source.starts_with(b"#!/bin/sh\n") {
                 "sh"
@@ -231,7 +233,7 @@ fn check(root: &Path, source: Option<&OsStr>) -> Result<()> {
         .map(|path| root.join(path));
     let work = Scratch::create()?;
     run(command("sha256sum", &inputs).args(["--check", "--strict", "--quiet", "SHA256SUMS"]))?;
-    validate_wrappers(&root.join("kernel/patches"))?;
+    validate_layers(&root.join("kernel/patches"))?;
     let layout = fs::read_to_string(root.join("kernel/source-layout.tsv"))?;
     let files = records(&layout)?;
     validate_files(&root, &files)?;

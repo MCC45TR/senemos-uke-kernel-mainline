@@ -1,5 +1,7 @@
 outdir ?= $(CURDIR)/build/srpm
 source_worker := packaging/rpm/kernel/build-srpm.sh
+KERNEL_OUT ?= $(CURDIR)/build/googlebookos
+LLVM ?= 1
 RUSTC ?= rustc
 host_tools := build/host/normal-kernel-release build/host/inspect-embedded-initramfs \
 	build/host/with-patch-layer build/host/set-unified-kernel-cmdline \
@@ -11,11 +13,8 @@ host_tools := build/host/normal-kernel-release build/host/inspect-embedded-initr
 	build/host/configure-kernel-feature build/host/pack-coresight \
 	build/host/prepare-android-first-stage build/host/package-unified
 
-.PHONY: validate verify-sources srpm googlebookos-prepare googlebookos-config googlebookos-build
-validate:
-	bash tests/contracts/check-source-layout.sh
-	bash tests/contracts/android-mainline-review.sh
-	bash tests/contracts/image-config.sh
+.PHONY: host-tools validate verify-sources srpm googlebookos-prepare googlebookos-config googlebookos-build
+host-tools: $(host_tools)
 
 build/host/normal-kernel-release: tools/release/normal-kernel-release.rs
 build/host/inspect-embedded-initramfs: tools/build/inspect-embedded-initramfs.rs
@@ -47,10 +46,23 @@ $(host_tools):
 		mv -f -- "$$output" "$@"
 
 validate: host-tools
-	build/host/check-source-layout "$(CURDIR)"
+	bash tests/contracts/check-source-layout.sh
+	bash tests/contracts/android-mainline-review.sh
+	bash tests/contracts/image-config.sh
 
 verify-sources: host-tools
 	sh $(source_worker) --verify-sources
 
 srpm: host-tools
 	sh $(source_worker) "$(outdir)"
+
+googlebookos-prepare:
+	bash tools/build/prepare-googlebookos-source.sh apply "$(KERNEL_SRC)"
+
+googlebookos-config:
+	bash tools/build/configure-googlebookos.sh configure "$(KERNEL_SRC)" "$(FEDORA_CONFIG)" "$(KERNEL_OUT)" "$(LLVM)"
+
+googlebookos-build:
+	bash tools/build/prepare-googlebookos-source.sh check "$(KERNEL_SRC)"
+	bash tools/build/configure-googlebookos.sh check "$(KERNEL_SRC)" "$(FEDORA_CONFIG)" "$(KERNEL_OUT)" "$(LLVM)"
+	+$(MAKE) -C "$(KERNEL_SRC)" O="$(abspath $(KERNEL_OUT))" ARCH=arm64 LLVM="$(LLVM)" LOCALVERSION= KCONFIG_CONFIG="$(abspath $(KERNEL_OUT))/.config" Image qcom/sm7675-xiaomi-uke.dtb modules

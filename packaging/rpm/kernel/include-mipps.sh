@@ -12,7 +12,7 @@ archive=$sources/$name.tar.xz
 scratch=$(mktemp -d)
 trap 'find "$scratch" -depth -delete' EXIT
 (
-    cd "$repo/kernel/patches/$name"
+    cd "$repo/kernel/patches/power-supply/$name"
     sha256sum --quiet --strict -c SHA256SUMS
     mkdir "$scratch/$name"
     install -m644 SHA256SUMS "$scratch/$name/"

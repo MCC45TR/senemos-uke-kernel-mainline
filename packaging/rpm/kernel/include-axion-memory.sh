@@ -8,11 +8,11 @@ repo=$(cd -- "$(dirname -- "$0")/../../.." && pwd)
 name=uke-axion-memory-738
 sources=$(realpath -e -- "$2")
 [[ -d $sources && ! -e $3 && ! -L $3 && ! -e $sources/$name.tar.xz ]]
-(cd "$repo/kernel/patches/$name"; sha256sum --quiet --strict -c SHA256SUMS)
+(cd "$repo/kernel/patches/boot/$name"; sha256sum --quiet --strict -c SHA256SUMS)
 scratch=$(mktemp -d)
 trap 'find "$scratch" -depth -delete' EXIT
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='u+rwX,go+rX,go-w' \
-    -C "$repo/kernel/patches" -cJf "$scratch/$name.tar.xz" "$name"
+    -C "$repo/kernel/patches/boot" -cJf "$scratch/$name.tar.xz" "$name"
 sha=$(sha256sum < "$scratch/$name.tar.xz" | cut -d ' ' -f 1)
 awk -v sha="$sha" -v name="$name" '
     /^Source647:/ {exit 1}

@@ -2,10 +2,10 @@
 # Read generic OEM configuration files only; no touch device or unit calibration.
 set -Eeuo pipefail
 kernel=${1:?Pass kernel headers} assets=${2:?Pass the pinned OEM touch directory}
-root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
-"${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror "$root/tests/touch-config-map.cpp" -o "$work/maps"
+"${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror "$root/tests/input/touch-config-map.cpp" -o "$work/maps"
 for variant in 36 42; do
     if [[ $variant == 36 ]]; then
         supplier=tm

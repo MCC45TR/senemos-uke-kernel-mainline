@@ -14,8 +14,9 @@ and POCO Pad X1 (`uke`, Qualcomm SM7675).
 | [kernel/patches/](kernel/patches/) | Subsystem patches and ordered base and release-delta series |
 | [boot/](boot/) | Boot image and initramfs sources |
 | [packaging/rpm/kernel/](packaging/rpm/kernel/) | RPM recipe, signed parent plan and verified inputs |
+| [docs/](docs/) | [Boot selector](docs/architecture/boot-selector.md), [panel variants](docs/hardware/o82-panel-variants.md) and [EL2 query](docs/development/el2-query-actions.md) |
 | [tools/](tools/) | Build environment and release tooling |
-| [tests/](tests/) | Source layout checks and display fixtures |
+| [tests/](tests/) | Subsystem tests, source contracts and host fixtures |
 
 The release uses the `senemos-uke-linux-kernel-mainline` RPM family. Match the
 kernel, modules and boot payloads when updating. See the

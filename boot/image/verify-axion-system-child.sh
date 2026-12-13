@@ -13,7 +13,7 @@ fi
 fail() { printf 'AxionOS child verification failed at %s\n' "$1" >&2; exit 1; }
 for pin in "$3" "$4" "$5"; do [[ $pin =~ ^[0-9a-f]{64}$ && ! $pin =~ ^0+$ ]] || fail pins; done
 here=$(cd -- "$(dirname -- "$0")" && pwd)
-profile=$here/../../kernel/patches/uke-axion-memory-738/axion-uke-20261208-gms.json
+profile=$here/../../kernel/patches/boot/uke-axion-memory-738/axion-uke-20261208-gms.json
 stock=$(jq -er 'select(.profile_id=="axionos-2.9-20261208-gms-uke") | .files["vbmeta_system.img"]' "$profile")
 tmp=$(mktemp -d)
 trap 'find "$tmp" -depth -delete' EXIT

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Execute the real Bash reporter with synthetic command results; no unit data.
 set -Eeuo pipefail
-owner=$(cd -- "$(dirname -- "$0")/.." && pwd)
+owner=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 source_file=${1:-$owner/src/audio/speaker-gain-preflight.sh}
 work=$(mktemp -d)
 trap 'find "$work" -depth -delete' EXIT

@@ -22,7 +22,7 @@ reject() {
     if check "$@" > log 2>&1; then echo "Unexpected acceptance at $stage" >&2; exit 1; fi
     grep -Fxq "AxionOS AVB handoff rejected at $stage" log || { cat log >&2; exit 1; }
 }
-[[ $(digest "$stock") == "$(jq -er '.files["vbmeta.img"]' "$here/../../kernel/patches/uke-axion-memory-738/axion-uke-20261208-gms.json")" ]]
+[[ $(digest "$stock") == "$(jq -er '.files["vbmeta.img"]' "$here/../../kernel/patches/boot/uke-axion-memory-738/axion-uke-20261208-gms.json")" ]]
 [[ $(digest "$child") == 599addde0f0edd5b42a998094780975201443e8b63c6f580129620985ec624be ]]
 cp -- "$stock" vbmeta.img
 cp -- "$child" vbmeta_system.img

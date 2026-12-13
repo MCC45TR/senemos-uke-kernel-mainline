@@ -61,7 +61,7 @@ static ssize_t sysfs_emit(char *buf, const char *format, ...)
 	int n = vsnprintf(buf, 4096, format, args);
 	va_end(args); return n;
 }
-#include "../boot/image/uke-el2-query.h"
+#include "../../boot/image/uke-el2-query.h"
 
 static void scenario(int mode, int error, u64 available, const char *expected)
 {

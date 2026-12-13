@@ -9,7 +9,7 @@ export LC_ALL=C
     exit 2
 }
 here=$(cd -- "$(dirname -- "$0")" && pwd)
-layer=$here/../../kernel/patches/uke-axion-memory-738
+layer=$here/../../kernel/patches/boot/uke-axion-memory-738
 for input in "$@"; do [[ -s $input && -f $input && ! -L $input ]]; done
 (cd "$layer"; sha256sum -c --strict --quiet SHA256SUMS)
 bash "$layer/axion-config.sh" --verify "$1"

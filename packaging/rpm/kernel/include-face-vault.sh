@@ -13,14 +13,14 @@ sources=$(realpath -e -- "$2")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 (
-    cd "$repo/kernel/patches/$name"
+    cd "$repo/kernel/patches/soc/qcom/$name"
     sha256sum -c --strict SHA256SUMS
     { echo SHA256SUMS; cut -c67- SHA256SUMS; } | sort >"$tmp/expected"
     find . -mindepth 1 -printf '%P\n' | sort | cmp - "$tmp/expected"
     [[ -z $(find . -mindepth 1 ! -type f -print -quit) ]]
 )
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='u+rwX,go+rX,go-w' \
-    -C "$repo/kernel/patches" -cJf "$tmp/$name.tar.xz" "$name"
+    -C "$repo/kernel/patches/soc/qcom" -cJf "$tmp/$name.tar.xz" "$name"
 sha=$(sha256sum <"$tmp/$name.tar.xz" | cut -d ' ' -f1)
 awk -v sha="$sha" -v name="$name" '
     /^Source656:/ || /uke-face-vault-738|face_vault_assets/ {exit 1}

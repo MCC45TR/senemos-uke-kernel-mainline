@@ -58,7 +58,7 @@ for role in capture write; do
     clang++ -std=c++17 -O2 -Wall -Wextra -Werror -ffile-prefix-map="$PWD"=. \
         "$here/gpt-$role.cpp" -o "$work/uke-gpt-$role" -lcrypto -lz
 done
-clang++ -std=c++17 -O2 -Wall -Wextra -Werror "$here/../../../tests/provision-gpt.cpp" \
+clang++ -std=c++17 -O2 -Wall -Wextra -Werror "$here/../../../tests/boot/provision-gpt.cpp" \
     -o "$work/provision-gpt-test" -lcrypto -lz
 mkdir "$work/test" "$work/result"
 "$work/provision-gpt-test" "$work/test"

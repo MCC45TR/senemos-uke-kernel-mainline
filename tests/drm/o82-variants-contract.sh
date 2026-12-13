@@ -2,9 +2,9 @@
 # Repeat actual-function checks after applying the supplier admission extension.
 set -Eeuo pipefail
 kernel=${1:?Pass the prepared kernel}
-root=$(cd -- "$(dirname -- "$0")/.." && pwd)
-bash "$root/tests/o82-selector-contract.sh"
-bash "$root/tests/o82-on-batch-contract.sh"
+root=$(cd -- "$(dirname -- "$0")/../.." && pwd)
+bash "$root/tests/drm/o82-selector-contract.sh"
+bash "$root/tests/drm/o82-on-batch-contract.sh"
 bash "$root/tests/o82-dfps-panel-contract.sh" "$root/src/display/panel-xiaomi-o82.c" \
     "$root/src/display/o82-data.h" "$root/src/display/o82-mode.h" "$root/src/display/qcom-uke-display.h"
 for variant in 36 42; do
