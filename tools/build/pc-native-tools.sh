@@ -122,13 +122,19 @@ if [[ " $* " == *" -fsanitize="* ]];then
         case $arg in -fsanitize=*) case ",${arg#*=}," in *,address,*|*,leak,*) native=1;;esac ;; esac
     done
 fi
-# These source qualifications inspect the ELF before executing it under
-# timeout. Both ordinary and sanitized builds must be genuine ARM64.
-case ${!#} in
+# Select the compiler by the destination of -o, even if a source follows it.
+# These checks inspect ELF headers or rely on the target stdbuf library.
+output= previous=
+for arg; do
+    if [[ $previous == -o ]];then output=$arg;fi
+    previous=$arg
+done
+case $output in
     */check|*/legacy-check|*/rescue-check|*/reporter)
         # Each test is invoked with its own bash script in the worker.
         while IFS= read -r -d '' script;do
             case ${script##*/} in
+                check-flash-thermal-unwind.sh|\
                 native-abm734.sh|native-super-root734.sh|native-display-handoff734.sh|\
                 native-camera-parent734.sh|native-camera-odd734.sh|native-camera-rom-report734.sh|\
                 native-phy-power734.sh|native-camss-lite734.sh|native-csid-stream734.sh|\
