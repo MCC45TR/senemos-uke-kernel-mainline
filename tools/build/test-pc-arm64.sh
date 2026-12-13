@@ -18,6 +18,7 @@ printf 'CONFIG_%s=y\n' ARM64 ARCH_QCOM MODULES MODULE_SIG_FORCE MODULE_SIG_ALL R
 cat >bin/make <<'MAKE'
 #!/usr/bin/bash
 set -eu
+[[ ${KRUSTFLAGS:-} == -Dwarnings && ${HOSTRUSTFLAGS:-} == -Dwarnings ]]
 for arg; do
     case "$arg" in
         O=*) out=${arg#O=} ;;
@@ -52,6 +53,7 @@ MAKE
 printf '%s\n' '#!/usr/bin/bash' 'echo "Machine: AArch64"' >bin/llvm-readelf
 chmod +x bin/*
 export PATH="$PWD/bin:$PATH" BUILD=first JOBS=1
+export KRUSTFLAGS=-Awarnings HOSTRUSTFLAGS=-Awarnings
 state=$PWD/.senemos-arm64
 run() { "$here/pc-arm64.sh" linux seed "$PWD" --image-only; }
 reject() {

@@ -23,6 +23,11 @@ native profile, module contract, boot recipe and deploy-control dependency.
 For a [prepared tree](pc-arm64.md) use `--development`, `--image-only` or
 `--rpm-only`. With no arguments, either SENEMOS_SOURCE or SENEMOS_CONFIG
 selects that development flow. Explicit full builds reject those overrides.
+Both local build paths set `KRUSTFLAGS` and `HOSTRUSTFLAGS` to
+`-Dwarnings`. The production check compiles a clean Rust sample and
+checks that a sample with an unused variable fails for each flag.
+Repackaging an existing image does not recompile the kernel.
+
 The full build uses the release in the SRPM. It never advances the local
 development counter or a distribution release counter.
 

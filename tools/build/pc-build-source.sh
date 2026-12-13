@@ -45,7 +45,10 @@ mkdir -p builddir/build/{SOURCES,SPECS}
 )
 cp evr builddir/
 cp "$here/pc-worker-build.sh" builddir/build.sh
-if [[ ${4:-} == --check-production ]];then touch builddir/probe-only;fi
+if [[ $4 == --check-production ]];then
+    cp "$here/test-pc-kbuild-rust.sh" builddir/
+    touch builddir/probe-only
+fi
 bash "$here/pc-native-tools.sh" "$work/native"
 echo "Full ARM64 production recipe $nvr, source $hash"
 env -u LD_LIBRARY_PATH unshare --map-auto --map-root-user --mount --net --pid --fork \

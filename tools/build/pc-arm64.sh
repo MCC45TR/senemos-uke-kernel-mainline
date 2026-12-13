@@ -38,6 +38,7 @@ prepare_kernel() {
     unset KBUILD_OUTPUT KBUILD_EXTMOD KBUILD_EXTMOD_OUTPUT KCONFIG_CONFIG MAKEFLAGS MFLAGS KERNELRELEASE \
         INSTALL_MOD_PATH INSTALL_PATH CROSS_COMPILE CC CXX CFLAGS LDFLAGS KCFLAGS KCPPFLAGS
     export ARCH=arm64 LLVM=1 LLVM_IAS=1 LOCALVERSION=-uke-local
+    export KRUSTFLAGS=-Dwarnings HOSTRUSTFLAGS=-Dwarnings
     export KBUILD_BUILD_USER=senemos KBUILD_BUILD_HOST=pc KBUILD_BUILD_VERSION=1
     export CCACHE_DISABLE=1
     [[ $(make -s --no-print-directory -C "$src" kernelversion) == 7.3.8 ]] || die 'Expected Linux 7.3.8'

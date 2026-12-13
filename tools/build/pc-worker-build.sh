@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -Eeuo pipefail
 cd /builddir
+export KRUSTFLAGS=-Dwarnings HOSTRUSTFLAGS=-Dwarnings
 [[ $(uname -m) == aarch64 && $(id -u) == 1000 ]]
 [[ $(rpm --eval '%{_arch} %{?dist}') == 'aarch64 .fc46' ]]
 printf 'int main(void){return 0;}\n' >probe.c
@@ -90,6 +91,7 @@ for cc in g++ clang++; do
     ASAN_OPTIONS=detect_leaks=1 ./probe-cpp
 done
 if [[ -f probe-only ]]; then
+    bash ./test-pc-kbuild-rust.sh
     # Check both invocation paths used by the CAMSS source tests and keep
     # stdout byte-exact, including NUL and carriage return.
     cat >probe-args.c <<'C'
