@@ -216,3 +216,13 @@ diff --git a/drivers/media/common/uke-flicker-rust.rs b/drivers/media/common/uke
      pub fn reset(&mut self) {
          self.reset_epoch();
          self.confirmed = None;
+@@ -101,7 +117,8 @@
+             return None;
+         }
+         if self.last_arrival != 0 && arrival - self.last_arrival > MAX_GAP_NS {
+-            self.clear_window();
++            // Expire unacknowledged shutter changes. Each stream keeps its applied setting.
++            self.reset();
+         }
+         self.last_tick = tick;
+         self.last_arrival = arrival;
