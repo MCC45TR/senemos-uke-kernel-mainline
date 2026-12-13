@@ -6,7 +6,7 @@ e9a2b5cb200f20b3ac9e8b8842ec0341342f54185fbea5aec7c5a99f104bf7d2  drivers/gpu/dr
 d32ccec1f2e9f4aef15a939a1e6c1a47c052d039e49c0722e5fdd226b7033a07  drivers/gpu/drm/msm/msm_gem_prime.c
 df03bef114998787122fbe93b256fd971b271074594d8ff870d21e398fb33a7d  drivers/hid/Kconfig
 0823546e45c794d24277fa3333e60b66686b6bdfbc995d8af6a4ef64a70138c9  drivers/hid/hid-xiaomi.c
-76c2561720ea67dae9c4fe0f81fd4291f1312bbadf2cbde525941c799b509b97  drivers/iio/adc/qcom-spmi-adc5-gen3.c
+5a983d41cf666614304d223e655612740cf4c69773c911dba52de522f2944285  drivers/iio/adc/qcom-spmi-adc5-gen3.c
 2033e9f2944d0755d707a74e8c9dae02724d7989d876ca73dc217e743e0fcda6  drivers/input/misc/qcom-smp2p-switch.c
 9d73548e475f6eac07164348dd7da37aa71b1229dae925663c1a7099b39434ff  drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c
 99b6b98e860a985cbfd44a2870ec1f5746e1703b91b0be728afab3ea56a2ffce  drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.h
