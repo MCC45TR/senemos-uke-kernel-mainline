@@ -32,6 +32,8 @@ for option in SCSI_UFS_QCOM ATH11K QCOM_FASTRPC USB_DWC3_QCOM SND_SOC_UKE \
     sed "/^CONFIG_$option=/d" "$root/config" >copy/config
     refuse "$(printf '%02d' "$number")" "$option="
 done
+sed '/^CONFIG_VIDEO_QCOM_IRIS=/d' "$root/config" >copy/config
+refuse 06 VIDEO_QCOM_IRIS=
 cp "$root/config" copy/config
 # Exercise the additional signed parent modules and the USB and audio paths.
 while read -r id path;do
@@ -50,6 +52,7 @@ done <<'CASES'
 05 sound/usb/qcom/snd-usb-audio-qmi
 05 sound/soc/soc-usb
 05 sound/soc/qcom/qdsp6/q6usb
+06 drivers/media/platform/qcom/iris/qcom-iris
 08 drivers/hwtracing/coresight/coresight-etm4x
 08 drivers/soc/qcom/uke-cpucp-log
 11 drivers/media/common/uke-camera-flicker-core
@@ -57,6 +60,7 @@ done <<'CASES'
 12 drivers/soc/qcom/qcom_imem_boot_stats
 CASES
 for entry in '04 drivers/usb/dwc3/dwc3 __dwc3_set_mode' \
+             '06 drivers/media/platform/qcom/iris/qcom-iris iris_vb2_buf_queue' \
              '05 sound/soc/qcom/qdsp6/q6apm-dai event_handler_compr';do
     read -r id path symbol <<<"$entry"
     file=copy/kernel/$path.ko.zst
@@ -73,5 +77,5 @@ mv "$file" original
 refuse 13 "$work/$file"
 cp copy/kernel/drivers/misc/fastrpc.ko.zst "$file"
 refuse 13 uke_oem_charge_pump_snapshot_show
-[[ $negative_count == 34 ]]
+[[ $negative_count == 37 ]]
 printf 'PASS 14 package groups and %d negative checks on isolated copies\n' "$negative_count"

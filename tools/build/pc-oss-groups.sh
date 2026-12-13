@@ -73,8 +73,9 @@ module sound/soc/qcom/qdsp6/q6usb q6usb_component_probe
 module sound/soc/qcom/uke-audio-card
 module sound/soc/codecs/snd-soc-fs19xx fs19xx_i2c_probe
 passed
-begin '06 display' DRM_PANEL_XIAOMI_O82=m
+begin '06 display' DRM_PANEL_XIAOMI_O82=m VIDEO_QCOM_IRIS=m
 module drivers/gpu/drm/panel/panel-xiaomi-o82 o82_probe
+module drivers/media/platform/qcom/iris/qcom-iris iris_vb2_buf_queue iris_vdec_qbuf iris_venc_qbuf iris_venc_s_selection iris_enum_frameintervals
 module drivers/gpu/drm/msm/msm msm_dp_link_process_request uke_dp_stream_state_show
 passed
 begin '07 GPU' DRM_MSM=m
