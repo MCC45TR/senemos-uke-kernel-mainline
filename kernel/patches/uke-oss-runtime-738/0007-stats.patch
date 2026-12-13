@@ -9,7 +9,7 @@ diff --git a/drivers/soc/qcom/qcom_stats.c b/drivers/soc/qcom/qcom_stats.c
  #include <linux/platform_device.h>
  #include <linux/seq_file.h>
  
-@@ -109,38 +110,60 @@
+@@ -109,38 +110,61 @@
  	u32 reserved[3];
  };
  
@@ -73,6 +73,7 @@ diff --git a/drivers/soc/qcom/qcom_stats.c b/drivers/soc/qcom/qcom_stats.c
 +	/* Firmware can update SMEM while the subsystem enters or leaves sleep. */
 +	for (attempt = 0; attempt < 3; attempt++) {
 +		qcom_read_sleep_stats(stat, &first);
++		/* Finish the first snapshot before rereading shared firmware data. */
 +		rmb();
 +		qcom_read_sleep_stats(stat, &second);
 +		if (!memcmp(&first, &second, sizeof(first)))
@@ -82,7 +83,7 @@ diff --git a/drivers/soc/qcom/qcom_stats.c b/drivers/soc/qcom/qcom_stats.c
  }
  
  static int qcom_soc_sleep_stats_show(struct seq_file *s, void *unused)
-@@ -148,9 +171,12 @@
+@@ -148,9 +172,12 @@
  	struct stats_data *d = s->private;
  	void __iomem *reg = d->base;
  	struct sleep_stats stat;

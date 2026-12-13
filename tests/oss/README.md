@@ -4,8 +4,10 @@ Run the host checks from the checkout root.
 
 ```bash
 bash tests/oss/test-readiness.sh
+bash tests/oss/test-twt.sh
 bash tests/power/test-residency.sh
 bash tests/storage/test-ufs-queue.sh
+bash tests/storage/test-ufs-window.sh
 ```
 
 ## Inventory
@@ -38,9 +40,63 @@ Firmware ticks have no implied conversion to wall time. Missing evidence
 remains unavailable. An unchanged counter cannot identify a wake source.
 
 The storage test needs a quiet device window and sufficient free space.
-Place `ufs-mcq.sh` and `ufs-queue-check.awk` together and run
+Place `ufs-mcq.sh`, `ufs-window.inc` and `ufs-queue-check.awk` together and run
 `bash ufs-mcq.sh` as root. The test preallocates a temporary 32 MiB regular
 file, checks for one stable extent, filters a private trace to its read
 range, and verifies complete block coverage and controller errors. It
 removes its file and tracing instance on exit. Preserve the results
 privately. Schedule physical transitions and sustained load separately.
+
+For the extended read workload and runtime power counters see the
+[storage checks](../storage/README.md).
+
+## Wi-Fi firmware counters
+
+With an approved candidate, run `bash twt.sh capture "$iface" "$expected"`
+on Uke as root before and after normal use. Save each output privately.
+The script queries the existing interface with ethtool. It does not scan,
+join a network, request a TWT session or record peer addresses. Compare
+on the PC with `bash tests/oss/twt.sh compare before after`.
+
+The `twt_fw_*` fields are device-wide counts since driver initialization,
+shared by interfaces. Compare only one device and boot. Each firmware
+operation records status zero in `_ok` and nonzero in `_other`. A nonzero
+code can include already enabled or peer teardown. An enable response
+does not prove a negotiated dialog. An add response does not establish
+that the dialog remains active or that it saves power. Check for an
+increase in malformed records before interpreting the deltas.
+
+## Camera callbacks
+
+After applying the runtime layer to the matching production source tree,
+run `bash tests/oss/test-flicker-ffi.sh "$tree"` on the PC. The host C test
+calls the Rust entry points through the native camera header. It uses
+synthetic calibration and callback responses only.
+
+## Development RPMs
+
+Run `bash tests/oss/test-local-dnf.sh "$latest" "$fingerprint_file"`
+as a regular x86-64 user with DNF5 and user namespaces available. Use
+the builder's saved signing fingerprint independently of the RPM pair.
+The test verifies key trust, dependency handling and a complete offline
+installation under a disposable root. It compares installed bytes with
+the development output. It never boots the image or changes system trust.
+
+## CDSP capabilities
+
+On a PC with Clang, run `bash tests/oss/test-cdsp-abi.sh "$tree"` with
+an ARM64 Linux source tree. The test checks the request number and the
+layout of the capability query used by `ukectl firmware cdsp-probe`. It
+does not execute donor scripts or contact a device. Older drivers can
+interpret the first word as a domain selector even when the layout matches.
+This test cannot establish DSP availability or compute accuracy.
+
+## EVA replies
+
+After applying the EVA runtime layer, run
+`bash tests/oss/test-eva-hfi.sh "$tree"` on the PC with GCC and the address
+and undefined behavior sanitizers. The test presents synthetic session events,
+acknowledgements and DME completions to the production header. It checks
+wrapped messages, incomplete writes and stale transaction IDs. An unrelated
+event is ignored by this parser. No firmware is loaded and a successful test
+does not establish a working EVA session or motion estimation accuracy.

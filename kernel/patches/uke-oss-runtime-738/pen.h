@@ -43,7 +43,7 @@ struct input_dev {
 	const char *name, *phys;
 	struct { void *parent; } dev;
 	struct { unsigned bustype, vendor, product, version; } id;
-	struct hid_device *hdev;
+	struct xiaomi_focus *hdev;
 	int (*open)(struct input_dev *);
 	void (*close)(struct input_dev *);
 };
@@ -52,6 +52,7 @@ struct input_dev {
 #define input_get_drvdata(d) ((d)->hdev)
 #define input_set_drvdata(d, v) ((d)->hdev = (v))
 #define hid_report_len(r) (((r)->size + 7) / 8 + !!(r)->id)
+static void *memory;
 static int fail, registered, started, opened, raw, last, syncs;
 static int hid_parse(struct hid_device *d) { return fail == 1 ? -EINVAL : 0; }
 static int hid_hw_start(struct hid_device *d, int mask)
@@ -66,6 +67,8 @@ static void hid_hw_stop(struct hid_device *d)
 {
 	assert(started == 1 && !opened && !registered);
 	started--;
+	free(memory);
+	memory = NULL;
 }
 static int hid_hw_open(struct hid_device *d)
 {
@@ -120,3 +123,15 @@ static void input_report_abs(struct input_dev *d, int axis, int value)
 	last = value;
 }
 static void input_sync(struct input_dev *d) { syncs++; }
+typedef int spinlock_t;
+#define spin_lock_init(p) (*(p) = 0)
+#define spin_lock_irqsave(p, flags) do { assert(!*(p)); *(p) = 1; flags = 1; } while (0)
+#define spin_unlock_irqrestore(p, flags) do { assert(*(p) && flags); *(p) = 0; } while (0)
+#define GFP_KERNEL 0
+static void *devm_kzalloc(int *dev, size_t size, int flags)
+{
+	assert(!memory);
+	if (fail == 6)
+		return NULL;
+	return memory = calloc(1, size);
+}

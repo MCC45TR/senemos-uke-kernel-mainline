@@ -26,3 +26,30 @@ trap 'rm -rf -- "$out"' EXIT
 "${CC:-gcc}" -std=gnu11 -Wall -Werror -O2 -UNDEBUG -fsanitize="${SANITIZE:-undefined}" \
     -fno-sanitize-recover=all "$out/check.c" -o "$out/check"
 "$out/check"
+
+{
+    sed '/^#define U8_MAX/,$d' fixture.h
+    sed -n '/^enum ath11k_twt_stat {/,/^};/p' "$net/core.h"
+    sed -n '/^#define WMI_TLV_CMD(/p; /^struct wmi_tlv {/,/^} __packed;/p
+        /^#define WMI_TLV_\(LEN\|TAG\)[[:space:]]/p
+        /^enum wmi_tlv_tag {/,/^};/p
+        /^struct wmi_mac_addr {/,/^} __packed;$/p
+        /^struct wmi_twt_pdev_event {/,/^} __packed;/p
+        /^struct wmi_twt_add_dialog_event {/,/^} __packed;/p' "$net/wmi.h"
+    echo 'enum {'
+    sed -n '/^[[:space:]]*WMI_GRP_TWT[[:space:]]*=/p
+        /^[[:space:]]*WMI_TWT_ENABLE_EVENTID =/,/WMI_TWT_RESUME_DIALOG_EVENTID,/p' "$net/wmi.h"
+    echo '};'
+    cat twt.h
+    echo 'static int'
+    sed -n '/^ath11k_wmi_tlv_iter(/,/^}/p
+        /^struct ath11k_twt_completion {/,/^};/p
+        /^static int ath11k_wmi_twt_status_tlv(/,/^}/p
+        /^static void ath11k_wmi_twt_event(/,/^}/p' "$net/wmi.c"
+    sed -n '/^static const char ath11k_twt_names/,/^};/p
+        /^static .* ath11k_mac_op_get_et_/,/^}/p' "$net/mac.c"
+    cat twt.inc
+} >"$out/twt.c"
+"${CC:-gcc}" -std=gnu11 -Wall -Werror -O2 -UNDEBUG -fsanitize="${SANITIZE:-undefined}" \
+    -fno-sanitize-recover=all "$out/twt.c" -o "$out/twt"
+"$out/twt"

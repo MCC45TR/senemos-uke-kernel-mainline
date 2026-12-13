@@ -9,16 +9,18 @@ diff --git a/drivers/hid/hid-xiaomi.c b/drivers/hid/hid-xiaomi.c
   *
   * Copyright (c) 2021 Ilya Skriblovsky
   */
-@@ -8,6 +8,8 @@
+@@ -8,6 +8,10 @@
  #include <linux/init.h>
  #include <linux/module.h>
  #include <linux/hid.h>
 +#include <linux/input.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
 +#include <linux/unaligned.h>
  
  #include "hid-ids.h"
  
-@@ -76,7 +78,155 @@
+@@ -76,7 +80,219 @@
  	return rdesc;
  }
  
@@ -26,6 +28,13 @@ diff --git a/drivers/hid/hid-xiaomi.c b/drivers/hid/hid-xiaomi.c
 +#define XIAOMI_FOCUS_PRODUCT	0x4d80
 +#define XIAOMI_FOCUS_REPORT	5
 +#define XIAOMI_FOCUS_MAX	8191
++
++struct xiaomi_focus {
++	struct hid_device *hdev;
++	spinlock_t lock;
++	bool opened;
++	bool suspended;
++};
 +
 +static bool xiaomi_focus_pen(const struct hid_device *hdev)
 +{
@@ -68,40 +77,67 @@ diff --git a/drivers/hid/hid-xiaomi.c b/drivers/hid/hid-xiaomi.c
 +
 +static int xiaomi_focus_open(struct input_dev *input)
 +{
-+	return hid_hw_open(input_get_drvdata(input));
++	struct xiaomi_focus *focus = input_get_drvdata(input);
++	unsigned long flags;
++	int ret;
++
++	ret = hid_hw_open(focus->hdev);
++	if (ret)
++		return ret;
++	spin_lock_irqsave(&focus->lock, flags);
++	focus->opened = true;
++	spin_unlock_irqrestore(&focus->lock, flags);
++	return 0;
 +}
 +
 +static void xiaomi_focus_close(struct input_dev *input)
 +{
-+	hid_hw_close(input_get_drvdata(input));
++	struct xiaomi_focus *focus = input_get_drvdata(input);
++	unsigned long flags;
++
++	spin_lock_irqsave(&focus->lock, flags);
++	focus->opened = false;
 +	xiaomi_focus_release(input);
++	spin_unlock_irqrestore(&focus->lock, flags);
++	hid_hw_close(focus->hdev);
 +}
 +
 +static int xiaomi_focus_event(struct hid_device *hdev, struct hid_report *report,
 +			      u8 *data, int size)
 +{
 +	struct input_dev *input = hid_get_drvdata(hdev);
++	struct xiaomi_focus *focus;
++	unsigned long flags;
 +	int pressure;
 +
 +	if (!input || !xiaomi_focus_pen(hdev) || report->type != HID_INPUT_REPORT ||
 +	    report->id != XIAOMI_FOCUS_REPORT)
 +		return 0;
++	/* A hidraw or button client may keep the transport open. */
++	focus = input_get_drvdata(input);
++	spin_lock_irqsave(&focus->lock, flags);
++	if (!focus->opened || focus->suspended)
++		goto unlock;
++
 +	pressure = xiaomi_focus_sample(report, data, size);
 +	if (pressure < 0) {
 +		xiaomi_focus_release(input);
-+		return 0;
++		goto unlock;
 +	}
 +
 +	/* Keep repeated samples observable without inventing tool proximity. */
 +	input_event(input, EV_MSC, MSC_RAW, pressure);
 +	input_report_abs(input, ABS_PRESSURE, pressure);
 +	input_sync(input);
++unlock:
++	spin_unlock_irqrestore(&focus->lock, flags);
 +	return 0;
 +}
 +
 +static int xiaomi_probe(struct hid_device *hdev, const struct hid_device_id *id)
 +{
 +	struct input_dev *input;
++	struct xiaomi_focus *focus;
 +	struct hid_report *report;
 +	int ret;
 +
@@ -118,6 +154,13 @@ diff --git a/drivers/hid/hid-xiaomi.c b/drivers/hid/hid-xiaomi.c
 +	if (!xiaomi_focus_pressure_report(report))
 +		return 0;
 +
++	focus = devm_kzalloc(&hdev->dev, sizeof(*focus), GFP_KERNEL);
++	if (!focus) {
++		ret = -ENOMEM;
++		goto stop;
++	}
++	focus->hdev = hdev;
++	spin_lock_init(&focus->lock);
 +	input = input_allocate_device();
 +	if (!input) {
 +		ret = -ENOMEM;
@@ -132,7 +175,7 @@ diff --git a/drivers/hid/hid-xiaomi.c b/drivers/hid/hid-xiaomi.c
 +	input->id.version = hdev->version;
 +	input->open = xiaomi_focus_open;
 +	input->close = xiaomi_focus_close;
-+	input_set_drvdata(input, hdev);
++	input_set_drvdata(input, focus);
 +	input_set_capability(input, EV_MSC, MSC_RAW);
 +	input_set_abs_params(input, ABS_PRESSURE, 0, XIAOMI_FOCUS_MAX, 0, 0);
 +	ret = input_register_device(input);
@@ -151,9 +194,32 @@ diff --git a/drivers/hid/hid-xiaomi.c b/drivers/hid/hid-xiaomi.c
 +static int xiaomi_suspend(struct hid_device *hdev, pm_message_t message)
 +{
 +	struct input_dev *input = hid_get_drvdata(hdev);
++	struct xiaomi_focus *focus;
++	unsigned long flags;
 +
-+	if (input)
-+		xiaomi_focus_release(input);
++	if (!input)
++		return 0;
++	focus = input_get_drvdata(input);
++	spin_lock_irqsave(&focus->lock, flags);
++	focus->suspended = true;
++	xiaomi_focus_release(input);
++	spin_unlock_irqrestore(&focus->lock, flags);
++	return 0;
++}
++
++static int xiaomi_resume(struct hid_device *hdev)
++{
++	struct input_dev *input = hid_get_drvdata(hdev);
++	struct xiaomi_focus *focus;
++	unsigned long flags;
++
++	if (!input)
++		return 0;
++	focus = input_get_drvdata(input);
++	spin_lock_irqsave(&focus->lock, flags);
++	xiaomi_focus_release(input);
++	focus->suspended = false;
++	spin_unlock_irqrestore(&focus->lock, flags);
 +	return 0;
 +}
 +
@@ -174,13 +240,15 @@ diff --git a/drivers/hid/hid-xiaomi.c b/drivers/hid/hid-xiaomi.c
  	{ HID_BLUETOOTH_DEVICE(USB_VENDOR_ID_XIAOMI, USB_DEVICE_ID_MI_SILENT_MOUSE) },
  	{ }
  };
-@@ -85,10 +235,14 @@
+@@ -85,10 +301,16 @@
  static struct hid_driver xiaomi_driver = {
  	.name = "xiaomi",
  	.id_table = xiaomi_devices,
 +	.probe = xiaomi_probe,
 +	.raw_event = xiaomi_focus_event,
 +	.suspend = xiaomi_suspend,
++	.resume = xiaomi_resume,
++	.reset_resume = xiaomi_resume,
 +	.remove = xiaomi_remove,
  	.report_fixup = xiaomi_report_fixup,
  };

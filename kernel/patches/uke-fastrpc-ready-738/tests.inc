@@ -19,7 +19,7 @@ static void exercise(void)
 		return;
 	}
 	c = rp.dev.data;
-	assert(c->accepting_users && c->secure == test_secure);
+	assert(c->info_lock && c->accepting_users && c->secure == test_secure);
 	assert(registered == count && children == 1);
 	for (int i = 0; i < 2; i++) {
 		struct file file = {.private_data = &nodes[i]};

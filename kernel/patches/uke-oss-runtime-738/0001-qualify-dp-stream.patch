@@ -1,7 +1,69 @@
 diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
 --- a/drivers/gpu/drm/msm/dp/dp_display.c
 +++ b/drivers/gpu/drm/msm/dp/dp_display.c
-@@ -1798,28 +1798,34 @@
+@@ -403,7 +403,7 @@
+ 		}
+ 	}
+ 
+-	msm_dp_link_process_request(dp->link);
++	msm_dp_link_process_request(dp->link, false);
+ 
+ 	if (!dp->msm_dp_display.is_edp)
+ 		drm_dp_set_subconnector_property(connector,
+@@ -811,6 +811,16 @@
+ 	return 0;
+ }
+ 
++static bool msm_dp_use_sst_status(struct msm_dp_display_private *dp)
++{
++	/* Keep discovery, downstream MST and embedded panel handling intact. */
++	return msm_dp_display_uses_idle_aux(dp) && READ_ONCE(dp->plugged) &&
++	       !READ_ONCE(dp->sink_mst_capable) &&
++	       READ_ONCE(dp->panel->dpcd[DP_DPCD_REV]) &&
++	       !READ_ONCE(dp->panel->dpcd[DP_EDP_CONFIGURATION_CAP]) &&
++	       !READ_ONCE(dp->panel->psr_cap.version);
++}
++
+ static int msm_dp_irq_hpd_handle(struct msm_dp_display_private *dp)
+ {
+ 	u32 sink_request;
+@@ -832,7 +842,7 @@
+ 	}
+ 
+ 	/* check for any test request issued by sink */
+-	rc = msm_dp_link_process_request(dp->link);
++	rc = msm_dp_link_process_request(dp->link, msm_dp_use_sst_status(dp));
+ 	if (!rc) {
+ 		sink_request = dp->link->sink_request;
+ 		drm_dbg_dp(dp->drm_dev, "sink_request=%d\n", sink_request);
+@@ -1150,14 +1160,19 @@
+ {
+ 	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
+ 
+-	/* wait only if audio was enabled */
+-	if (msm_dp_display->audio_enabled) {
+-		/* signal the disconnect event */
++	/*
++	 * Post-enable announces the jack before a PCM is opened. Balance
++	 * that notification on a modeset or DPMS off with HPD still high.
++	 * Unplug already notifies idle sinks in the HPD handler.
++	 */
++	if (msm_dp_display_is_plugged(msm_dp_display) ||
++	    READ_ONCE(msm_dp_display->audio_enabled))
+ 		msm_dp_display_handle_plugged_change(msm_dp_display, false);
+-		if (!wait_for_completion_timeout(&dp->audio_comp,
+-				HZ * 5))
+-			DRM_ERROR("audio comp timeout\n");
+-	}
++
++	/* Only the audio engine needs to complete before clocks stop. */
++	if (READ_ONCE(msm_dp_display->audio_enabled) &&
++	    !wait_for_completion_timeout(&dp->audio_comp, HZ * 5))
++		DRM_ERROR("audio comp timeout\n");
+ 
+ 	msm_dp_display->audio_enabled = false;
+ }
+@@ -1798,28 +1813,35 @@
  {
  	struct msm_dp_display_private *dp = dev_get_dp_display_private(dev);
  	struct msm_dp_panel *panel = dp->panel;
@@ -18,6 +80,7 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_dis
 +	/* Stream references can survive loss of the SST link until disable. */
 +	active = streams && dp->plugged &&
 +		(mst || (!dp->sst_link_unavailable && !dp->link_failed));
++	/* Observe the published DSC parameters before reading their counters. */
 +	dsc_active = active && !mst && smp_load_acquire(&panel->dsc_active);
  	dsc_counter_valid = dsc_active && READ_ONCE(panel->dsc_counter_valid);
  	return sysfs_emit(buf,
