@@ -148,6 +148,19 @@ and the runtime archive digest, then extracts only the flat OSS layer.
 The tree must still match the inputs before that layer is applied.
 Both forms run code from the specified source. Use reviewed sources only.
 
+Append `--extended` to the source RPM command to test all four OSS driver
+layers (Sources652 through 655) together. In addition to the runtime inputs,
+provide the files from each earlier layer's `before.sha256` manifest at
+its patch entry point, plus `sound/soc/qcom/qdsp6/audioreach.h` and
+`include/uapi/sound/compress_params.h`. These inputs may share a reduced
+tree because the four patch sets modify disjoint files. The runner reads
+the RPM payload once, verifies each selected archive and checks the patched
+files before and after the tests. Additional coverage includes ath11k
+network detection and TWT, FastRPC registration and concurrent capability
+queries, and compressed AudioReach descriptors. The controller configuration
+in Source653 is checked for integrity here. The RPM checks cover the actual
+controller modules.
+
 This mode uses the existing local ARM64 root, Clang, GCC, Rust and the
 pinned user-mode QEMU binary from the private build settings. It runs the
 native tests with their sanitizer and Rust warning checks, and repeats the

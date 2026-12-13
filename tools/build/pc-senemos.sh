@@ -16,7 +16,8 @@ Usage: ./senemos-derle.sh [MODE]
   --verify-production [SRPM SHA256]  verify the last full output and boot tests
   --test-transaction RPMDB    test local RPMs on disposable offline databases
   --test-oss-arm64 TREE ASSETS  replay OSS driver tests on the host and ARM64 QEMU
-  --test-oss-arm64 TREE SRPM SHA256  replay the pinned OSS layer directly from a source RPM
+  --test-oss-arm64 TREE SRPM SHA256 [--extended]
+                              replay the OSS layer, optionally with Wi-Fi, FastRPC and audio
   --prepare-production        restore the worker from the verified local RPM cache
   --development               quick prepared-tree build plus development RPMs
   --rpm-only | --image-only   development targets only
@@ -47,7 +48,7 @@ settings=$parent/pc-production.env
 # shellcheck disable=SC1090
 source "$settings"
 if [[ $mode == --test-oss-arm64 ]];then
-    (( $# == 2 || $# == 3 )) || { usage >&2; exit 2; }
+    [[ $# == 2 || $# == 3 || ( $# == 4 && $4 == --extended ) ]] || { usage >&2; exit 2; }
     exec bash "$here/pc-oss-arm64.sh" "$@"
 fi
 state=$parent/.senemos-arm64
