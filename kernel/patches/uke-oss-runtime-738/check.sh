@@ -45,6 +45,9 @@ bash usb-link.sh "$root" "$tmp"
 check_source usb-link
 bash drain.sh "$root" "$tmp"
 check_source drain
+bash iris-check.sh "$root" "$tmp"
+check_source iris-queue
+check_source iris-geometry
 # Extend the pinned provider fixture in a temporary tree. The original
 # exercises the parent implementation during native-profile preparation.
 fixture=native-profile/tests/memlat-lifecycle-contract.sh
