@@ -31,6 +31,23 @@ for option in SCSI_UFS_QCOM ATH11K QCOM_FASTRPC USB_DWC3_QCOM SND_SOC_UKE \
     refuse "$(printf '%02d' "$number")" "$option="
 done
 cp "$root/config" copy/config
+# The signed 7.3.8-35 package has eight more modules than the inherited
+# list checked by deploy-control. Exercise the loss of each one in turn.
+while read -r id path;do
+    file=copy/kernel/$path.ko.zst
+    mv "$file" withheld
+    refuse "$id" "$work/$file"
+    mv withheld "$file"
+done <<'CASES'
+01 drivers/md/dm-default-key
+01 drivers/md/dm-snapshot
+04 drivers/usb/gadget/function/usb_f_midi
+08 drivers/hwtracing/coresight/coresight-etm4x
+08 drivers/soc/qcom/uke-cpucp-log
+11 drivers/media/common/uke-camera-flicker-core
+11 drivers/media/v4l2-core/v4l2-flash-led-class
+12 drivers/soc/qcom/qcom_imem_boot_stats
+CASES
 sed -i '/ xiaomi_focus_event$/d' copy/System.map
 refuse 14 xiaomi_focus_event
 cp "$root/System.map" copy/System.map
@@ -39,4 +56,4 @@ mv "$file" original
 refuse 13 "$work/$file"
 cp copy/kernel/drivers/misc/fastrpc.ko.zst "$file"
 refuse 13 uke_oem_charge_pump_snapshot_show
-echo 'PASS 14 package groups and 17 negative checks on isolated copies'
+echo 'PASS 14 package groups and 25 negative checks on isolated copies'
