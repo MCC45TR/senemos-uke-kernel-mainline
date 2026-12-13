@@ -89,5 +89,5 @@ rpm --dbpath "$top/trust" --ignorearch --test -i "${packages[@]}"
 )
 mv "${packages[@]}" "$dest/"
 printf '%s\n' "$revision" >"$dest/REVISION"
-(cd "$dest"; sha256sum *.rpm local-rpm-key.asc REVISION >SHA256SUMS)
+(cd "$dest"; sha256sum -- *.rpm local-rpm-key.asc REVISION >SHA256SUMS)
 printf 'Local development RPMs only. No boot images or A/B staging. Key %s\n' "$key"

@@ -14,6 +14,7 @@ Usage: ./senemos-derle.sh [MODE]
   --production [SRPM SHA256]   full offline build, signed RPMs and two boot tests
   --check-production [SRPM SHA256]   verify source and build environment only
   --verify-production [SRPM SHA256]  verify the last full output and boot tests
+  --test-transaction RPMDB    test local RPMs on disposable offline databases
   --prepare-production        restore the worker from the verified local RPM cache
   --development               quick prepared-tree build plus development RPMs
   --rpm-only | --image-only   development targets only
@@ -36,7 +37,7 @@ case $mode in
         if [[ $mode != --development ]];then args+=("$mode");fi
         exec "$here/pc-arm64.sh" "${SENEMOS_SOURCE:-$parent/linux-7.3.8-uke}" \
             "${SENEMOS_CONFIG:-$parent/local-seed.config}" "$parent" "${args[@]}" ;;
-    --production|--prepare-production|--check-production|--verify-production|--status) ;;
+    --production|--prepare-production|--check-production|--verify-production|--test-transaction|--status) ;;
     *) usage >&2;exit 2 ;;
 esac
 settings=$parent/pc-production.env
@@ -58,6 +59,10 @@ if [[ $mode == --status ]]; then
     exec 8<&-
     echo 'Development RPMs'
     exec "$here/pc-arm64.sh" - - "$parent" --status
+fi
+if [[ $mode == --test-transaction ]];then
+    (( $# == 1 )) || { usage >&2;exit 2; }
+    exec env -u LD_LIBRARY_PATH bash "$here/pc-transaction.sh" "$state" "$1"
 fi
 if [[ $mode == --prepare-production ]];then
     (( $# == 0 )) || exit 2

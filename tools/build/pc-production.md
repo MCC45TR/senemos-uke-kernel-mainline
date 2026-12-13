@@ -92,6 +92,12 @@ A successful run replaces `.senemos-arm64/production` atomically. See
 devel and deploy-control RPMs, public key, fingerprint, source digest,
 kernel release, boot test log, deployment inventory and SHA256SUMS.
 The offline companion verifies the exact locally built files.
+For a kernel with the OSS runtime layer, the builder checks all 14 hardware
+groups in the extracted package. This covers configuration, built-in
+functions, module paths and defined ELF functions. Use
+`bash tools/build/test-pc-oss-groups.sh /path/to/extracted/module/tree`
+for the missing-feature tests. Device behavior requires physical testing.
+
 Verification repeats signature, inventory, kernel module, boot archive,
 Fedora login and early charge checks. Keep the private signing directory
 `.senemos-arm64/production-keys` local and mode 0700. It contains a dedicated
@@ -103,3 +109,17 @@ packages even when the release matches. The launcher does not publish, import
 keys into system trust, install on a device, stage a slot or reboot. Retain
 the verified rescue and use the separately authorized signed DNF and A/B
 workflow for device qualification.
+
+## Offline DNF test
+
+After verifying the output, run
+`./senemos-derle.sh --test-transaction /path/to/offline/rpmdb.sqlite`.
+Use an inactive ARM64 Fedora 46 snapshot with the runtime dependencies
+and an earlier kernel. A second test uses the prepared build root database
+for devel dependencies. Both use copies in a network namespace with
+repositories disabled, no scriptlets, no triggers, test mode, local
+signature checks and no pruning of installed kernels. The test runs
+with and without the required matching deploy-control package. It rejects
+unexpected removals, downgrades and replacements and checks for an unchanged
+installed package list. A real device has its own package set, trust and retention
+policy. This test performs no system installation, slot change or reboot.
