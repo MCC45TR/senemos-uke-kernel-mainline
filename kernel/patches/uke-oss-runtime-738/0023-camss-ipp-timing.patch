@@ -152,7 +152,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/pla
 +	timing.index = buf->vb.vb2_buf.index;
 +	timing.csid = csid->id;
 +	csid_7675_ipp_timing(csid, &timing);
-+	static_assert(sizeof(timing) == sizeof(event.u.data));
++	static_assert(sizeof(timing) == sizeof(event.u.data), "Unexpected IPP event size");
 +	memcpy(event.u.data, &timing, sizeof(timing));
 +	v4l2_event_queue_fh(owner, &event);
 +}

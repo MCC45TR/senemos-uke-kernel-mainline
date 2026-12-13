@@ -182,6 +182,9 @@ if [[ -f $assets/iris-check.sh ]]; then
 fi
 printf '%s\n' "${ufs[@]}" dp dp-jack dp-status "${scanout[@]}" gem "${prime[@]}" eva usb usb-link drain \
     "${iris[@]}" check adc touch stats charge pen game test test >>"$work/runs"
+if [[ -f $assets/ipp-timing.c ]]; then
+    echo ipp-timing >>"$work/runs"
+fi
 cmp "$work/runs" "$work/passed"
 # Build the same no_std detector, state machine and FFI with target libcore.
 # Only the test harness uses the target standard library. A missing or
