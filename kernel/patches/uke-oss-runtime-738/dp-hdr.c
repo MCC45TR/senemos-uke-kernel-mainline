@@ -153,7 +153,19 @@ void test_dp_hdr(void)
 	assert(cs.colorspace == DRM_MODE_COLORIMETRY_BT2020_RGB);
 	assert(!CHECK() && !s.dsc);
 	commit.next = &detach;
+	/* Plasma drops the DSI CRTC before the keyboard takes its lease. */
+	assert(!CHECK() && !s.dsc && s.bpp == 30 && s.pixel_format == DP_PIXELFORMAT_YUV422);
+	assert(s.hdr_enabled && s.vsc_sdp.db[16] == 0x27);
+	dsi.state = &detach;
+	commit.next = NULL;
+	assert(!CHECK() && !s.dsc && s.pixel_format == DP_PIXELFORMAT_YUV422);
+	commit.next = &live;
+	assert(!CHECK() && !s.dsc && s.pixel_format == DP_PIXELFORMAT_YUV422);
+	/* Without a DSI connector a genuine DP-only device can use the pair. */
+	commit.panel = NULL;
 	assert(!CHECK() && s.dsc == 2 && s.vsc_sdp.db[16] == 6);
+	commit.panel = &dsi;
+	dsi.state = &live;
 	commit.next = &live;
 	live.crtc = true;
 	commit.crtc = &raw;
@@ -198,5 +210,5 @@ void test_dp_hdr(void)
 	cs.colorspace = DRM_MODE_COLORIMETRY_DEFAULT;
 	assert(!CHECK() && !s.hdr_enabled && !s.dsc && s.bpp == 24);
 	check_matrix();
-	puts("DP HDR 4:2:2, atomic panel routes, VSC, 13 exclusions, SDR and BT.2020 passed");
+	puts("DP HDR 4:2:2, DSI detach, lease, return, raw and absent routes, VSC, 13 exclusions, SDR and BT.2020 passed");
 }
