@@ -77,8 +77,13 @@ echo "$name" >>"$UKE_FIXTURE_WORK/passed"
 COMPILER
 chmod 700 "$work/cc"
 CC="$work/cc" bash "$assets/check.sh" "$work/tree"
-printf '%s\n' dp dp-jack dp-status gem eva usb usb-link drain check adc touch stats charge pen game test test |
+iris=()
+if [[ -f $assets/iris-check.sh ]]; then
+    iris=(iris-queue iris-geometry)
+fi
+printf '%s\n' dp dp-jack dp-status gem eva usb usb-link drain "${iris[@]}" check adc touch stats charge pen game test test |
     cmp - "$work/passed"
 sha256sum --quiet --strict -c "$assets/after.sha256"
 (cd "$root";sha256sum --quiet --strict -c "$work/inputs")
-echo 'Passed 17 ARM64 C runs in QEMU and the native host suite. No device tests.'
+printf 'Passed %d ARM64 C runs in QEMU and the native host suite. No device tests.\n' \
+    "$(wc -l <"$work/passed")"
