@@ -41,3 +41,14 @@ Another kernel running on the same unlocked tablet may also be able to
 use the wrapped record. Do not assume that automatic unlock prevents
 physical access through an alternate boot. The helper is independent of
 KeyMint, DTBO contents and network availability.
+
+## Offline qualification
+
+The installed maintenance tool additionally accepts `trial-enroll`,
+`trial-check` and `trial-open` with the loop device path and its LUKS UUID.
+These operations use the UFS partition for hardware key operations through
+a read-only descriptor. They operate on a dedicated, offline 64 MiB LUKS2
+test volume at `/var/tmp/uke-hwkm-trial/volume.luks`. The directory and
+single-link file must be owned by root with modes 0700 and 0600. The loop
+device must cover that complete file without an offset. Trial activation
+uses the name `uke-hwkm-trial`. The initramfs helper excludes trial mode.

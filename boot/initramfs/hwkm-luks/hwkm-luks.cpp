@@ -13,6 +13,9 @@
 #include <cstdio>
 #include <cstring>
 #include <string_view>
+#ifdef UKE_HWKM_OFFLINE
+#include "offline.h"
+#endif
 
 // Stable libcryptsetup.so.12 ABI, also used by the ARM64 storage guest.
 extern "C" {
@@ -76,11 +79,11 @@ void encode(Work& w) {
     std::memcpy(out, "\"}", 3);
 }
 
-bool unlock(crypt_device* cd, Work& w, bool activate) {
+bool unlock(crypt_device* cd, Work& w, const char* mapping) {
     const char* json = nullptr;
     if (crypt_token_json_get(cd, token, &json) != token || !parse(w, json) ||
         hwkm_request(w.req, false) != 0) return false;
-    return crypt_activate_by_passphrase(cd, activate ? "uke-root" : nullptr, hw_slot,
+    return crypt_activate_by_passphrase(cd, mapping, hw_slot,
         reinterpret_cast<const char*>(w.req.slot_key), sizeof(w.req.slot_key), 0) == hw_slot;
 }
 
@@ -111,7 +114,7 @@ bool enroll(crypt_device* cd, Work& w) {
     bool stored = crypt_token_json_set(cd, token, w.json) == token;
     explicit_bzero(w.req.slot_key, sizeof(w.req.slot_key));
     explicit_bzero(w.req.wrapped, sizeof(w.req.wrapped));
-    if (stored && unlock(cd, w, false)) return true;
+    if (stored && unlock(cd, w, nullptr)) return true;
     // Roll back only our new slot after rechecking independent recovery.
     if (crypt_activate_by_passphrase(cd, nullptr, recovery_slot, w.recovery, length, 0) == recovery_slot) {
         if ((stored && crypt_token_json_set(cd, token, nullptr) != token) ||
@@ -120,19 +123,26 @@ bool enroll(crypt_device* cd, Work& w) {
     }
     return false;
 }
-bool run(crypt_device* cd, Work& w, std::string_view cmd, std::string_view uuid) {
+bool run(crypt_device* cd, Work& w, std::string_view cmd, std::string_view uuid,
+         const char* mapping) {
     if (crypt_load(cd, "LUKS2", nullptr) != 0 || !crypt_get_uuid(cd) ||
         uuid.size() != sizeof(w.req.uuid) || uuid != crypt_get_uuid(cd) ||
         !crypt_get_cipher(cd) || strcmp(crypt_get_cipher(cd), "aes") ||
         !crypt_get_cipher_mode(cd) || strcmp(crypt_get_cipher_mode(cd), "xts-plain64") ||
         crypt_get_volume_key_size(cd) != 64) return false;
     std::memcpy(w.req.uuid, uuid.data(), uuid.size());
-    return cmd == "enroll" ? enroll(cd, w) : unlock(cd, w, cmd == "open");
+    return cmd == "enroll" ? enroll(cd, w) : unlock(cd, w, cmd == "open" ? mapping : nullptr);
 }
 }
 int main(int argc, char** argv) {
-    if (argc != 4 || geteuid() || (strcmp(argv[1], "enroll") &&
-        strcmp(argv[1], "check") && strcmp(argv[1], "open"))) return 2;
+    if (argc != 4 || geteuid()) return 2;
+    std::string_view cmd(argv[1]);
+    const char* mapping = "uke-root";
+#ifdef UKE_HWKM_OFFLINE
+    const bool trial = cmd.starts_with("trial-");
+    if (trial) cmd.remove_prefix(6);
+#endif
+    if (cmd != "enroll" && cmd != "check" && cmd != "open") return 2;
     const rlimit limit{0,0};
     if (setrlimit(RLIMIT_CORE, &limit) || prctl(PR_SET_DUMPABLE, 0)) return 1;
     crypt_token_external_disable();
@@ -143,12 +153,22 @@ int main(int argc, char** argv) {
         MAP_PRIVATE|MAP_ANONYMOUS, -1, 0));
     if (w == MAP_FAILED || mlock(w, sizeof(*w)) || madvise(w, sizeof(*w), MADV_DONTDUMP) ||
         madvise(w, sizeof(*w), MADV_WIPEONFORK)) return 1;
-    w->req.disk_fd = fd;
+    int source_fd = fd;
+#ifdef UKE_HWKM_OFFLINE
+    if (trial) {
+        if (!trial_volume(fd, argv[2])) return 2;
+        source_fd = open("/dev/sda32", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (source_fd < 3) return 1;
+        mapping = "uke-hwkm-trial";
+    }
+#endif
+    w->req.disk_fd = source_fd;
     crypt_device* cd = nullptr;
-    bool ok = crypt_init(&cd, argv[2]) == 0 && run(cd, *w, argv[1], argv[3]);
+    bool ok = crypt_init(&cd, argv[2]) == 0 && run(cd, *w, cmd, argv[3], mapping);
     if (cd) crypt_free(cd);
     explicit_bzero(w, sizeof(*w));
     munmap(w, sizeof(*w));
+    if (source_fd != fd) close(source_fd);
     close(fd);
     if (!ok) std::fputs("UKE_HWKM_LUKS_REFUSED\n", stderr);
     return ok ? 0 : 1;

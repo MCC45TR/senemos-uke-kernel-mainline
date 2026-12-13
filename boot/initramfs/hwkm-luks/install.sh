@@ -8,6 +8,9 @@ cd "$dir"
 clang++ -std=c++20 -Wall -Wextra -Werror -O2 -ffile-prefix-map="$PWD"=. \
     -I../driver hwkm-luks.cpp provider.cpp -l:libcryptsetup.so.12 -o ../uke-hwkm-luks
 readelf -h ../uke-hwkm-luks | grep -Eq 'Machine: +AArch64$'
+clang++ -std=c++20 -Wall -Wextra -Werror -O2 -ffile-prefix-map="$PWD"=. -DUKE_HWKM_OFFLINE \
+    -I../driver hwkm-luks.cpp provider.cpp -l:libcryptsetup.so.12 -o ../uke-hwkm-offline
+readelf -h ../uke-hwkm-offline | grep -Eq 'Machine: +AArch64$'
 /usr/lib/dracut/dracut-install -D "$root" -l "$dir/../uke-hwkm-luks" /usr/libexec/uke-hwkm-luks
 /usr/lib/dracut/dracut-install -D "$root" -l -a /usr/sbin/dmsetup
 for rule in 10-dm 13-dm-disk 95-dm-notify; do

@@ -12,7 +12,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/$name"/{driver,boot}
 cp "$repo/kernel/patches/$name"/{uke-hwkm-luks.c,uke-luks.h,with-hwkm-luks.sh} "$tmp/$name/driver/"
-cp "$repo/boot/initramfs/hwkm-luks"/{hwkm-luks.cpp,provider.cpp,install.sh,uke-hwkm-root,uke-hwkm-generator} "$tmp/$name/boot/"
+cp "$repo/boot/initramfs/hwkm-luks"/{hwkm-luks.cpp,provider.cpp,offline.h,install.sh,uke-hwkm-root,uke-hwkm-generator} "$tmp/$name/boot/"
 (cd "$tmp/$name"; sha256sum boot/* driver/* > SHA256SUMS)
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --mode='u+rwX,go+rX,go-w' \
     -C "$tmp" -cJf "$tmp/$name.tar.xz" "$name"
@@ -54,7 +54,7 @@ awk -v name="$name" -v sha="$sha" '
     }
     /^install -m644 %\{_uke_out\}\/System.map "\$module_dir\/System.map"$/ {
         print
-        print "install -Dm755 native-generated/" name "/uke-hwkm-luks \"%{buildroot}/usr/libexec/senemos-uke/%{krel}/uke-hwkm-luks\""
+        print "install -Dm755 native-generated/" name "/uke-hwkm-offline \"%{buildroot}/usr/libexec/senemos-uke/%{krel}/uke-hwkm-luks\""
         installed++; next
     }
     /^%files core$/ {
