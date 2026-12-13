@@ -50,7 +50,8 @@ module drivers/misc/fastrpc fastrpc_cb_probe fastrpc_rpmsg_probe fastrpc_interna
 module drivers/remoteproc/qcom_q6v5_pas qcom_pas_probe
 module drivers/media/platform/qcom/sm7675-eva
 passed
-begin '04 USB and controllers' USB_DWC3_DUAL_ROLE=y USB_DWC3_QCOM=m NETFILTER_XT_MATCH_CONNBYTES=m
+begin '04 USB and controllers' USB_DWC3=m USB_DWC3_DUAL_ROLE=y USB_DWC3_QCOM=m NETFILTER_XT_MATCH_CONNBYTES=m
+module drivers/usb/dwc3/dwc3 __dwc3_set_mode dwc3_usb_role_switch_get
 module drivers/usb/dwc3/dwc3-qcom dwc3_qcom_probe
 module drivers/usb/gadget/function/usb_f_midi
 for item in microsoft nintendo playstation sony; do module "drivers/hid/hid-$item";done
@@ -58,8 +59,17 @@ module drivers/input/joystick/xpad
 module drivers/input/joydev
 module net/netfilter/xt_connbytes
 passed
-begin '05 audio' SND_SOC_QDSP6_APM=m SND_SOC_UKE=m SND_SOC_FS19XX_UKE_VI_DIAGNOSTIC=y
+begin '05 audio' SND_SOC_QDSP6_APM=m SND_SOC_UKE=m SND_SOC_FS19XX_UKE_VI_DIAGNOSTIC=y \
+    SND_COMPRESS_OFFLOAD=m SND_SOC_QDSP6_APM_DAI=m SND_USB_AUDIO=m SND_USB_AUDIO_QMI=m \
+    SND_SOC_USB=m SND_SOC_QDSP6_USB=m
+module sound/core/snd-compress snd_compr_stop_error
+module sound/soc/qcom/qdsp6/q6apm-dai event_handler_compr q6apm_dai_compr_trigger
 module sound/soc/qcom/qdsp6/snd-q6apm audioreach_set_compr_media_format
+# Module availability alone cannot qualify a USB route through the DSP.
+module sound/usb/snd-usb-audio usb_audio_probe
+module sound/usb/qcom/snd-usb-audio-qmi qc_usb_audio_offload_probe
+module sound/soc/soc-usb snd_soc_usb_connect
+module sound/soc/qcom/qdsp6/q6usb q6usb_component_probe
 module sound/soc/qcom/uke-audio-card
 module sound/soc/codecs/snd-soc-fs19xx fs19xx_i2c_probe
 passed

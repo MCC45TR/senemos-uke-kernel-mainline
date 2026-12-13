@@ -15,12 +15,14 @@ mkdir copy
 cp -a --reflink=auto "$root"/{config,System.map,kernel} copy/
 bash "$here/pc-oss-groups.sh" copy >positive
 [[ $(grep -c '^OSS package check .* passed$' positive) == 14 ]]
+negative_count=0
 refuse() {
     if bash "$here/pc-oss-groups.sh" copy >negative 2>&1;then
         echo "Unexpected success for group $1" >&2;exit 1
     fi
     grep -Fq "OSS package check $1 " negative
     grep -Fq "failed for $2" negative
+    ((++negative_count))
 }
 number=0
 for option in SCSI_UFS_QCOM ATH11K QCOM_FASTRPC USB_DWC3_QCOM SND_SOC_UKE \
@@ -31,8 +33,7 @@ for option in SCSI_UFS_QCOM ATH11K QCOM_FASTRPC USB_DWC3_QCOM SND_SOC_UKE \
     refuse "$(printf '%02d' "$number")" "$option="
 done
 cp "$root/config" copy/config
-# The signed 7.3.8-35 package has eight more modules than the inherited
-# list checked by deploy-control. Exercise the loss of each one in turn.
+# Exercise the additional signed parent modules and the USB and audio paths.
 while read -r id path;do
     file=copy/kernel/$path.ko.zst
     mv "$file" withheld
@@ -41,13 +42,29 @@ while read -r id path;do
 done <<'CASES'
 01 drivers/md/dm-default-key
 01 drivers/md/dm-snapshot
+04 drivers/usb/dwc3/dwc3
 04 drivers/usb/gadget/function/usb_f_midi
+05 sound/core/snd-compress
+05 sound/soc/qcom/qdsp6/q6apm-dai
+05 sound/usb/snd-usb-audio
+05 sound/usb/qcom/snd-usb-audio-qmi
+05 sound/soc/soc-usb
+05 sound/soc/qcom/qdsp6/q6usb
 08 drivers/hwtracing/coresight/coresight-etm4x
 08 drivers/soc/qcom/uke-cpucp-log
 11 drivers/media/common/uke-camera-flicker-core
 11 drivers/media/v4l2-core/v4l2-flash-led-class
 12 drivers/soc/qcom/qcom_imem_boot_stats
 CASES
+for entry in '04 drivers/usb/dwc3/dwc3 __dwc3_set_mode' \
+             '05 sound/soc/qcom/qdsp6/q6apm-dai event_handler_compr';do
+    read -r id path symbol <<<"$entry"
+    file=copy/kernel/$path.ko.zst
+    mv "$file" withheld
+    cp copy/kernel/drivers/misc/fastrpc.ko.zst "$file"
+    refuse "$id" "$symbol"
+    mv withheld "$file"
+done
 sed -i '/ xiaomi_focus_event$/d' copy/System.map
 refuse 14 xiaomi_focus_event
 cp "$root/System.map" copy/System.map
@@ -56,4 +73,5 @@ mv "$file" original
 refuse 13 "$work/$file"
 cp copy/kernel/drivers/misc/fastrpc.ko.zst "$file"
 refuse 13 uke_oem_charge_pump_snapshot_show
-echo 'PASS 14 package groups and 25 negative checks on isolated copies'
+[[ $negative_count == 34 ]]
+printf 'PASS 14 package groups and %d negative checks on isolated copies\n' "$negative_count"
