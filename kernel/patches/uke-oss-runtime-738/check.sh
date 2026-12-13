@@ -43,6 +43,8 @@ bash usb-role.sh "$root" "$tmp"
 check_source usb
 bash usb-link.sh "$root" "$tmp"
 check_source usb-link
+bash drain.sh "$root" "$tmp"
+check_source drain
 # Extend the pinned provider fixture in a temporary tree. The original
 # exercises the parent implementation during native-profile preparation.
 fixture=native-profile/tests/memlat-lifecycle-contract.sh

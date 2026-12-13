@@ -20,3 +20,4 @@ b60468a332dd83d7f50847d6941da50cb502580eb7919eb7981eb547b02e32e3  drivers/soc/qc
 afb5c895f1d23795739eb3d2701f4c2e6a2d6b7e80de4f7ac323e1384523eefd  drivers/usb/dwc3/core.c
 bdcb917a0394ff793771d589b1fbeb80f2cb905ca5b2deaccd3184750b809a7c  drivers/usb/dwc3/drd.c
 ff24590b0a505ea459ceae80176072178eb9f4475b3d16c8bca977250bb75f1c  drivers/usb/dwc3/gadget.c
+fd798b7cccd2e5d803b57d8e26eb512eace924db7c90fa48228a770ff03c47c2  sound/soc/qcom/qdsp6/q6apm-dai.c
