@@ -1,0 +1,48 @@
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -5521,10 +5521,14 @@
+ {
+ 	int len = QUERY_DESC_MAX_SIZE;
+ 	u8 lun = ufshcd_scsi_to_upiu_lun(sdev->lun);
+-	u8 lun_qdepth = hba->nutrs;
++	int lun_qdepth = hba->nutrs;
+ 	u8 *desc_buf;
+ 	int ret;
+ 
++	/* A failed unit query must not discard the known shared device limit. */
++	if (hba->dev_info.bqueuedepth)
++		lun_qdepth = min_t(int, hba->dev_info.bqueuedepth, hba->nutrs);
++
+ 	desc_buf = kzalloc(len, GFP_KERNEL);
+ 	if (!desc_buf)
+ 		goto set_qdepth;
+@@ -5544,14 +5548,6 @@
+ 		 * use the smaller between UFSHCI CAP.NUTRS and UFS LU bLUQueueDepth
+ 		 */
+ 		lun_qdepth = min_t(int, desc_buf[UNIT_DESC_PARAM_LU_Q_DEPTH], hba->nutrs);
+-	} else if (hba->dev_info.bqueuedepth) {
+-		/*
+-		 * In the shared queueing architecture bLUQueueDepth is 0 and the
+-		 * device accepts at most bQueueDepth commands. In MCQ mode
+-		 * hba->nutrs is the host limit (e.g. 64) and can exceed it; the
+-		 * device then rejects the excess commands with TASK SET FULL.
+-		 */
+-		lun_qdepth = min_t(int, hba->dev_info.bqueuedepth, hba->nutrs);
+ 	}
+ 	/*
+ 	 * According to UFS device specification, the write protection mode is only supported by
+@@ -5591,13 +5587,8 @@
+ 		}
+ 	}
+ 
+-
+ 	kfree(desc_buf);
+ set_qdepth:
+-	/*
+-	 * For WLUNs that don't support unit descriptor, queue depth is set to 1. For LUs whose
+-	 * bLUQueueDepth == 0, the queue depth is set to a maximum value that host can queue.
+-	 */
+ 	dev_dbg(hba->dev, "Set LU %x queue depth %d\n", lun, lun_qdepth);
+ 	scsi_change_queue_depth(sdev, lun_qdepth);
+ }

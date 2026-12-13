@@ -11,6 +11,15 @@ function check_source() {
         -fno-sanitize-recover=all "$tmp/$1.c" -o "$tmp/$1"
     "$tmp/$1"
 }
+ufs="$root/drivers/ufs/core/ufshcd.c"
+sed -n '/^static void ufshcd_lu_init(/,/^}/p' "$ufs" >"$tmp/ufs-lu-under-test.h"
+sed -n '/^static inline enum upiu_response_transaction$/,/^}/p' "$ufs" >"$tmp/ufs-rsp-under-test.h"
+awk '/^\tcase OCS_MISMATCH_RESP_UPIU_SIZE:/ {keep=1}
+     keep {print}
+     keep && /^\t\tfallthrough;$/ {keep=0; n++}
+     END {if(n!=1)exit 1}' "$ufs" >"$tmp/ufs-ocs-under-test.h"
+cp -- ufs-lu.c "$tmp/"
+check_source ufs-lu
 {
     cat dp.h
     sed -n '/^static ssize_t uke_dp_stream_state_show(/,/^}/p' "$root/drivers/gpu/drm/msm/dp/dp_display.c"
