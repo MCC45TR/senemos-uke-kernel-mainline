@@ -39,6 +39,8 @@ check_source dp-status
 check_source gem
 bash eva-replies.sh "$root" "$tmp"
 check_source eva
+bash usb-role.sh "$root" "$tmp"
+check_source usb
 # Extend the pinned provider fixture in a temporary tree. The original
 # exercises the parent implementation during native-profile preparation.
 fixture=native-profile/tests/memlat-lifecycle-contract.sh
