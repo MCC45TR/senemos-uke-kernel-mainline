@@ -1,7 +1,9 @@
 56733f3fcdcd2f5e7eed27d4eeacaeef467b1feb0cf59d75d133767bb3f76871  drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
-3432f791cd0e4e16883d8bd01002257fe941a716a22f8570dd252b301321c78b  drivers/gpu/drm/msm/dp/dp_display.c
+26cad5dabc7e07891191ea4b35a0426297516a840bb2ad67087f3b22a7d4df78  drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+a05cd357ba0d982d17eb6a086637f4f409ab207d1c3041654344aac00d9f6148  drivers/gpu/drm/msm/dp/dp_display.c
 928cdadcdc7ff8e71c7f504cd7bf641fdaa5df019f31865981f3bb8a7a3e99d4  drivers/gpu/drm/msm/dp/dp_link.c
 3f18c144196dcd905fbcd739b1d5b7b0af7cffa200bc93de61f683fa113d4f60  drivers/gpu/drm/msm/dp/dp_link.h
+0e235268ee1b9858e1b2d8bc4352a33abd9344ef462736a8f3d20fe6b924961b  drivers/gpu/drm/msm/dp/dp_utils.c
 e9a2b5cb200f20b3ac9e8b8842ec0341342f54185fbea5aec7c5a99f104bf7d2  drivers/gpu/drm/msm/msm_gem.c
 d32ccec1f2e9f4aef15a939a1e6c1a47c052d039e49c0722e5fdd226b7033a07  drivers/gpu/drm/msm/msm_gem_prime.c
 df03bef114998787122fbe93b256fd971b271074594d8ff870d21e398fb33a7d  drivers/hid/Kconfig

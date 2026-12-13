@@ -5,6 +5,7 @@ static unsigned int get(const char *buf, const char *key)
 	assert(p);
 	return strtoul(p + strlen(key), NULL, 10);
 }
+void test_dp_hdr(void);
 int main(void)
 {
 	struct msm_dp_panel panel = {
@@ -43,5 +44,6 @@ int main(void)
 		assert(get(buf, " dsc_counter_valid=") == valid);
 		assert(get(buf, " dsc_uncorrected=") == (valid ? 13 : 0));
 	}
+	test_dp_hdr();
 	puts("DP stream state: 256 cases passed");
 }

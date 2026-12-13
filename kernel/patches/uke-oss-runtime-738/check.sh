@@ -8,7 +8,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 function check_source() {
     "${CC:-gcc}" -std=gnu11 -O2 -Wall -Werror -UNDEBUG -fsanitize="${SANITIZE:-undefined}" \
-        -fno-sanitize-recover=all "$tmp/$1.c" -o "$tmp/$1"
+        -fno-sanitize-recover=all "$tmp/$1.c" "${@:2}" -o "$tmp/$1"
     "$tmp/$1"
 }
 ufs="$root/drivers/ufs/core/ufshcd.c"
@@ -25,7 +25,9 @@ check_source ufs-lu
     sed -n '/^static ssize_t uke_dp_stream_state_show(/,/^}/p' "$root/drivers/gpu/drm/msm/dp/dp_display.c"
     cat dp.inc
 } > "$tmp/dp.c"
-check_source dp
+bash dp-hdr.sh "$root" "$tmp"
+cp -- dp-hdr.c "$tmp/"
+check_source dp "$tmp/dp-hdr.c"
 {
     sed -n -e '/^static void msm_dp_display_handle_plugged_change(/,/^}/p' \
         -e '/^bool msm_dp_display_is_plugged(/,/^}/p' \
