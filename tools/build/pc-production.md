@@ -64,7 +64,8 @@ cache. Preparation reserves up to 2560 MiB for a missing ARM64 root and
 16 MiB for the test guest within the 8 GiB cache budget. Existing files
 are preserved when the budget would be exceeded.
 
-The full run requires 50 GiB free including a 24 GiB reserve, 500000 free
+The full run requires 44 GiB free (20 GiB for temporary data and a
+24 GiB operating reserve), 500000 free
 inodes and 8 GiB of available memory. JOBS accepts 1 through 32. The worker
 runs the full rpmbuild recipe including dependency and package tests. Native
 LLVM targets AArch64. Standalone GCC test fixtures and host sanitizer tests run on x86-64
