@@ -1,8 +1,8 @@
 # Uke HWKM and LUKS2
 
-This opt-in profile is for the internal UFS userdata partition of the
+This opt-in profile is for the boot-selected internal UFS partition of the
 SM7675 Uke board. It depends on the matching kernel, the initramfs helper
-and a provisioned LUKS2 volume. It has no partitioning or formatting command.
+and the matching Control packages. Conversion never changes GPT entries.
 
 ## Contract
 
@@ -13,12 +13,12 @@ enrollment. Slot 1 and token 0 must be unused. Do not enroll a live root
 or a volume in use by another writer.
 
 The versioned helper under `/usr/libexec/senemos-uke/<kernel-release>/`
-takes `enroll`, `check` or `open`, the canonical userdata block path and the
+takes `enroll`, `check` or `open`, the canonical selected block path and the
 expected LUKS UUID. Enrollment takes a binary recovery key of 32 to 4096
 bytes on standard input, including any final newline. It verifies slot 0,
 creates slot 1 and verifies the new credential. The `check` command tests
 slot 1 without activating a mapping. The `open` command creates `uke-root`.
-Never put a recovery credential on the command line or in the initramfs.
+Never put a recovery credential on the command line or in a boot image.
 
 The kernel uses the UFS profile to generate a wrapped key, prepare it
 and derive a software secret. HKDF-SHA256 uses the lower-case UUID as
@@ -28,11 +28,36 @@ salt and `uke/hwkm/luks2/slot/v1` as its domain. Only the resulting
 Changing the LUKS UUID breaks this binding. Preserve a recovery key
 and an updated header backup separately from the tablet.
 
-For provisioned images the initramfs selects this path with exactly one
-`root=PARTLABEL=userdata` and one `rd.uke.hwkm=<LUKS-UUID>`. Without the
-latter selector the stock root guard remains in place. An incompatible
-volume, missing hardware service or failed unlock stops the encrypted path.
-Use independent recovery media and slot 0 if necessary.
+
+The initramfs requires exactly one of `root=PARTLABEL=userdata` and
+`root=PARTLABEL=linux`. An optional `rd.uke.hwkm=<LUKS-UUID>` pins the
+encrypted volume. With no pin, plain filesystems still require the
+original root guard. A LUKS volume must present the expected token, a
+working slot and the correct inner filesystem. A failed unlock stops boot.
+The initramfs records the mapper number, physical device number and LUKS
+identifier in `/run/uke-hwkm-active` for the installation profile check.
+
+## Offline conversion
+
+Use Storage in Uke Control. New Plasma images offer this page in the first
+regular session. Confirm the account password explicitly for slot 0. The
+Control prompt requires at least 12 characters. Changing the login password
+later leaves this recovery credential unchanged. Keep an independent backup
+and the original recovery credential outside the tablet.
+
+Conversion requires compatible bootable A/B kernels, a verified active
+slot, ext4 on a single selected UFS partition, external power and at least
+80 percent battery. The maintenance helper checks the installed files and
+runs the operation in the shutdown ramdisk with swap off. Its private
+credential lives only for this operation. Keep power connected until the
+next boot. Normal boots use slot 1 automatically.
+
+Decryption also requires a writable external ext4 device labeled
+`UKE_RECOVERY` to retain the detached LUKS header during the data shift.
+Protect this device and keep it separate. If conversion is interrupted,
+use independent recovery media and the recovery password. Preserve any
+exported header. Do not format or start a new conversion over a partial
+operation. See the [cryptsetup reencryption manual](https://man7.org/linux/man-pages/man8/cryptsetup-reencrypt.8.html).
 
 ## Security scope
 

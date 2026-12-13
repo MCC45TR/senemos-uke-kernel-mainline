@@ -87,7 +87,7 @@ bool unlock(crypt_device* cd, Work& w, const char* mapping) {
         reinterpret_cast<const char*>(w.req.slot_key), sizeof(w.req.slot_key), 0) == hw_slot;
 }
 
-bool enroll(crypt_device* cd, Work& w) {
+bool enroll(crypt_device* cd, Work& w, size_t minimum) {
     // Offline, single-writer enrollment only. Authenticate the existing recovery
     // slot before creating anything. Never format or replace an existing slot.
     if (isatty(STDIN_FILENO) || crypt_keyslot_status(cd, recovery_slot) != active_last ||
@@ -101,7 +101,7 @@ bool enroll(crypt_device* cd, Work& w) {
         if (!n) break;
         length += n;
     }
-    if (length < 32 || length == sizeof(w.recovery) ||
+    if (length < minimum || length == sizeof(w.recovery) ||
         crypt_activate_by_passphrase(cd, nullptr, recovery_slot, w.recovery, length, 0) != recovery_slot ||
         hwkm_request(w.req, true) != 0) return false;
     encode(w);
@@ -123,6 +123,18 @@ bool enroll(crypt_device* cd, Work& w) {
     }
     return false;
 }
+#ifdef UKE_HWKM_OFFLINE
+// Exercise generate, prepare and repeatable derivation before shrinking ext4.
+bool probe(Work& w, std::string_view uuid) {
+    if (uuid.size() != sizeof(w.req.uuid)) return false;
+    std::memcpy(w.req.uuid, uuid.data(), uuid.size());
+    if (hwkm_request(w.req, true)) return false;
+    std::memcpy(w.recovery, w.req.slot_key, sizeof(w.req.slot_key));
+    explicit_bzero(w.req.slot_key, sizeof(w.req.slot_key));
+    return !hwkm_request(w.req, false) &&
+        !std::memcmp(w.recovery, w.req.slot_key, sizeof(w.req.slot_key));
+}
+#endif
 bool run(crypt_device* cd, Work& w, std::string_view cmd, std::string_view uuid,
          const char* mapping) {
     if (crypt_load(cd, "LUKS2", nullptr) != 0 || !crypt_get_uuid(cd) ||
@@ -131,10 +143,21 @@ bool run(crypt_device* cd, Work& w, std::string_view cmd, std::string_view uuid,
         !crypt_get_cipher_mode(cd) || strcmp(crypt_get_cipher_mode(cd), "xts-plain64") ||
         crypt_get_volume_key_size(cd) != 64) return false;
     std::memcpy(w.req.uuid, uuid.data(), uuid.size());
-    return cmd == "enroll" ? enroll(cd, w) : unlock(cd, w, cmd == "open" ? mapping : nullptr);
+    if (cmd == "enroll") return enroll(cd, w, 32);
+#ifdef UKE_HWKM_OFFLINE
+    if (cmd == "enroll-passphrase") return enroll(cd, w, 12);
+#endif
+    return unlock(cd, w, cmd == "open" ? mapping : nullptr);
 }
 }
 int main(int argc, char** argv) {
+#ifdef UKE_HWKM_OFFLINE
+    if (argc == 2 && getpid() == 1 && !geteuid()) {
+        if (!strcmp(argv[1], "finish-reboot")) reboot(RB_AUTOBOOT);
+        reboot(RB_POWER_OFF);
+        for (;;) pause();
+    }
+#endif
     if (argc != 4 || geteuid()) return 2;
     std::string_view cmd(argv[1]);
     const char* mapping = "uke-root";
@@ -142,7 +165,11 @@ int main(int argc, char** argv) {
     const bool trial = cmd.starts_with("trial-");
     if (trial) cmd.remove_prefix(6);
 #endif
-    if (cmd != "enroll" && cmd != "check" && cmd != "open") return 2;
+    bool valid = cmd == "enroll" || cmd == "check" || cmd == "open";
+#ifdef UKE_HWKM_OFFLINE
+    valid |= !trial && (cmd == "enroll-passphrase" || cmd == "probe");
+#endif
+    if (!valid) return 2;
     const rlimit limit{0,0};
     if (setrlimit(RLIMIT_CORE, &limit) || prctl(PR_SET_DUMPABLE, 0)) return 1;
     crypt_token_external_disable();
@@ -157,14 +184,18 @@ int main(int argc, char** argv) {
 #ifdef UKE_HWKM_OFFLINE
     if (trial) {
         if (!trial_volume(fd, argv[2])) return 2;
-        source_fd = open("/dev/sda32", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        source_fd = trial_source();
         if (source_fd < 3) return 1;
         mapping = "uke-hwkm-trial";
     }
 #endif
     w->req.disk_fd = source_fd;
     crypt_device* cd = nullptr;
-    bool ok = crypt_init(&cd, argv[2]) == 0 && run(cd, *w, cmd, argv[3], mapping);
+    bool ok =
+#ifdef UKE_HWKM_OFFLINE
+        cmd == "probe" ? probe(*w, argv[3]) :
+#endif
+        crypt_init(&cd, argv[2]) == 0 && run(cd, *w, cmd, argv[3], mapping);
     if (cd) crypt_free(cd);
     explicit_bzero(w, sizeof(*w));
     munmap(w, sizeof(*w));

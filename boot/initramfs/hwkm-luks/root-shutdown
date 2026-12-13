@@ -1,0 +1,31 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# PID 1 after systemd's shutdown pivot. Never return from PID 1.
+export PATH=/usr/sbin:/usr/bin LC_ALL=C
+[[ $$ == 1 ]] || exit 1
+ulimit -c 0
+umask 077
+finish() {
+    trap - EXIT
+    set +e
+    unlink /private/recovery || :
+    sync
+    if [[ $1 == reboot ]]; then
+        exec /usr/bin/uke-hwkm-luks finish-reboot
+    else
+        exec /usr/bin/uke-hwkm-luks finish-poweroff
+    fi
+}
+trap 'finish poweroff' EXIT
+set -eu
+[[ $1 == reboot ]]
+for name in proc sys dev; do
+    [[ -r /$name/./ ]] || exit 1
+    if mountpoint -q "/oldroot/$name"; then mount --move "/oldroot/$name" "/$name"; fi
+    mountpoint -q "/$name"
+done
+if mountpoint -q /oldroot/run; then mount --move /oldroot/run /run; fi
+# No lazy unmount. Abort on any remaining reference to the live filesystem.
+umount -R /oldroot
+/usr/bin/bash /root-convert
+finish reboot

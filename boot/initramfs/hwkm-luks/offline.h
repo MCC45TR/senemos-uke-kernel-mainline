@@ -2,6 +2,7 @@
 // Only the versioned maintenance binary supports the offline trial volume.
 #pragma once
 #include <linux/loop.h>
+#include <sys/reboot.h>
 #include <sys/ioctl.h>
 #include <sys/sysmacros.h>
 
@@ -22,4 +23,23 @@ static bool trial_volume(int fd, const char* path) {
         return false;
     std::snprintf(expected, sizeof(expected), "/dev/loop%u", info.lo_number);
     return !std::strcmp(path, expected);
+}
+
+// The kernel independently checks partition metadata against saved_command_line.
+static int trial_source() {
+    FILE* f = std::fopen("/proc/cmdline", "re");
+    if (!f) return -1;
+    char word[4096];
+    const char* path = nullptr;
+    while (std::fscanf(f, "%4095s", word) == 1) {
+        std::string_view arg(word);
+        if (!arg.starts_with("root=")) continue;
+        if (path) { path = nullptr; break; }
+        if (arg == "root=PARTLABEL=linux") path = "/dev/disk/by-partlabel/linux";
+        else if (arg == "root=PARTLABEL=userdata") path = "/dev/disk/by-partlabel/userdata";
+        else break;
+    }
+    bool ok = std::feof(f) && path;
+    std::fclose(f);
+    return ok ? open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK) : -1;
 }

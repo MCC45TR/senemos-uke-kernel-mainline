@@ -12,7 +12,7 @@ clang++ -std=c++20 -Wall -Wextra -Werror -O2 -ffile-prefix-map="$PWD"=. -DUKE_HW
     -I../driver hwkm-luks.cpp provider.cpp -l:libcryptsetup.so.12 -o ../uke-hwkm-offline
 readelf -h ../uke-hwkm-offline | grep -Eq 'Machine: +AArch64$'
 /usr/lib/dracut/dracut-install -D "$root" -l "$dir/../uke-hwkm-luks" /usr/libexec/uke-hwkm-luks
-/usr/lib/dracut/dracut-install -D "$root" -l -a /usr/sbin/dmsetup
+/usr/lib/dracut/dracut-install -D "$root" -l -a /usr/sbin/dmsetup /usr/bin/ln
 for rule in 10-dm 13-dm-disk 95-dm-notify; do
     path=usr/lib/udev/rules.d/$rule.rules
     if [[ -e $root/$path ]]; then cmp "/$path" "$root/$path"; else install -Dm644 "/$path" "$root/$path"; fi

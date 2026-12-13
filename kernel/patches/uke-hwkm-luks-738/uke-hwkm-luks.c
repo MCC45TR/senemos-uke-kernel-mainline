@@ -7,6 +7,7 @@
 #include <linux/cred.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/init.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -15,6 +16,33 @@
 #include "uke-luks.h"
 
 static_assert(sizeof(struct uke_luks) == 172);
+/* Match the boot selector visible to the initrd. Multiple roots, including
+ * duplicate or unsupported values, must never widen the accepted set. */
+static bool selected_root(const char *args, const char *name)
+{
+	bool found = false;
+
+	if (strcmp(name, "userdata") && strcmp(name, "linux"))
+		return false;
+	while (*args) {
+		size_t len;
+
+		args += strspn(args, " \t\n");
+		len = strcspn(args, " \t\n");
+		if (!strncmp(args, "root=", 5)) {
+			static const char prefix[] = "root=PARTLABEL=";
+
+			if (found || len != sizeof(prefix) - 1 + strlen(name) ||
+			    strncmp(args, prefix, sizeof(prefix) - 1) ||
+			    strncmp(args + sizeof(prefix) - 1, name, strlen(name)))
+				return false;
+			found = true;
+		}
+		args += len;
+	}
+	return found;
+}
+
 
 struct luks_work {
 	struct uke_luks req;
@@ -71,10 +99,11 @@ static int process_slot(struct luks_work *w, bool create)
 	    !S_ISBLK(file_inode(fd_file(disk))->i_mode))
 		goto out;
 	bdev = file_bdev(fd_file(disk));
-	/* Only the physical userdata partition on the fitted Uke UFS LUN. */
+	/* Only the boot-selected partition on the fitted Uke UFS LUN. */
 	if (!bdev || !bdev_is_partition(bdev) ||
 	    strcmp(bdev->bd_disk->disk_name, "sda") ||
-	    !bdev->bd_meta_info || strcmp(bdev->bd_meta_info->volname, "userdata"))
+	    !bdev->bd_meta_info ||
+	    !selected_root(saved_command_line, bdev->bd_meta_info->volname))
 		goto out;
 	ret = derive_slot(w, bdev, create);
 out:

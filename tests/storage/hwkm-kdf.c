@@ -58,6 +58,14 @@ static int blk_crypto_derive_sw_secret(struct block_device *b, const u8 *in, int
 
 int main(void)
 {
+	assert(selected_root("rw root=PARTLABEL=linux quiet", "linux"));
+	assert(selected_root("root=PARTLABEL=userdata", "userdata"));
+	assert(!selected_root("root=PARTLABEL=linux", "userdata"));
+	assert(!selected_root("root=PARTLABEL=linux root=PARTLABEL=linux", "linux"));
+	assert(!selected_root("root=/dev/sda root=PARTLABEL=linux", "linux"));
+	assert(!selected_root("root=PARTLABEL=super", "super"));
+	assert(!selected_root("root=PARTLABEL=linux2", "linux"));
+	assert(!selected_root("other.root=PARTLABEL=linux", "linux"));
 	// Independent RFC 5869 HKDF-SHA256 result for IKM 00..1f.
 	const u8 expected[32] = {
 		0xcf,0xca,0x84,0xab,0x12,0x8c,0x35,0xe5,0x78,0xe2,0x37,0x16,0x13,0xd8,0x83,0x9b,
