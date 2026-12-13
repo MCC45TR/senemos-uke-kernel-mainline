@@ -56,9 +56,22 @@ if mkdir -m700 -- "$state" 2>/dev/null; then printf "%s\n" senemos-private-arm64
 if [[ $mode == --status ]]; then
     (( $# == 0 )) || exit 2
     printf 'Production input: %s\n' "${SRPM##*/}"
+    printf 'Default source SHA-256: %s\n' "$SRPM_SHA256"
     printf "Full output directory: %s\n" "$state/production"
     if [[ -s $state/production/kernel.release ]];then
         printf 'Last full output: %s\n' "$(<"$state/production/kernel.release")"
+        receipt=$state/production/source.sha256
+        if [[ -s $receipt && -f $receipt && ! -L $receipt ]] &&
+           read -r previous _ <"$receipt" && [[ $previous =~ ^[a-f0-9]{64}$ ]];then
+            printf 'Last full source SHA-256: %s\n' "$previous"
+            if [[ $previous == "$SRPM_SHA256" ]];then
+                echo 'Last full source matches the default digest'
+            else
+                echo 'Last full source differs from the default digest'
+            fi
+        else
+            echo 'Last full source digest unavailable'
+        fi
     else echo 'Last full output: none';fi
     exec 8<"$state"
     if ! flock -sn 8;then echo 'Build or verification active';exit 0;fi

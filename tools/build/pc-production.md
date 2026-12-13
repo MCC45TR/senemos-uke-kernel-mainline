@@ -92,6 +92,10 @@ A successful run replaces `.senemos-arm64/production` atomically. See
 devel and deploy-control RPMs, public key, fingerprint, source digest,
 kernel release, boot test log, deployment inventory and SHA256SUMS.
 The offline companion verifies the exact locally built files.
+The status display compares the default source SHA-256 with the digest
+recorded for the last full output. Those values can differ for candidates
+that share a release name. They do not identify an in-progress build.
+Use `--verify-production SRPM SHA256` for full integrity and boot checks.
 For a kernel with the OSS runtime layer, the builder checks all 14 hardware
 groups in the extracted package. This covers configuration, built-in
 functions, module paths and defined ELF functions. The group checks include
