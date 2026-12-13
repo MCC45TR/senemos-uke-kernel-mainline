@@ -1,0 +1,19 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Initrd only. Never infer auto-unlock from an untrusted partition header.
+set -euf
+[[ -e /etc/initrd-release ]] || exit 0
+read -r -a args </proc/cmdline
+for arg in "${args[@]}"; do
+    case "$arg" in
+        rd.uke.hwkm=*)
+            # The encrypted guard repeats argument parsing and refuses ambiguity.
+            # Keep the existing mount -> guard dependency and its failure target.
+            mkdir -p "$2/uke-root-guard.service.d" "$2/sysroot.mount.d"
+            printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=/usr/libexec/uke-hwkm-root' \
+                'TimeoutStartSec=90' >"$2/uke-root-guard.service.d/95-uke-hwkm.conf"
+            printf '%s\n' '[Unit]' 'Requires=uke-root-guard.service' 'After=uke-root-guard.service' \
+                '[Mount]' 'What=/dev/mapper/uke-root' 'Type=ext4' >"$2/sysroot.mount.d/95-uke-hwkm.conf"
+            exit 0 ;;
+    esac
+done

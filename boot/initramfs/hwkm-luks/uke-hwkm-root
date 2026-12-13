@@ -1,0 +1,55 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# The ordinary unencrypted and rescue profiles do not use this entry point.
+set -euf
+export LC_ALL=C
+read -r -a args </proc/cmdline
+roots=0
+uuids=0
+for arg in "${args[@]}"; do
+    case "$arg" in
+        root=PARTLABEL=userdata) roots=$((roots+1));;
+        root=*) exit 1;;
+        rd.uke.hwkm=*) uuid=${arg#*=}; uuids=$((uuids+1));;
+    esac
+done
+[[ $roots == 1 && $uuids == 1 ]]
+[[ $uuid =~ ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]]
+for compatible in xiaomi,uke qcom,sm7675; do
+    grep -zFxq "$compatible" /proc/device-tree/compatible
+done
+udevadm settle --timeout=40
+selected=/dev/disk/by-partlabel/userdata
+for ((i=0;i<40;i++)); do
+    [[ ! -b $selected || ! -c /dev/uke-hwkm-luks ]] || break
+    sleep 0.25
+done
+[[ -b $selected && -c /dev/uke-hwkm-luks && ! -e /dev/mapper/uke-root ]]
+# Match the normal guard's unique physical partition and controller checks.
+set +f
+matches=0
+for metadata in /sys/class/block/*/uevent; do
+    node=${metadata%/uevent}
+    [[ -r $node/partition && -r $metadata ]] || continue
+    grep -Fxq PARTNAME=userdata "$metadata" || continue
+    matches=$((matches+1))
+    [[ $(readlink -f "$node") == */1d84000.ufshc/*/block/sda/sda[0-9]* ]]
+    candidate=/dev/${node##*/}
+done
+[[ $matches == 1 && $(readlink -f "$selected") == "$candidate" && -b $candidate ]]
+[[ $(blkid -p -s TYPE -o value "$candidate") == crypto_LUKS ]]
+[[ $(blkid -p -s UUID -o value "$candidate") == "$uuid" ]]
+modprobe dm_crypt
+/usr/libexec/uke-hwkm-luks open "$candidate" "$uuid"
+trap 'dmsetup remove uke-root' EXIT
+udevadm settle --timeout=15
+mapped=/dev/mapper/uke-root
+[[ -b $mapped ]]
+device=$(readlink -f "$mapped")
+[[ $device =~ ^/dev/dm-[0-9]+$ ]]
+slaves=(/sys/class/block/"${device##*/}"/slaves/*)
+[[ ${#slaves[@]} == 1 && ${slaves[0]##*/} == "${candidate##*/}" ]]
+[[ $(blkid -p -s TYPE -o value "$mapped") == ext4 ]]
+[[ $(blkid -p -s LABEL -o value "$mapped") == UKE_LINUX ]]
+trap - EXIT
+echo 'UKE_HWKM_LUKS_ADMITTED'

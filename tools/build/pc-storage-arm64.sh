@@ -113,6 +113,10 @@ if (( devices ));then
     usb=(-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0
          -audiodev none,id=silence -device usb-audio,bus=xhci.0,audiodev=silence)
 fi
+if [[ ${UKE_HWKM_FIXTURE:-0} == 1 ]]; then
+    bash "$here/../../tests/storage/build-hwkm-fixture.sh" "$here/../.." "$ar"
+    extra+=(-DUKE_HWKM_FIXTURE)
+fi
 clang --target=aarch64-redhat-linux --sysroot="$ar" -fuse-ld=lld -Wall -Wextra -Werror \
     --gcc-install-dir="$ar/usr/lib/gcc/aarch64-redhat-linux/16" \
     -L"$ar/usr/lib64" -Wl,-rpath-link,"$ar/usr/lib64" \
@@ -125,13 +129,18 @@ for f in primary secondary invalid;do head -c32 /dev/urandom >"root/$f";done
 truncate -s 64M data.luks
 kdf=(--pbkdf argon2id --pbkdf-force-iterations 4 --pbkdf-memory 32768 --pbkdf-parallel 1)
 cryptsetup luksFormat --type luks2 -q --sector-size 4096 "${kdf[@]}" --key-file root/primary data.luks
+if [[ ${UKE_HWKM_FIXTURE:-0} == 1 ]]; then
+    truncate -s 64M hwkm.luks
+    head -c4096 /dev/urandom >root/hwkm-reference
+    cryptsetup luksFormat --type luks2 -q --sector-size 4096 "${kdf[@]}" --key-file root/primary hwkm.luks
+fi
 cryptsetup luksAddKey --key-file root/primary "${kdf[@]}" data.luks root/secondary
 cryptsetup luksHeaderBackup data.luks --header-backup-file header
 truncate -s 16M root/blank.ext4
 mke2fs -q -t ext4 -F -b 4096 root/blank.ext4
 truncate -s 64M data.raw
 mke2fs -q -t ext4 -F -b 4096 -O encrypt data.raw
-truncate -s 226M system.raw
+if [[ ${UKE_HWKM_FIXTURE:-0} == 1 ]]; then truncate -s 290M system.raw; else truncate -s 226M system.raw; fi
 sfdisk -q --sector-size 4096 system.raw <<'GPT'
 label: gpt
 unit: sectors
@@ -140,10 +149,15 @@ start=256, size=23552, name="linux"
 start=24576, size=16384, name="uke-fbe"
 start=40960, size=16384, name="uke-fde"
 GPT
+if [[ ${UKE_HWKM_FIXTURE:-0} == 1 ]]; then
+    echo "start=57344, size=16384, name=uke-hwkm" | sfdisk --append -q --sector-size 4096 system.raw
+    dd if=hwkm.luks of=system.raw bs=1M seek=224 conv=notrunc,sparse status=none
+fi
 mke2fs -q -F -t ext4 -L UKE_LINUX -b 4096 -E offset=1048576 -d root system.raw 23552
 dd if=data.raw of=system.raw bs=1M seek=96 conv=notrunc,sparse status=none
 dd if=data.luks of=system.raw bs=1M seek=160 conv=notrunc,sparse status=none
 qemu=$SENEMOS_VM_ROOT
+boot_storage_vm() {
 TMPDIR=$work LD_LIBRARY_PATH=$qemu/usr/lib64 timeout -k 3s 210s \
     "$qemu/usr/bin/qemu-system-aarch64" -L "$qemu/usr/share/qemu" \
     -machine virt,dtb-randomness=off -cpu max -smp 2 -m 1536 -nographic \
@@ -152,6 +166,8 @@ TMPDIR=$work LD_LIBRARY_PATH=$qemu/usr/lib64 timeout -k 3s 210s \
     -drive if=none,id=qa,format=raw,file=system.raw \
     -device virtio-blk-device,drive=qa,logical_block_size=4096,physical_block_size=4096,serial=UKE-STORAGE-ROOT \
     </dev/null >serial 2>&1
+}
+boot_storage_vm
 tr -d '\r' <serial >console
 if grep -aqE 'UKE_FAIL|Kernel panic|BUG:|WARNING: CPU:|Oops:' console;then exit 1;fi
 for milestone in "Linux version $release " 'handing PID 1 to Linux (linux)' \
@@ -168,6 +184,13 @@ UKE_DM_PRIMARY 0
 UKE_DM_RECOVERY 1
 UKE_FDE_OK LUKS2 ext4 wrong primary close recovery read close
 RESULT
+if [[ ${UKE_HWKM_FIXTURE:-0} == 1 ]]; then
+    printf "UKE_HWKM_LUKS_REFUSED\n%.0s" 1 2 3 4 >>expected
+    echo "UKE_HWKM_FIXTURE_OK recovery wrong-device wrong-uuid repeat-open" >>expected
+    dd if=system.raw of=hwkm.luks bs=1M skip=224 count=64 status=none
+    cryptsetup open --type luks2 --test-passphrase --key-slot 0 --key-file root/primary hwkm.luks
+    cryptsetup token export --token-id 0 hwkm.luks | jq -e '.type=="uke-hwkm-v1" and .keyslots==["1"] and (.wrapped|length)==200' >/dev/null
+fi
 if (( devices ));then
     cat >>expected <<'RESULT'
 UKE_HEAP_OK system 8 sizes dup mmap sync release
@@ -184,6 +207,16 @@ RESULT
     grep -aFq 'registered new interface driver snd-usb-audio' console
 fi
 cmp expected observed
+if [[ ${UKE_HWKM_FIXTURE:-0} == 1 ]]; then
+    mv serial first-boot.log
+    boot_storage_vm
+    tr -d "\r" <serial >second-console
+    if grep -aqE "UKE_FAIL|Kernel panic|BUG:|WARNING: CPU:|Oops:" second-console; then exit 1; fi
+    grep -aFq "reboot: Power down" second-console
+    grep -a "^UKE_" second-console >second-observed
+    printf "UKE_STORAGE_GUEST %s\nUKE_HWKM_SECOND_BOOT_OK auto-open ext4 read close\n" "$release" |cmp - second-observed
+    cat second-observed
+fi
 dd if=system.raw of=inspect.fs bs=1M skip=96 count=64 status=none
 dd if=system.raw of=inspect.luks bs=1M skip=160 count=64 status=none
 e2fsck -fn inspect.fs >fsck.log 2>&1
