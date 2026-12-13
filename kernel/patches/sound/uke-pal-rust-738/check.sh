@@ -15,10 +15,11 @@ sed -n '/^extern bool uke_fs19xx_pal_encode/,/^}/p; /^int q6apm_fs19xx_prepare(/
 [[ $(grep -c '^static int fs19xx_send(' "$tmp/callback.inc") == 1 ]]
 sed -n '/^extern bool uke_fs19xx_pal_input/p; /^static int fs19xx_pal_get(/,/^}/p' \
     "$p/uke-fs19xx-runtime.c" > "$tmp/input.inc"
-sed -n '/^extern u32 uke_fs19xx_pal_model/p; /^static int uke_rb_observe(/,/^}/p' \
+sed -n '/^extern u32 uke_fs19xx_pal_model/p; /^extern u32 uke_fs19xx_pal_r25/p; /^static int uke_rb_observe(/,/^}/p' \
     "$p/uke-fs19xx-readback.c" > "$tmp/observe.inc"
+sed -n '/^int q6apm_fs19xx_read_r25(/,/^}/p' "$p/uke-fs19xx-readback.c" > "$tmp/r25.inc"
 sed -n '/^static int fs19xx_temperature_get(/,/^}/p' "$p/uke-fs19xx-enable-control.h" > "$tmp/model.inc"
-sed -n '/^static const char \* const fs19xx_model_names/,/^};/p; /^static int fs19xx_model_get(/,/^}/p' \
+sed -n '/^static const char \* const fs19xx_model_names/,/^};/p; /^static int fs19xx_model_get(/,/^}/p; /^static int fs19xx_r25_get(/,/^}/p' \
     "$p/uke-fs19xx-runtime.c" >> "$tmp/model.inc"
 cc=("${CC:-gcc}" -std=gnu11 -O2 -fPIC -Wall -Wextra -Werror -I"$tmp" -I"$p" "$assets/packet-test.c")
 case $2 in

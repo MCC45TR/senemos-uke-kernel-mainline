@@ -161,6 +161,7 @@ static struct { bool faulted; int mode; uke_fs_generation generation; } fs19xx_g
 #define snd_kcontrol_chip(k) ((k)->chip)
 #define dev_get_drvdata(d) (d)
 #define capable(cap) rawio
+#define capable_noaudit(cap) rawio
 #define spin_lock_irqsave(lock, flags) ((flags) = 1)
 #define spin_unlock_irqrestore(lock, flags) assert((flags) == 1)
 #include "input.inc"
@@ -206,7 +207,143 @@ static int q6apm_fs19xx_read_coil(struct q6apm *a, struct uke_rb_coil *out,
 	return q.error;
 }
 
+static struct uke_rb_envelope begin_r25(struct uke_rb_query *q)
+{
+	u8 request[72];
+
+	assert(uke_rb_request_bytes(UKE_RB_RX_R25) == sizeof(request));
+	assert(!uke_rb_begin(q, 77, 123, UKE_RB_RX_R25, request, sizeof(request)));
+	for (int i = 0; i < 72; i += 4) {
+		u32 expected = i == 12 ? 56 : i == 16 ? 0x4040 :
+			       i == 20 ? 0x10001fa7 : i == 24 ? 36 : 0;
+
+		assert(uke_rb_word(request + i) == expected);
+	}
+	return (struct uke_rb_envelope) {
+		.header_words = 6, .packet_bytes = 80, .source_domain = 2,
+		.destination_domain = 3, .source_port = 1, .destination_port = 77,
+		.token = 123, .opcode = UKE_RB_GET_REPLY,
+	};
+}
+
+static int uke_rb_read(struct q6apm *a, unsigned int first, unsigned int count,
+		       unsigned int *enabled, union uke_rb_temperature *out,
+		       const struct uke_fs19xx_state *staged)
+{
+	struct uke_rb_query q;
+	struct uke_rb_envelope h = begin_r25(&q);
+
+	assert(a == &apm && staged == &fs.data && first == UKE_RB_RX_R25);
+	assert(count == 1 && !enabled && fs.lock);
+	reads++;
+	assert(uke_rb_observe(&q, &h, wire, 56, staged) && !q.pending);
+	*out = q.temperature;
+	if (change_generation)
+		fs19xx_guard.generation++;
+	return q.error;
+}
+
+#include "r25.inc"
 #include "model.inc"
+static void expect_r25(unsigned int expected, unsigned int requests)
+{
+	struct snd_soc_component component = { &apm };
+	struct snd_kcontrol ctl = { .chip = &component };
+	struct snd_ctl_elem_value value = {};
+	unsigned int before = reads;
+
+	value.value.enumerated.item[0] = 99;
+	assert(!fs19xx_r25_get(&ctl, &value));
+	assert(value.value.enumerated.item[0] == expected);
+	assert(!value.value.enumerated.item[1] && fs.model_match == 0x403);
+	assert(reads == before + requests && !allocated && !sent && !oob && !fs.pal_attempted);
+}
+
+static void exercise_r25(void)
+{
+	struct uke_rb_query q;
+	struct uke_rb_envelope h;
+	u8 ack[8] = {};
+
+	reset_fixture();
+	fs.model_match = 0x403;
+	fs.admitted = rawio = true;
+	fs.data.status = UKE_FS_RUNNING;
+	fs19xx_guard.mode = 2;
+	memset(wire, 0, sizeof(wire));
+	uke_rb_put(wire + 4, UKE_FS19XX_RX_IID);
+	uke_rb_put(wire + 8, UKE_FS19XX_RE25_PARAM);
+	uke_rb_put(wire + 12, 36);
+	wire[22] = 4;
+	for (int i = 0; i < 4; i++)
+		uke_rb_put(fs.data.tuning + 2988 + 588 * i, 0x5000U + i);
+	for (unsigned int mask = 0; mask < 16; mask++) {
+		for (int i = 0; i < 4; i++) {
+			u32 staged = uke_rb_word(fs.data.re25 + 24 * i);
+
+			uke_rb_put(wire + 28 + 8 * i, mask & (1U << i) ? staged : 0x5000U + i);
+		}
+		expect_r25(mask == 0 ? 3 : mask == 15 ? 2 : 1, 1);
+	}
+	rawio = false;
+	expect_r25(0, 0);
+	rawio = true;
+	fs.admitted = false;
+	expect_r25(0, 0);
+	fs.admitted = true;
+	fs.owner = NULL;
+	expect_r25(0, 0);
+	fs.owner = graph.ar_graph;
+	fs.data.calibrated = false;
+	expect_r25(0, 0);
+	fs.data.calibrated = true;
+	fs.removing = true;
+	expect_r25(0, 0);
+	fs.removing = false;
+	fs.data.status = UKE_FS_PREPARED;
+	expect_r25(0, 0);
+	fs.data.status = UKE_FS_RUNNING;
+	fs19xx_guard.faulted = true;
+	expect_r25(0, 0);
+	fs19xx_guard.faulted = false;
+	change_generation = true;
+	expect_r25(0, 1);
+	change_generation = false;
+	expect_r25(2, 1);
+	for (int i = 0; i <= 16; i += 4) {
+		wire[i] ^= 1;
+		expect_r25(0, 1);
+		wire[i] ^= 1;
+	}
+	wire[22] = 3;
+	expect_r25(0, 1);
+	wire[22] = 4;
+	h = begin_r25(&q);
+	h.token++;
+	assert(!uke_rb_observe(&q, &h, wire, 56, &fs.data) && q.pending);
+	h.token--;
+	h.opcode = UKE_RB_BASIC_REPLY;
+	h.packet_bytes = 32;
+	uke_rb_put(ack, UKE_RB_GET_CFG);
+	assert(!uke_rb_observe(&q, &h, ack, 8, &fs.data) && q.pending);
+	uke_rb_cancel(&q, -ETIMEDOUT);
+	h.opcode = UKE_RB_GET_REPLY;
+	h.packet_bytes = 80;
+	assert(!uke_rb_observe(&q, &h, wire, 56, &fs.data) && q.error == -ETIMEDOUT);
+	assert(!q.temperature.r25_match);
+	h = begin_r25(&q);
+	assert(uke_rb_observe(&q, &h, wire, 56, NULL) && q.error && !q.temperature.r25_match);
+	for (int n = 0; n <= 61; n++) {
+		h = begin_r25(&q);
+		h.packet_bytes = 24 + n;
+		assert(uke_rb_observe(&q, &h, wire, n, &fs.data));
+		if (n == 56 || n == 60)
+			assert(!q.error && q.temperature.r25_match == 2);
+		else
+			assert(q.error && !q.temperature.r25_match);
+	}
+}
+
 static void expect_match(unsigned int expected, unsigned int thermal)
 {
 	struct snd_soc_component component = { &apm };
@@ -367,6 +504,7 @@ void exercise_prepare(void)
 	const size_t len = sizeof(fs.data.re25);
 	exercise_input();
 	exercise_model();
+	exercise_r25();
 
 	reset_fixture();
 	reusable = false;

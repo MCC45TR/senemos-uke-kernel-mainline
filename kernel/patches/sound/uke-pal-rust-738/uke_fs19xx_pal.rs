@@ -6,29 +6,6 @@
 #[path = "uke_fs19xx_pal_fields.rs"]
 mod fields;
 
-// The caller already authenticated the preset. Check the expected model
-// layout separately before relying on the family-specific trim default.
-// This cannot establish the state or lifetime of a live DSP instance.
-#[inline(always)]
-fn initial_model(preset: &[u8; 5360]) -> bool {
-    const FIRST: usize = 2744;
-    const STRIDE: usize = 588;
-    #[inline(always)]
-    fn lane<const START: usize>(p: &[u8; 5360]) -> bool {
-        let word = |i: usize| u32::from_le_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]);
-        // The two divisors are distinct from the staged resistance.
-        word(START + 232) == 257
-            && word(START + 240) == 19469
-            && (0x2000..=0x32000).contains(&word(START + 244))
-    }
-    preset[42..46] == [0x29; 4]
-        && preset[2716..2720] == [7, 0, 1, 0]
-        && lane::<FIRST>(preset)
-        && lane::<{ FIRST + STRIDE }>(preset)
-        && lane::<{ FIRST + 2 * STRIDE }>(preset)
-        && lane::<{ FIRST + 3 * STRIDE }>(preset)
-}
-
 /// Fill the final 36-byte body and its four alignment bytes in place.
 ///
 /// # Safety
@@ -54,7 +31,7 @@ pub unsafe extern "C" fn uke_fs19xx_pal_encode(
     }
 
     // SAFETY: The locked, immutable input arrays satisfy the contract above.
-    if !initial_model(unsafe { &*tuning.cast::<[u8; 5360]>() }) {
+    if !fields::initial_model(unsafe { &*tuning.cast::<[u8; 5360]>() }) {
         return false;
     }
     // SAFETY: The caller also holds the masks and records under this lock.

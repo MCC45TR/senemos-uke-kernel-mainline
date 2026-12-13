@@ -274,3 +274,52 @@ fn check_all_bootstrap_lanes_before_reserving() {
         }
     }
 }
+
+#[test]
+fn compare_direct_reference_reply() {
+    let host = [0x2100u32, 0x2101, 0x2102, 0x2103];
+    let preset = model_preset();
+    let src = records(host);
+    let check = |words: [u32; 4], count: u16, src: &[u8; 96], preset: &[u8; 5360]| {
+        let mut reply = [0xa5; 37];
+        reply[3..5].copy_from_slice(&count.to_le_bytes());
+        for (i, word) in words.iter().enumerate() {
+            reply[9 + i * 8..13 + i * 8].copy_from_slice(&word.to_le_bytes());
+        }
+        // SAFETY: Complete immutable records, preset and unaligned 36-byte reply.
+        unsafe {
+            input::uke_fs19xx_pal_r25(
+                MASKS.as_ptr(),
+                src.as_ptr(),
+                preset.as_ptr(),
+                reply[1..].as_ptr(),
+            )
+        }
+    };
+    assert_eq!(check(VALUES, 4, &src, &preset), 3);
+    assert_eq!(check(VALUES, 4, &records(VALUES), &preset), 4);
+    for c in [0, 1, 3, 5, 260, u16::MAX] {
+        assert_eq!(check(host, c, &src, &preset), 0);
+    }
+    for i in 0..4 {
+        for x in [0, 0x1fff, 0x32001, u32::MAX] {
+            let mut bad = host;
+            bad[i] = x;
+            assert_eq!(check(bad, 4, &src, &preset), 0);
+        }
+        let mut bad = src;
+        bad[i * 24 + 23] = 1;
+        assert_eq!(check(host, 4, &bad, &preset), 0);
+        let mut bad_model = preset;
+        bad_model[2744 + 588 * i + 240] ^= 1;
+        assert_eq!(check(host, 4, &src, &bad_model), 0);
+    }
+    // All 256 selections, including the 24 permutations and duplicated lanes.
+    for order in 0..256usize {
+        let values = core::array::from_fn(|i| host[(order >> (2 * i)) & 3]);
+        assert_eq!(
+            check(values, 4, &src, &preset),
+            if values == host { 2 } else { 1 }
+        );
+    }
+}
