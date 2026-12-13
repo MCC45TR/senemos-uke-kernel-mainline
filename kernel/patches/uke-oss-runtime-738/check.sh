@@ -28,6 +28,10 @@ check_source dp-jack
 bash dp-status.sh "$root" "$tmp"
 cp -- dp-status.c "$tmp/"
 check_source dp-status
+sed -n '/^static bool dpu_crtc_get_scanout_position(/,/^}/p' \
+    "$root/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c" >"$tmp/scanout-under-test.h"
+cp -- dpu-scanout.c "$tmp/"
+check_source dpu-scanout
 {
     cat gem.h
     awk '/^static (void|int|struct page \*\*) ?(sync_for_device|sync_for_cpu|get_pages|put_pages)\(/ {keep=1}

@@ -1,0 +1,34 @@
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -342,19 +342,20 @@
+ 
+ 	line = dpu_encoder_get_linecount(encoder);
+ 
+-	if (line < vactive_start)
+-		line -= vactive_start;
+-	else if (line > vactive_end)
+-		line = line - vfp_end - vactive_start;
+-	else
+-		line -= vactive_start;
+-
+-	*vpos = line;
+-	*hpos = 0;
+-
+ 	if (etime)
+ 		*etime = ktime_get();
+ 
++	/* Only a valid one-based counter can yield a precise timestamp. */
++	if (line < 1 || line > vfp_end)
++		return false;
++
++	/* vactive_end is exclusive. The first front porch line is blank. */
++	if (line >= vactive_end)
++		line -= vfp_end;
++
++	*vpos = line - vactive_start;
++	*hpos = 0;
++
+ 	return true;
+ }
+ 
