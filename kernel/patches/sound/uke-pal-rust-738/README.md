@@ -12,9 +12,6 @@ Use `packaging/rpm/kernel/include-pal-rust.sh PARENT_SPEC SOURCES NEW_SPEC`
 to add the source to a cumulative 7.3.8 recipe. The build tests the control
 and a separate 36-byte encoder using synthetic records. The encoder writes
 the parameter and its four alignment bytes directly into the test packet.
-Before reserving the only attempt it checks the family, model class,
-coefficient, divisor and initial resistance range on all four lanes.
-These checks cover the authenticated staged preset only.
 The candidate caller owns allocation, synchronous submission and erasure.
 It reserves one attempt per APM object before publication.
 
@@ -44,16 +41,3 @@ protected graph. Failed reads and protection faults invalidate the result.
 Estimates can change with model history and different references can
 produce identical temperatures. The results cannot identify the first
 calibration command, establish trim or authorize a volume increase.
-
-## Reading the current model references
-
-During protected playback, a read of `FS19xx DSP R25 Match` with
-CAP_SYS_RAWIO requests one fixed RX parameter. The Rust reader compares
-the four reference words in the reply directly with the staged and preset
-values in channel order. It reports one category for the complete set,
-using the same names as the coil comparison. It exposes no raw references.
-An incomplete reply, a timeout or a change of protection generation gives
-`Unavailable`. There is no periodic request or PCM hook.
-
-This query checks reference values only. It cannot establish physical
-speaker routing, verify the applied trim or qualify a gain change.

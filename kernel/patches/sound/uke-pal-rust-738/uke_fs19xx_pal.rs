@@ -11,16 +11,14 @@ mod fields;
 /// # Safety
 ///
 /// The C caller holds the provisioning mutex. It supplies four aligned
-/// native-endian masks, four 24-byte records and the immutable 5360-byte
-/// authenticated preset. The preset remains locked for the entire call.
+/// native-endian position masks and four consecutive 24-byte staged records.
 /// The destination is an exclusive, initialized 40-byte packet region,
-/// disjoint from all inputs. The exclusive attempt byte lives outside the
+/// disjoint from both inputs. The exclusive attempt byte lives outside the
 /// erasable provisioning state. All regions are disjoint and valid for the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uke_fs19xx_pal_encode(
     positions: *const u32,
     records: *const u8,
-    tuning: *const u8,
     body: *mut u8,
     attempted: *mut u8,
 ) -> bool {
@@ -31,10 +29,6 @@ pub unsafe extern "C" fn uke_fs19xx_pal_encode(
     }
 
     // SAFETY: The locked, immutable input arrays satisfy the contract above.
-    if !fields::initial_model(unsafe { &*tuning.cast::<[u8; 5360]>() }) {
-        return false;
-    }
-    // SAFETY: The caller also holds the masks and records under this lock.
     let Some([a, b, c, d]) = (unsafe { fields::checked(positions, records) }) else {
         return false;
     };

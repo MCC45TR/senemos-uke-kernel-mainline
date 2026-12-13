@@ -51,7 +51,7 @@ install -m644 "$assets/uke_fs19xx_pal_input.rs" "$reader"
 install -m644 "$assets/uke_fs19xx_pal_fields.rs" "$fields"
 cat >> "$p/Makefile" <<'KBUILD'
 
-# The read-only checks are part of the shipping module.
+# Both read-only checks are part of the shipping module.
 snd-q6apm-$(CONFIG_RUST) += uke_fs19xx_pal_input.o
 
 # Neither of these objects is installed.

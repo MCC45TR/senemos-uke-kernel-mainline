@@ -17,7 +17,7 @@
  	fs->bsg_demand = false;
  	fs->bsg_voltage_uv = 0;
  	cancel_delayed_work(&fs->bsg_work);
-@@ -506,6 +509,150 @@
+@@ -506,6 +509,103 @@
  	return 0;
  }
  #include "uke-fs19xx-enable-control.h"
@@ -118,57 +118,10 @@
 +	.get = fs19xx_model_get,
 +};
 +
-+/* Query the fixed class 7 reference field only on an explicitly requested
-+ * privileged read. No cached value survives an error, stop or graph change.
-+ */
-+static int fs19xx_r25_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *info)
-+{
-+	return snd_ctl_enum_info(info, 1, ARRAY_SIZE(fs19xx_model_names), fs19xx_model_names);
-+}
-+
-+static int fs19xx_r25_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
-+{
-+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
-+	struct q6apm *apm = dev_get_drvdata(component->dev);
-+	struct q6apm_fs19xx *fs = apm->fs19xx;
-+	uke_fs_generation generation;
-+	unsigned long flags;
-+	unsigned int match = 0;
-+	bool running;
-+
-+	value->value.enumerated.item[0] = 0;
-+	if (!fs || !capable_noaudit(CAP_SYS_RAWIO))
-+		return 0;
-+	guard(mutex)(&fs->lock);
-+	if (!fs->admitted || fs->removing || !fs->owner ||
-+	    fs->data.status != UKE_FS_RUNNING || !fs->data.calibrated)
-+		return 0;
-+	spin_lock_irqsave(&fs19xx_guard_lock, flags);
-+	running = uke_fs_guard_running(&fs19xx_guard);
-+	generation = fs19xx_guard.generation;
-+	spin_unlock_irqrestore(&fs19xx_guard_lock, flags);
-+	if (!running || q6apm_fs19xx_read_r25(apm, &match, &fs->data) ||
-+	    match >= ARRAY_SIZE(fs19xx_model_names))
-+		return 0;
-+	spin_lock_irqsave(&fs19xx_guard_lock, flags);
-+	if (uke_fs_guard_running(&fs19xx_guard) && fs19xx_guard.generation == generation)
-+		value->value.enumerated.item[0] = match;
-+	spin_unlock_irqrestore(&fs19xx_guard_lock, flags);
-+	return 0;
-+}
-+
-+static const struct snd_kcontrol_new fs19xx_r25_control = {
-+	.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
-+	.name = "FS19xx DSP R25 Match",
-+	.access = SNDRV_CTL_ELEM_ACCESS_READ | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
-+	.info = fs19xx_r25_info,
-+	.get = fs19xx_r25_get,
-+};
-+
  static const struct snd_kcontrol_new fs19xx_controls[] = {
  	{ .iface = SNDRV_CTL_ELEM_IFACE_MIXER, .name = UKE_FS19XX_CONTROL,
  	  /* alsactl must not serialize a zero readback and replay it over READY. */
-@@ -528,6 +675,12 @@
+@@ -528,6 +628,10 @@
  	/* Preserve the card probe outcome if the additional diagnostic is unavailable. */
  	if (!ret && apm->fs19xx->admitted)
  		snd_soc_add_component_controls(component, &fs19xx_bsg_control, 1);
@@ -176,14 +129,12 @@
 +		snd_soc_add_component_controls(component, &fs19xx_pal_control, 1);
 +	if (!ret && apm->fs19xx->admitted)
 +		snd_soc_add_component_controls(component, &fs19xx_model_control, 1);
-+	if (!ret && apm->fs19xx->admitted)
-+		snd_soc_add_component_controls(component, &fs19xx_r25_control, 1);
  	/* Optional diagnostics cannot take down the existing unprotected sound card. */
  	return apm->fs19xx->admitted ? ret : 0;
  }
 --- a/sound/soc/qcom/qdsp6/uke-fs19xx-readback.c
 +++ b/sound/soc/qcom/qdsp6/uke-fs19xx-readback.c
-@@ -9,17 +9,54 @@
+@@ -9,17 +9,41 @@
  #include <linux/soc/qcom/apr.h>
  #include "q6apm.h"
  #include "uke-fs19xx-readback.h"
@@ -201,9 +152,8 @@
   */
  static atomic64_t uke_rb_tokens = ATOMIC64_INIT(0);
  
-+/* Compare each diagnostic reply while it belongs to this port. */
++/* Compare only the existing coil GET reply while it belongs to this port. */
 +extern u32 uke_fs19xx_pal_model(const u32 *, const u8 *, const u8 *, const u8 *);
-+extern u32 uke_fs19xx_pal_r25(const u32 *, const u8 *, const u8 *, const u8 *);
 +
 +static int uke_rb_observe(struct uke_rb_query *q, const struct uke_rb_envelope *h,
 +			  const u8 *data, size_t bytes, const struct uke_fs19xx_state *staged)
@@ -214,18 +164,6 @@
 +	static_assert(sizeof(staged->re25) == 96);
 +	static_assert(sizeof(staged->tuning) == 5360);
 +	static_assert(UKE_RB_COIL_BYTES == 96);
-+	static_assert(UKE_RB_R25_BYTES == 36);
-+	if (complete && !q->error && q->parameter == UKE_RB_R25_PARAMETER) {
-+		q->temperature.r25_match = 0;
-+		if (staged && staged->status == UKE_FS_RUNNING && staged->calibrated &&
-+		    q->instance == UKE_FS19XX_RX_IID && q->payload_bytes == UKE_RB_R25_BYTES &&
-+		    bytes >= 20 + UKE_RB_R25_BYTES)
-+			q->temperature.r25_match =
-+				uke_fs19xx_pal_r25(staged->positions, staged->re25,
-+						    staged->tuning, data + 20);
-+		if (!q->temperature.r25_match)
-+			uke_rb_cancel(q, -EPROTO);
-+	}
 +	if (complete && !q->error && q->parameter == UKE_RB_COIL_PARAMETER &&
 +	    staged && staged->status == UKE_FS_RUNNING && staged->calibrated &&
 +	    q->payload_bytes == UKE_RB_COIL_BYTES && bytes >= 20 + UKE_RB_COIL_BYTES)
@@ -238,7 +176,7 @@
  static int uke_rb_callback(const struct gpr_resp_pkt *reply, void *context, int op)
  {
  	struct uke_rb_client *client = context;
-@@ -44,7 +81,8 @@
+@@ -44,7 +68,8 @@
  			.token = reply->hdr.token,
  			.opcode = reply->hdr.opcode,
  		};
@@ -248,7 +186,7 @@
  	}
  	spin_unlock_irqrestore(&client->lock, flags);
  	if (complete)
-@@ -58,7 +96,8 @@
+@@ -58,7 +83,8 @@
   * Failure is diagnostic only: never reset/reprovision/mute a healthy stream.
   */
  static int uke_rb_read(struct q6apm *apm, unsigned int first, unsigned int count,
@@ -258,7 +196,7 @@
  {
  	struct uke_rb_client *client;
  	struct gpr_pkt *packet;
-@@ -81,6 +120,7 @@
+@@ -81,6 +107,7 @@
  		ret = -ENOMEM;
  		goto free_client;
  	}
@@ -266,7 +204,7 @@
  	spin_lock_init(&client->lock);
  	init_waitqueue_head(&client->wait);
  	port = gpr_alloc_port(apm->gdev, apm->dev, uke_rb_callback, client);
-@@ -141,7 +181,7 @@
+@@ -141,7 +168,7 @@
  	if (!apm || !enabled)
  		return -EINVAL;
  	*enabled = 0;
@@ -275,7 +213,7 @@
  }
  
  int q6apm_fs19xx_read_prediction(struct q6apm *apm, struct uke_rb_prediction *temperature)
-@@ -151,19 +191,20 @@
+@@ -151,19 +178,20 @@
  
  	if (!apm || !temperature)
  		return -EINVAL;
@@ -299,7 +237,7 @@
  	*temperature = sample.coil;
  	return ret;
  }
-@@ -175,7 +216,24 @@
+@@ -175,7 +203,7 @@
  
  	if (!apm || !info)
  		return -EINVAL;
@@ -308,44 +246,9 @@
  	*info = sample.bsg;
  	return ret;
  }
-+
-+int q6apm_fs19xx_read_r25(struct q6apm *apm, unsigned int *match,
-+			 const struct uke_fs19xx_state *staged)
-+{
-+	union uke_rb_temperature sample = {};
-+	int ret;
-+
-+	if (!match)
-+		return -EINVAL;
-+	*match = 0;
-+	if (!apm || !staged || !staged->calibrated || staged->status != UKE_FS_RUNNING)
-+		return -ENODATA;
-+	ret = uke_rb_read(apm, UKE_RB_RX_R25, 1, NULL, &sample, staged);
-+	if (!ret)
-+		*match = sample.r25_match;
-+	return ret;
-+}
 --- a/sound/soc/qcom/qdsp6/uke-fs19xx-readback.h
 +++ b/sound/soc/qcom/qdsp6/uke-fs19xx-readback.h
-@@ -37,6 +37,9 @@
- #define UKE_RB_BSG_INFO_BYTES 24
- #define UKE_RB_BSG_INFO_REQUEST_BYTES 56
- #define UKE_RB_BSG_INFO_PARAMETER 0x10001fb6
-+#define UKE_RB_R25_PARAMETER 0x10001fa7
-+#define UKE_RB_R25_BYTES 36
-+#define UKE_RB_R25_REQUEST_BYTES 72
- 
- enum uke_rb_channel {
- 	UKE_RB_RX_ENABLE,
-@@ -44,6 +47,7 @@
- 	UKE_RB_RX_PREDICTION,
- 	UKE_RB_RX_COIL,
- 	UKE_RB_RX_BSG_INFO,
-+	UKE_RB_RX_R25,
- };
- 
- struct uke_rb_prediction {
-@@ -52,6 +56,7 @@
+@@ -52,6 +52,7 @@
  
  struct uke_rb_coil {
  	uke_rb_s32 temperature_q12[4];
@@ -353,15 +256,7 @@
  };
  
  struct uke_rb_bsg_info {
-@@ -61,6 +66,7 @@
- };
- 
- union uke_rb_temperature {
-+	uke_rb_u32 r25_match;
- 	struct uke_rb_prediction prediction;
- 	struct uke_rb_coil coil;
- 	struct uke_rb_bsg_info bsg;
-@@ -119,7 +125,7 @@
+@@ -119,7 +120,7 @@
  static inline int uke_rb_decode_coil(const uke_rb_u8 *data, size_t bytes,
  		struct uke_rb_coil *out)
  {
@@ -370,51 +265,12 @@
  	unsigned int i;
  
  	if (!data || !out || bytes != UKE_RB_COIL_BYTES)
-@@ -176,6 +182,8 @@
- 		return UKE_RB_PREDICTION_REQUEST_BYTES;
- 	case UKE_RB_RX_COIL:
- 		return UKE_RB_COIL_REQUEST_BYTES;
-+	case UKE_RB_RX_R25:
-+		return UKE_RB_R25_REQUEST_BYTES;
- 	case UKE_RB_RX_BSG_INFO:
- 		return UKE_RB_BSG_INFO_REQUEST_BYTES;
- 	default:
-@@ -193,6 +201,7 @@
- 		[UKE_RB_RX_PREDICTION] = UKE_RB_PREDICTION_PARAMETER,
- 		[UKE_RB_RX_COIL] = UKE_RB_COIL_PARAMETER,
- 		[UKE_RB_RX_BSG_INFO] = UKE_RB_BSG_INFO_PARAMETER,
-+		[UKE_RB_RX_R25] = UKE_RB_R25_PARAMETER,
- 	};
- 	static const uke_rb_u32 lengths[] = {
- 		[UKE_RB_RX_ENABLE] = 4,
-@@ -200,6 +209,7 @@
- 		[UKE_RB_RX_PREDICTION] = UKE_RB_PREDICTION_BYTES,
- 		[UKE_RB_RX_COIL] = UKE_RB_COIL_BYTES,
- 		[UKE_RB_RX_BSG_INFO] = UKE_RB_BSG_INFO_BYTES,
-+		[UKE_RB_RX_R25] = UKE_RB_R25_BYTES,
- 	};
- 
- 	if (!q || !request || !bytes || bytes != uke_rb_request_bytes(channel) || !port || !token)
-@@ -284,6 +294,11 @@
- 	case UKE_RB_COIL_PARAMETER:
- 		ret = uke_rb_decode_coil(data + 20, payload_bytes, &q->temperature.coil);
- 		break;
-+	case UKE_RB_R25_PARAMETER:
-+		/* The receiving port compares references in place in uke_rb_observe. */
-+		if (payload_bytes != UKE_RB_R25_BYTES)
-+			goto malformed;
-+		break;
- 	case UKE_RB_BSG_INFO_PARAMETER:
- 		ret = uke_rb_decode_bsg_info(data + 20, payload_bytes, &q->temperature.bsg);
- 		break;
-@@ -313,7 +328,11 @@
+@@ -313,7 +314,9 @@
  struct q6apm;
  int q6apm_fs19xx_read_enables(struct q6apm *apm, unsigned int *enabled);
  int q6apm_fs19xx_read_prediction(struct q6apm *apm, struct uke_rb_prediction *temperature);
 -int q6apm_fs19xx_read_coil(struct q6apm *apm, struct uke_rb_coil *temperature);
 +struct uke_fs19xx_state;
-+int q6apm_fs19xx_read_r25(struct q6apm *apm, unsigned int *match,
-+			  const struct uke_fs19xx_state *staged);
 +int q6apm_fs19xx_read_coil(struct q6apm *apm, struct uke_rb_coil *temperature,
 +			    const struct uke_fs19xx_state *staged);
  int q6apm_fs19xx_read_bsg_info(struct q6apm *apm, struct uke_rb_bsg_info *info);
