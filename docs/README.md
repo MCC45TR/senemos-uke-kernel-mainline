@@ -35,5 +35,14 @@ recovery and hardware status.
 Use [GitHub Issues](https://github.com/MCC45TR/senemos-uke-kernel-mainline/issues)
 for reproducible bugs and [SECURITY.md](../SECURITY.md) for security reports.
 
+## Contributors
+
+See [kernel contributors](https://github.com/MCC45TR/senemos-uke-kernel-mainline/graphs/contributors)
+for commit history. [Codex](https://github.com/codex), OpenAI’s coding agent,
+assisted with organizing kernel patches and tests by subsystem, restoring the
+upstream Linux README and maintaining this guide.
+
+## Licensing
+
 Project scripts and documentation use the [MIT License](../LICENSE). Linux
 sources and derived patches retain their original licenses and SPDX notices.
