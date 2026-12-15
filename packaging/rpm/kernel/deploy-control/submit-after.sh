@@ -11,7 +11,7 @@ here=$(dirname "$(realpath -e "$0")")
 mkdir -m700 -- "$3"
 cd -- "$3"
 family=senemos-uke-linux-kernel-mainline-dev
-project=mcc45tr/uke-dev
+project=mcc45tr/uke-linux-dev
 api=https://copr.fedorainfracloud.org/api_3
 fetch=(curl -qfsSL --proto '=https' --max-time 45 --max-filesize 1500000)
 "$here/prepare-worker.sh" "$id" "$srpm" worker
@@ -20,10 +20,10 @@ version=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$srpm")
 version=${version%.fc46}
 "${fetch[@]}" "$api/build/$id" >kernel.json
 jq -e --argjson id "$id" --arg family "$family" --arg version "$version" '
-    .id==$id and .ownername=="mcc45tr" and .projectname=="uke-dev" and .state=="succeeded"
+    .id==$id and .ownername=="mcc45tr" and .projectname=="uke-linux-dev" and .state=="succeeded"
     and .source_package.name==$family and .source_package.version==$version
 ' kernel.json >/dev/null
-"${fetch[@]}" "$api/build/list?ownername=mcc45tr&projectname=uke-dev&packagename=$family-deploy-control&limit=100" >queue.json
+"${fetch[@]}" "$api/build/list?ownername=mcc45tr&projectname=uke-linux-dev&packagename=$family-deploy-control&limit=100" >queue.json
 jq -e --arg v "$version" '(.items|type)=="array" and all(.items[];
    .state=="failed" or .state=="canceled" or .state=="skipped" or
    (.state=="succeeded" and .source_package.version!=$v))' queue.json >/dev/null

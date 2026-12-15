@@ -10,7 +10,7 @@ Fedora distribution tag. Keep the current rescue and the approved kernel.
    layers have been applied. Review the result, seal the full SRPM using
    the existing allocator and compare every member to the previous build.
 2. Run `submit-kernel.sh SUCCESSFUL_PARENT_ID SRPM SHA256 NEW_PRIVATE_RUN KERNEL_PREPARATION_FILE`.
-   The RPM build requests a 1,200 second COPR timeout. Queueing and signing
+   The kernel build uses the default COPR timeout. Queueing and signing
    are separate. A timeout fails the candidate. Never count it as a release.
 3. After success the monitor submits the companion to the same project.
    To resume a stopped monitor use `follow-kernel.sh PRIVATE_RUN KERNEL_PREPARATION_FILE`.
@@ -31,13 +31,13 @@ binary packages, matches the source member digests, verifies the module
 signatures and inspects the boot images. The binary companion contains
 only an offline verifier and its versioned file inventory. Source-only and
 unstripped object checks remain in the kernel build. Only this build requests network access. The worker expects
-the Rawhide AArch64 layout and the pinned project key in Source633.
+the Rawhide AArch64 layout and the pinned Dev key in `dev-signing-key.asc`.
 
 ## Dev package names
 
 Run `render-dev.sh VERIFIED_INPUT_DIR NEW_DIRECTORY` once for a legacy
 cumulative input set with its source and member checksums. Review the
-resulting SRPM. The Dev repository uses the `mainline-dev` package family
+resulting SRPM. The `mcc45tr/uke-linux-dev` repository uses the `mainline-dev` package family
 and retains the `-unstable` kernel release. Only the singleboot profile
 replaces its older name. Keep the installed, accepted kernel and core
 packages for rollback.

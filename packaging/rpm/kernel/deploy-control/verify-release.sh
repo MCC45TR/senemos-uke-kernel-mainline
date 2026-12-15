@@ -10,7 +10,7 @@ sha256sum -c --strict inputs.sha256
 id=$(<build-id)
 [[ $id =~ ^[1-9][0-9]{6,9}$ && ! -e verified ]]
 api=https://copr.fedorainfracloud.org/api_3
-repo=https://download.copr.fedorainfracloud.org/results/mcc45tr/uke-dev
+repo=https://download.copr.fedorainfracloud.org/results/mcc45tr/uke-linux-dev
 chroot=fedora-rawhide-aarch64
 name=senemos-uke-linux-kernel-mainline-dev-deploy-control
 work=$(mktemp -d "$PWD/verify.XXXXXXXX")
@@ -26,20 +26,20 @@ rpmfile=$name-$evr.noarch.rpm
 fetch=(curl -qfsSL --proto '=https' --max-time 45 --max-filesize 4000000)
 "${fetch[@]}" "$api/build/$id" >status.json
 jq -e --argjson id "$id" --arg name "$name" --arg v "$version" '
-    .id==$id and .ownername=="mcc45tr" and .projectname=="uke-dev" and .state=="succeeded"
+    .id==$id and .ownername=="mcc45tr" and .projectname=="uke-linux-dev" and .state=="succeeded"
     and .source_package.name==$name and .source_package.version==$v' status.json >/dev/null
 "${fetch[@]}" "$api/build-chroot/list?build_id=$id" >chroot.json
 url=$repo/$chroot/$id-$name/
 jq -e --arg url "$url" --arg name "$chroot" '
     [.items[] | select(.name==$name and .result_url==$url and .state=="succeeded")] | length==1
 ' chroot.json >/dev/null
-echo 'c3742be2b36c60c113ae096789d17ee458a21ea38bcf49ae1fd022fe6cd0d06d  expected/project.gpg' | sha256sum -c --strict -
+echo '859a55f2e85b5be760a0654e6820d6767c2e0d7214f771b4494fe18add4f75ff  expected/project.gpg' | sha256sum -c --strict -
 rpmkeys --dbpath "$PWD/trust" --import expected/project.gpg
 rpmq=(rpm --dbpath "$PWD/trust" -qp)
 for file in "$name-$evr.src.rpm" "$rpmfile"; do
     "${fetch[@]}" "$url$file" -o "$file"
     rpmkeys --dbpath "$PWD/trust" --checksig --verbose "$file" >"$file.signature"
-    [[ $(grep -Fc 'key fingerprint: f16290e5387ae26b559583fb3cd338352ebb7b4a: OK' "$file.signature") == 2 ]]
+    [[ $(grep -Fc 'key fingerprint: 67f63efd4602a9fc1d506c9f323c18871901f98c: OK' "$file.signature") == 2 ]]
     grep -Fq 'Payload SHA256 digest: OK' "$file.signature"
     [[ $("${rpmq[@]}" --qf '%{NAME}-%{VERSION}-%{RELEASE}' "$file") == "$name-$evr" ]]
     if [[ $file == *.src.rpm ]]; then

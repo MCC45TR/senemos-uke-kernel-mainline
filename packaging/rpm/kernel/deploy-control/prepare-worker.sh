@@ -17,7 +17,7 @@ rpm -qp --qf '[%{FILENAMES}\t%{FILEDIGESTS}\n]' "$srpm" | sort >"$work/members"
 members=$(sha256sum <"$work/members" | cut -d' ' -f1)
 # Source633 verifies the bundled legacy charge RPM only. Pin Dev independently.
 cp "$(dirname "$(realpath -e "$0")")/dev-signing-key.asc" "$work/project.gpg"
-echo "c3742be2b36c60c113ae096789d17ee458a21ea38bcf49ae1fd022fe6cd0d06d  $work/project.gpg" | sha256sum -c --quiet -
+echo "859a55f2e85b5be760a0654e6820d6767c2e0d7214f771b4494fe18add4f75ff  $work/project.gpg" | sha256sum -c --quiet -
 cd "$(dirname "$0")"
 cp verify-build.sh check-tree.sh check-boot.sh verify-installed deploy-control.spec.in ../../../../tools/build/inspect-embedded-initramfs.sh "$work/"
 cd "$work"

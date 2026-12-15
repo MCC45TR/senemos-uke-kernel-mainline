@@ -11,7 +11,7 @@ parent=$1 srpm=$(realpath -e "$2") pin=$3 coordination=$(realpath -e "$5")
 source=$(git -C "$here" rev-parse HEAD)
 [[ -z $(git -C "$here" status --porcelain) ]]
 family=senemos-uke-linux-kernel-mainline-dev
-project=mcc45tr/uke-dev
+project=mcc45tr/uke-linux-dev
 chroot=fedora-rawhide-aarch64
 api=https://copr.fedorainfracloud.org/api_3
 mkdir -m700 "$4"
@@ -21,9 +21,9 @@ flock -n 9
 printf '%s  %s\n' "$pin" "$srpm" >srpm.sha256
 sha256sum --strict --check srpm.sha256
 rpm2cpio "$srpm" | cpio --quiet -i --to-stdout "./$family.spec" >kernel.spec
-git apply --no-index --reverse --check "$here/split.patch"
+"$here/check-dev-spec.sh" kernel.spec
 fetch=(curl -qfsSL --proto '=https' --max-time 30 --max-filesize 2000000)
-"${fetch[@]}" "$api/build/list?ownername=mcc45tr&projectname=uke-dev&packagename=$family&limit=100" >queue.json
+"${fetch[@]}" "$api/build/list?ownername=mcc45tr&projectname=uke-linux-dev&packagename=$family&limit=100" >queue.json
 prior=$(jq -er --arg family "$family" --argjson parent "$parent" '
     select(all(.items[]; .source_package.name==$family and
         (.state=="failed" or .state=="canceled" or .state=="skipped" or .state=="succeeded")))
@@ -36,7 +36,7 @@ version=7.3.8-$((BASH_REMATCH[1]+1))
 rpmspec --target aarch64 --define 'dist .fc46' -P kernel.spec >expanded
 [[ $(grep -Fxc "Requires: $family-deploy-control = $version.fc46" expanded) == 2 ]]
 date -Is >submission-started
-copr-cli build --nowait --timeout 1200 -r "$chroot" "$project" "$srpm" 2>&1 | tee submission.log
+copr-cli build --nowait -r "$chroot" "$project" "$srpm" 2>&1 | tee submission.log
 sed -n 's/^Created builds: \([0-9]*\)$/\1/p' submission.log >build-id
 id=$(<build-id)
 [[ $id =~ ^[1-9][0-9]{6,9}$ ]]
