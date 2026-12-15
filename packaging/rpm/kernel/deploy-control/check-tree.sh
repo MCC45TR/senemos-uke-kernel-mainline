@@ -31,8 +31,8 @@ eva=$mod/kernel/drivers/media/platform/qcom/sm7675-eva.ko.zst
 [[ -s $eva && ! -e root/usr/lib/firmware/evass-lt.mbn ]]
 [[ $(modinfo -F vermagic "$eva") == "$krel "* && -n $(modinfo -F signer "$eva") ]]
 modinfo -F alias "$eva" | grep -F qcom,sm7675-eva
-[[ -s root/usr/share/doc/senemos-uke-linux-kernel-mainline-unstable/$krel/README.md ]]
-[[ ! -e root/usr/share/doc/senemos-uke-linux-kernel-mainline-unstable/README.md ]]
+[[ -s root/usr/share/doc/senemos-uke-linux-kernel-mainline-dev/$krel/README.md ]]
+[[ ! -e root/usr/share/doc/senemos-uke-linux-kernel-mainline-dev/README.md ]]
 
 # Every promotion must occur exactly once in the old list and in modules.builtin.
 cp o82-ambient/retained-modules.txt retained

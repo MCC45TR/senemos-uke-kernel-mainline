@@ -1,6 +1,6 @@
 # Senemos kernel deployment control
 
-Use the cumulative Linux 7.3.8 unstable candidate. The kernel and its
+Use the cumulative Linux 7.3.8 Dev candidate. The kernel and its
 `-deploy-control` companion share the upstream version, RPM revision and
 Fedora distribution tag. Keep the current rescue and the approved kernel.
 
@@ -32,3 +32,16 @@ signatures and inspects the boot images. The binary companion contains
 only an offline verifier and its versioned file inventory. Source-only and
 unstripped object checks remain in the kernel build. Only this build requests network access. The worker expects
 the Rawhide AArch64 layout and the pinned project key in Source633.
+
+## Dev package names
+
+Run `render-dev.sh VERIFIED_INPUT_DIR NEW_DIRECTORY` once for a legacy
+cumulative input set with its source and member checksums. Review the
+resulting SRPM. The Dev repository uses the `mainline-dev` package family
+and retains the `-unstable` kernel release. Only the singleboot profile
+replaces its older name. Keep the installed, accepted kernel and core
+packages for rollback.
+
+The deployment verifier pins the Dev project key independently of the
+key for the historical early charging input. Use `submit-after.sh` only
+for a successful, explicitly requested kernel release.

@@ -9,15 +9,15 @@ trap 'echo "deploy-control failed at line $LINENO" >&2' ERR
 id=$1 nvr=$2 members=$3 key=$(realpath -e "$4") output=$(realpath -m "$5")
 [[ $id =~ ^[1-9][0-9]{6,9}$ && $nvr =~ ^7[.]3[.]8-[1-9][0-9]*$ && $members =~ ^[a-f0-9]{64}$ ]]
 [[ ! -e $5 && ! -L $5 ]]
-family=senemos-uke-linux-kernel-mainline-unstable
+family=senemos-uke-linux-kernel-mainline-dev
 krel=$nvr-unstable
 evr=$nvr.fc46
-project=mcc45tr/uke-linux-unstable
+project=mcc45tr/uke-dev
 chroot=fedora-rawhide-aarch64
 repo=https://download.copr.fedorainfracloud.org/results/$project
 url=$repo/$chroot/$id-$family/
 api=https://copr.fedorainfracloud.org/api_3
-fingerprint=2204a661ea630a5303500085538797e72a3e4eca
+fingerprint=f16290e5387ae26b559583fb3cd338352ebb7b4a
 src=$family-$evr.src.rpm
 here=$(dirname "$(realpath -e "$0")")
 replay=
@@ -29,7 +29,7 @@ df -Pk . | awk 'NR==2 {exit ($4<5*1024*1024)}'
 df -Pi . | awk 'NR==2 && $2>0 {exit ($4<60000)}'
 export TMPDIR=$work
 mkdir trust root signed
-printf '%s  %s\n' 09612473936422a20ac218402142f6e40b903e42f78d6d9bc13c1812db435d50 "$key" | sha256sum -c --strict --quiet -
+printf '%s  %s\n' c3742be2b36c60c113ae096789d17ee458a21ea38bcf49ae1fd022fe6cd0d06d "$key" | sha256sum -c --strict --quiet -
 rpmkeys --dbpath "$work/trust" --import "$key"
 rpmq=(rpm --dbpath "$work/trust" -qp)
 fetch() {
@@ -42,7 +42,7 @@ fetch() {
 fetch "$api/build/$id" build-status.json 1000000
 fetch "$api/build-chroot/list?build_id=$id" chroot-status.json 1000000
 jq -e --argjson id "$id" --arg name "$family" --arg v "$nvr" --arg url "$repo/srpm-builds/$id/$src" '
-    .id==$id and .ownername=="mcc45tr" and .projectname=="uke-linux-unstable" and .state=="succeeded"
+    .id==$id and .ownername=="mcc45tr" and .projectname=="uke-dev" and .state=="succeeded"
     and .source_package.name==$name and .source_package.version==$v and .source_package.url==$url
 ' build-status.json >/dev/null
 jq -e --arg url "$url" --arg name "$chroot" '

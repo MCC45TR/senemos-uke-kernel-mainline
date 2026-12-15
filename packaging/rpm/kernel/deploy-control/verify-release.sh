@@ -10,9 +10,9 @@ sha256sum -c --strict inputs.sha256
 id=$(<build-id)
 [[ $id =~ ^[1-9][0-9]{6,9}$ && ! -e verified ]]
 api=https://copr.fedorainfracloud.org/api_3
-repo=https://download.copr.fedorainfracloud.org/results/mcc45tr/uke-linux-unstable
+repo=https://download.copr.fedorainfracloud.org/results/mcc45tr/uke-dev
 chroot=fedora-rawhide-aarch64
-name=senemos-uke-linux-kernel-mainline-unstable-deploy-control
+name=senemos-uke-linux-kernel-mainline-dev-deploy-control
 work=$(mktemp -d "$PWD/verify.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
@@ -26,20 +26,20 @@ rpmfile=$name-$evr.noarch.rpm
 fetch=(curl -qfsSL --proto '=https' --max-time 45 --max-filesize 4000000)
 "${fetch[@]}" "$api/build/$id" >status.json
 jq -e --argjson id "$id" --arg name "$name" --arg v "$version" '
-    .id==$id and .ownername=="mcc45tr" and .projectname=="uke-linux-unstable" and .state=="succeeded"
+    .id==$id and .ownername=="mcc45tr" and .projectname=="uke-dev" and .state=="succeeded"
     and .source_package.name==$name and .source_package.version==$v' status.json >/dev/null
 "${fetch[@]}" "$api/build-chroot/list?build_id=$id" >chroot.json
 url=$repo/$chroot/$id-$name/
 jq -e --arg url "$url" --arg name "$chroot" '
     [.items[] | select(.name==$name and .result_url==$url and .state=="succeeded")] | length==1
 ' chroot.json >/dev/null
-echo '09612473936422a20ac218402142f6e40b903e42f78d6d9bc13c1812db435d50  expected/project.gpg' | sha256sum -c --strict -
+echo 'c3742be2b36c60c113ae096789d17ee458a21ea38bcf49ae1fd022fe6cd0d06d  expected/project.gpg' | sha256sum -c --strict -
 rpmkeys --dbpath "$PWD/trust" --import expected/project.gpg
 rpmq=(rpm --dbpath "$PWD/trust" -qp)
 for file in "$name-$evr.src.rpm" "$rpmfile"; do
     "${fetch[@]}" "$url$file" -o "$file"
     rpmkeys --dbpath "$PWD/trust" --checksig --verbose "$file" >"$file.signature"
-    [[ $(grep -Fc 'key fingerprint: 2204a661ea630a5303500085538797e72a3e4eca: OK' "$file.signature") == 2 ]]
+    [[ $(grep -Fc 'key fingerprint: f16290e5387ae26b559583fb3cd338352ebb7b4a: OK' "$file.signature") == 2 ]]
     grep -Fq 'Payload SHA256 digest: OK' "$file.signature"
     [[ $("${rpmq[@]}" --qf '%{NAME}-%{VERSION}-%{RELEASE}' "$file") == "$name-$evr" ]]
     if [[ $file == *.src.rpm ]]; then
@@ -75,7 +75,7 @@ checksum=$(xmllint --nonet --xpath "string($match)" primary.xml)
 [[ $checksum =~ ^[a-f0-9]{64}$ ]]
 echo "$checksum  $rpmfile" | sha256sum --strict -c -
 mkdir delivery
-mv *.rpm *.signature status.json chroot.json repomd.xml "root/$dir/SHA256SUMS" delivery/
+mv ./*.rpm ./*.signature status.json chroot.json repomd.xml "root/$dir/SHA256SUMS" delivery/
 printf '%s%s\n' "$url" "$rpmfile" >delivery/url
 mv -T delivery ../verified
 printf 'Verified signed deployment control %s for kernel build %s\n' "$id" "$kid"
