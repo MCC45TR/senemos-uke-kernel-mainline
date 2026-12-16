@@ -110,7 +110,7 @@ shared_boot_confirm_layout() {
 }
 
 shared_boot_select() {
-    "$selector" route "$state_id" "$@"
+    "$selector" route-registered "$state_id" "$@"
 }
 
 shared_boot_publish() {

@@ -22,6 +22,28 @@ Each readiness argument is `0` or `1`. The coordinator must derive readiness fro
 
 On the two-system path, menu mode uses the early framebuffer with volume and short power keys from the native input devices. Cover mode reads the Uke lid switch without opening the display. An unavailable or ambiguous lid state uses the configured default. Menu mode falls back to its initial selection when input or the framebuffer is unavailable.
 
+## Select a system for the next normal boot
+
+The privileged power menu can request a single Android or Fedora boot using
+`next STATE_UUID GENERATION android|fedora|cancel`. Read the current preference
+generation from the registered installation. The selector requires a stable
+shared update journal matching the running kernel release. This command
+does not reboot the device or alter A/B slots. Cancellation is also available
+while the release is changing.
+
+The initramfs calls `route-registered STATE_UUID FEDORA_READY ANDROID_READY RESCUE_READY`
+after independently probing both systems. This consumes any outstanding
+request before the selected operating system takes ownership. A missing
+target, changed installation, changed preference or changed update journal
+discards the request. The coordinator's normal layout probe is allowed.
+Inspection, preview and legacy single-system routes do not consume requests.
+Remember-last-successful still applies when enabled.
+
+The optional request occupies one 4096-byte block at offset 512 KiB in
+`uke_boot_state`. A failed write cannot restore a different preference or
+replace a trial record. Power loss can lose a request. A durable clear must
+complete before the requested route is printed.
+
 ## State and host interfaces
 
 The state device must be the 4 MiB `uke_boot_state` GPT partition on the Uke UFS controller. Its GPT PARTUUID identifies the installation. Format version 1 stores two 4096-byte records at offsets 0 and 1 MiB. Each contains the PARTUUID, generation, mode, preferences, verified layout probe count and a CRC. The writer holds an exclusive device lock, updates the older copy and synchronizes and verifies it. The reader selects the newest valid record and rejects conflicting records with the same generation.

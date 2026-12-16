@@ -216,4 +216,58 @@ inline Update save(int fd, Update update) {
     return update;
 }
 
+// A request is deliberately single-copy. A torn or lost request must never
+// resurrect a previous choice. Preference and slot journals keep their v1 ABI.
+constexpr off_t request_offset = second_record / 2;
+static_assert(request_offset >= static_cast<off_t>(Record{}.size()) &&
+              request_offset + Record{}.size() < second_record);
+
+inline Record request_record(const State &settings, const Update &update, Target target) {
+    auto bytes = uke::boot_selector::encode(settings);
+    constexpr std::array<std::uint8_t, 8> magic{'U','K','E','N','E','X','T',1};
+    std::copy(magic.begin(), magic.end(), bytes.begin());
+    bytes[128] = static_cast<std::uint8_t>(target);
+    put(bytes, 136, 8, update.generation);
+    write_cohort(bytes, 144, update.accepted);
+    put(bytes, checksum_offset, 4, checksum(bytes));
+    return bytes;
+}
+
+// The caller holds the exclusive device lock for all journal operations.
+inline void set_request(int fd, const State &settings, std::uint64_t expected,
+                        Target target, std::string_view release) {
+    require(settings.registration.valid(settings.installation) && settings.epoch != InstallId{} &&
+            settings.generation == expected, "Invalid or stale boot request");
+    if (target == Target::none) {
+        write_record(fd, request_offset, {});
+        return;
+    }
+    const auto current = read(fd, settings.epoch);
+    require(os(target) && current && current->update.phase == Phase::stable &&
+            current->update.accepted.release == release, "A stable running shared release is required");
+    write_record(fd, request_offset, request_record(settings, current->update, target));
+}
+
+inline std::optional<Target> take_request(int fd, State settings, const Layout &layout,
+                                          std::string_view release) {
+    const auto bytes = read_record(fd, request_offset);
+    if (bytes == Record{}) return std::nullopt;
+    // Verify durable removal before returning a target, including on fallback.
+    write_record(fd, request_offset, {});
+    const auto target = static_cast<Target>(bytes[128]);
+    if (!layout.android || !layout.fedora || !os(target) ||
+        !settings.registration.valid(settings.installation) || settings.epoch == InstallId{} ||
+        get(bytes, checksum_offset, 4) != checksum(bytes)) return std::nullopt;
+    const auto current = read(fd, settings.epoch);
+    if (!current || current->update.phase != Phase::stable ||
+        current->update.accepted.release != release) return std::nullopt;
+    // Only the coordinator's single probe increment may intervene.
+    if (settings.probes && settings.generation > 1 && get(bytes, 8, 8) == settings.generation - 1) {
+        --settings.probes;
+        --settings.generation;
+    }
+    if (bytes != request_record(settings, current->update, target)) return std::nullopt;
+    return target;
+}
+
 } // namespace uke::boot_selector::ab

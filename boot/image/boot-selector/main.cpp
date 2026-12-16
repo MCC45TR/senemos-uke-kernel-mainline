@@ -237,6 +237,8 @@ constexpr char usage[] =
     "uke-boot-selector configure PARTUUID menu|cover fedora|android SECONDS REMEMBER CLOSED_TARGET\n"
     "uke-boot-selector publish PARTUUID\n"
     "uke-boot-selector configure-active GENERATION menu|cover fedora|android SECONDS REMEMBER CLOSED_TARGET\n"
+    "uke-boot-selector next PARTUUID GENERATION fedora|android|cancel\n"
+    "uke-boot-selector route-registered PARTUUID FEDORA_READY ANDROID_READY RESCUE_READY\n"
     "uke-boot-selector probe-confirmed PARTUUID\n"
     "uke-boot-selector normal-boot\n"
     "uke-boot-selector record-fedora\n"
@@ -430,7 +432,9 @@ int main(int argc, char **argv) {
         if (argc < 3) throw std::invalid_argument(usage);
         const std::string_view command(argv[1]);
         const bool preview = command == "decide" && argc == 7;
-        const bool route = command == "route";
+        const bool registered = command == "route-registered";
+        const bool route = command == "route" || registered;
+        const bool next = command == "next" && argc == 5;
         const bool interactive = (command == "choose" || route) && argc == 6;
         const bool decide = preview || interactive;
         const bool inspect = command == "inspect" && argc == 3;
@@ -443,7 +447,7 @@ int main(int argc, char **argv) {
         const bool probe = command == "probe-confirmed" && argc == 3;
         const bool confirmed = command == "boot-confirmed" && argc == 4;
         const auto journal = journal_command(command, argc);
-        if (!(decide || inspect || initialize || register_layout || registration ||
+        if (!(decide || next || inspect || initialize || register_layout || registration ||
               configure || active || publish || probe || confirmed || journal))
             throw std::invalid_argument(usage);
 
@@ -459,7 +463,7 @@ int main(int argc, char **argv) {
             }
             // Existing single-OS callers need neither the state partition nor
             // evdev or display initialization.
-            if (!layout.fedora || !layout.android)
+            if (!registered && (!layout.fedora || !layout.android))
                 return print_choice(select(layout, State{}, lid), route);
         }
         if (geteuid() != 0) throw std::runtime_error("Root privileges are required");
@@ -472,7 +476,7 @@ int main(int argc, char **argv) {
             std::nullopt);
         const auto partuuid = active ? active_partition(read_status(runtime->fd), boot) : std::string(argv[2]);
         const auto installation = parse_id(partuuid);
-        const bool write = !(decide || inspect || registration || journal == Journal::inspect);
+        const bool write = registered || !(decide || inspect || registration || journal == Journal::inspect);
         const auto link = fs::path("/dev/disk/by-partuuid") / partuuid;
         const auto device_path = fs::canonical(link);
         if (device_path.parent_path() != "/dev")
@@ -484,6 +488,20 @@ int main(int argc, char **argv) {
         State state{};
         state.installation = installation;
         if (current) state = current->state;
+        if (registered || next) {
+            if (!current || !state.registration.valid(installation) || !normal_boot())
+                throw std::runtime_error("A registered normal boot is required");
+            utsname kernel{};
+            if (uname(&kernel) < 0) throw std::runtime_error("Cannot read the running release");
+            if (next) {
+                const auto target = std::string_view(argv[4]) == "cancel" ? Target::none : target_argument(argv[4]);
+                ab::set_request(device.fd, state, generation_argument(argv[3]), target, kernel.release);
+                std::cout << target_name(target) << '\n';
+                return 0;
+            }
+            if (const auto target = ab::take_request(device.fd, state, layout, kernel.release))
+                return print_choice({*target, false, 0}, true);
+        }
         if (decide) return print_choice(interactive ? choose(layout, state) : select(layout, state, lid), route);
         if (!initialize && !register_layout && !current)
             throw std::runtime_error("Boot selector state needs initialization");
