@@ -631,6 +631,21 @@ SystemdAndroid systemd_manifest(std::string_view input)
     return {release, payload_info(compressed, expanded, payload_line), vbmeta_bytes, avb.sha256};
 }
 
+// AVB header integers are big-endian. This is an extra refusal gate on
+// the actual slot, independent of the child pin and bootloader verification.
+void check_avb_policy(int fd)
+{
+    const auto header = read_at<256>(fd, 0);
+    const auto word = [&](unsigned pos) {
+        return (std::uint32_t(header[pos]) << 24) | (std::uint32_t(header[pos + 1]) << 16) |
+               (std::uint32_t(header[pos + 2]) << 8) | std::uint32_t(header[pos + 3]);
+    };
+    if (std::memcmp(header.data(), "AVB0", 4) || word(28) == 0 || word(28) > 6)
+        throw std::runtime_error("missing or unsupported Android AVB signing algorithm");
+    if (word(120) != 0)
+        throw std::runtime_error("Android AVB verification flags must be zero");
+}
+
 void verify_vbmeta(int fd, const SystemdAndroid& manifest)
 {
     std::array<unsigned char, 8192> data{};
@@ -873,7 +888,9 @@ void systemd_android(int argc, char** argv)
     check_shared_handoff(cmdline);
     const auto slot = android_slot(cmdline, read_boot_parameter_file("/proc/bootconfig", true));
     const auto avb_label = "vbmeta_system" + slot;
-    const std::array<std::string_view, 6> labels{"linux", "userdata", "metadata", "super", "persist", avb_label};
+    const auto root_label = "vbmeta" + slot;
+    const std::array<std::string_view, 7> labels{
+        "linux", "userdata", "metadata", "super", "persist", avb_label, root_label};
     std::array<Partition, labels.size()> partitions;
     if (!find_partitions("/sys", labels, partitions))
         throw std::runtime_error("required shared Android storage is unavailable");
@@ -887,6 +904,9 @@ void systemd_android(int argc, char** argv)
         const File metadata{open_partition(partitions[2], "/dev")};
         const File super{open_partition(partitions[3], "/dev")};
         const File avb{open_partition(partitions[5], "/dev")};
+        const File root_avb{open_partition(partitions[6], "/dev")};
+        check_avb_policy(root_avb.fd);
+        check_avb_policy(avb.fd);
         check_android_filesystems(linux.fd, userdata.fd, metadata.fd);
         constexpr std::array<unsigned char, 4> lp_geometry{0x67, 0x44, 0x6c, 0x61};
         if (read_at<4>(super.fd, 4096) != lp_geometry && read_at<4>(super.fd, 8192) != lp_geometry)
@@ -984,6 +1004,16 @@ int main(int argc, char** argv)
             systemd_android(argc, argv);
             return 0;
         }
+        if (argc == 4 && command == "--check-android-avb-policy") {
+            for (int i : {2, 3}) {
+                const File file{open(argv[i], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+                struct stat info {};
+                require(file.fd >= 0 && fstat(file.fd, &info) == 0, "open Android AVB input");
+                if (!S_ISREG(info.st_mode)) throw std::runtime_error("expected a regular AVB image");
+                check_avb_policy(file.fd);
+            }
+            return 0;
+        }
         if (argc == 5 && (command == "--verify-systemd-android" || command == "--verify-dualboot-android")) {
             const auto text = read_manifest(argv[2]);
             const auto manifest = systemd_manifest(text);
@@ -1050,8 +1080,9 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "Usage: %s --verify|--verify-aarch64 MANIFEST LINUX_PAYLOAD ANDROID_PAYLOAD\n"
                              "       %s --inspect-android|--android-trailer-offset PAYLOAD GZIP_BYTES ARCHIVE_BYTES SHA256\n"
                              "       %s --check-android-storage SYSFS LINUX USERDATA METADATA\n"
+                             "       %s --check-android-avb-policy VBMETA VBMETA_SYSTEM\n"
                              "       %s --verify-systemd-android|--verify-dualboot-android MANIFEST ANDROID_PAYLOAD VBMETA_SYSTEM\n",
-                     argv[0], argv[0], argv[0], argv[0]);
+                     argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "uke-boot-dispatch: %s\n", error.what());
