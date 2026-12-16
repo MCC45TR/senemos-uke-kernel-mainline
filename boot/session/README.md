@@ -43,3 +43,31 @@ c++ -static -std=c++20 -O2 -DUKE_BINDER_TEST_VM tests/session/binder-live.cpp \
   -o build/session/binder-vm
 bash tests/session/binder-vm.sh "$GEN_INIT_CPIO" build/session/binder-vm "$X86_KERNEL"
 ```
+
+## Wayland presentation
+
+Use `uke::session::Views` from the Qt 6 GUI thread in a trusted session
+frontend. Set quitOnLastWindowClosed to false and handle logout in the
+supervisor. `showDisplays()` creates an independent full-screen surface
+per output. `showTask()` switches to windowed presentation and reuses the
+window for an existing task. Switching presentation retires all routes
+from the previous mode. The Android producer retains task ownership.
+
+Each configure callback supplies a surface ID, revision, optional task
+ID, compositor output name, pixel extent, scale and refresh rate.
+Return the complete descriptor with a public RGB32 image to `submit()`.
+Drop frames on refusal and request a new frame when the route is ready.
+On retire, stop producing frames for that ID. A close request must go
+to the task owner before calling `removeTask()`. Queue these changes
+outside the callback. Call `clear()` on revocation and before logout.
+
+This is a CPU copy path for public frames. It cannot display protected
+content. The producer must exclude it before exporting any pixels.
+Compositor names are local to the session. An Android display adapter,
+persistent connector identity, task export, input and explicit GPU
+synchronization remain separate integration work.
+
+Run `bash tests/session/wayland-live.sh` on a PC with Qt 6 development
+files, KWin Wayland, kscreen-doctor and dbus-run-session. It creates
+an isolated virtual compositor with two outputs. No Android image,
+display manager registration or change to the active desktop is required.
