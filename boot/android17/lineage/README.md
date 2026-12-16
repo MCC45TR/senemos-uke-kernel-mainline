@@ -101,6 +101,13 @@ before syncing or sharing artifacts.
 ./host.sh build "$HOME/android-uke"
 ```
 
+Sync uses two parallel jobs and retries transient fetch failures. After
+an interrupted sync, rerun the sync command in the same checkout. It
+reuses downloaded objects and skips fetching pinned commits already
+available locally. After a successful sync, resume an interrupted build
+with the build command. Keep the resolved manifest and output directory
+together. The build checks the manifest again before invoking Soong.
+
 The output directory is `out/uke-framework/target/product/uke`.
 The build checks the resolved Soong product before compilation.
 Inspect `framework.sha256` and `graphics.sha256` locally. The latter

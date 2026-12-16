@@ -59,7 +59,12 @@ if [[ $action == sync || $action == build ]]; then
 fi
 case "$action" in
     probe) repo sync --no-manifest-update -c --fail-fast --no-clone-bundle -j2 device/xiaomi/uke device/xiaomi/sm8635-common ;;
-    sync) repo sync --no-manifest-update -c --fail-fast --no-clone-bundle -j8 ;;
+    sync)
+        # Partial clones also fetch objects during checkout. Bound both
+        # phases on hosts that share an anonymous Git service quota.
+        repo sync --no-manifest-update -c --fail-fast --no-clone-bundle \
+            --optimized-fetch --retry-fetches=5 -j2
+        ;;
 esac
 verify_repo
 while read -r path revision; do
