@@ -30,6 +30,15 @@ minigbm_files() {
     start vendor.graphics.allocator
     exec u:r:shell:s0 shell shell graphics -- /system/bin/sh -c "exec /system_ext/bin/uke-allocator-client"
 RC
+        if (( composer_test )); then
+            minigbm_input composer-client
+            install -m755 "$minigbm/composer-client" system_ext.fs/bin/uke-composer-client
+            echo 'system_file /bin/uke-composer-client' >> system_ext.labels
+            cat >> system_ext.fs/etc/init/checkpoint.rc <<'RC'
+    exec u:r:shell:s0 shell shell graphics -- /system/bin/sh -c "exec /system_ext/bin/uke-composer-client"
+    start surfaceflinger
+RC
+        fi
         return
     fi
     [[ $part == vendor ]] || return 0
@@ -67,6 +76,39 @@ RC
         echo "$type /$path" >> vendor.labels
     done
     printf '\nro.hardware.gralloc=minigbm\n' >> vendor.fs/build.prop
+    if (( composer_test )); then composer_files; fi
+}
+
+composer_files() {
+    local lib path sum mode type
+    for lib in android.hardware.drm.common-V1-ndk android.hardware.graphics.allocator-V2-ndk \
+               android.hardware.graphics.allocator@{2,3,4}.0 android.hardware.graphics.mapper@{2.0,2.1,3.0} libui; do
+        path=vendor/lib64/$lib.so
+        read -r sum type < <(awk -F '\t' -v p="$path" '$4==p {print $1,$3}' "$repo/tests/boot-dispatch/android17-vm-graphics.tsv")
+        check "$inputs/graphics/$path" "$sum"
+        install -m644 "$inputs/graphics/$path" "vendor.fs/lib64/"
+        echo "$type /lib64/$lib.so" >> vendor.labels
+    done
+    while IFS=$'\t' read -r sum mode type path; do
+        [[ $path =~ ^(lib64|bin/hw|etc/init|etc/vintf/manifest)/[a-zA-Z0-9_][a-zA-Z0-9_.-]+$ ]]
+        check "$minigbm/$path" "$sum"
+        install -Dm"$mode" "$minigbm/$path" "vendor.fs/$path"
+        echo "$type /$path" >> vendor.labels
+    done < "$repo/tests/boot-dispatch/android17-vm-composer.tsv"
+}
+
+check_composer() {
+    local server client sf name=android.hardware.graphics.composer3.IComposer/default
+    server=$(grep -F "started service 'vendor.hwcomposer-3' has pid " normalized | awk '{print $NF}') || return 1
+    sf=$(grep -F "started service 'surfaceflinger' has pid " normalized | awk '{print $NF}') || return 1
+    client=$(sed -nE 's/^.*SVC_EXEC service .*uke-composer-client.* pid ([0-9]+) [(]uid 2000 gid 2000[+]1 context u:r:shell:s0[)] started.*$/\1/p' normalized) || return 1
+    [[ $server =~ ^[1-9][0-9]*$ && $client =~ ^[1-9][0-9]*$ && $sf =~ ^[1-9][0-9]*$ ]] || return 1
+    [[ $server != "$client" && $sf != "$server" && $sf != "$client" ]] || return 1
+    grep -Fq "Caller(pid=$server,uid=1000,sid=u:r:hal_graphics_composer_default:s0) Found $name in device VINTF manifest." normalized || return 1
+    grep -Fq "Caller(pid=$client,uid=2000,sid=u:r:shell:s0) Found $name in device VINTF manifest." normalized || return 1
+    grep -Eq "Service 'exec [0-9]+ .*uke-composer-client[)]' [(]pid $client[)] exited with status 0 waiting" normalized || return 1
+    if grep -Eq "Service '(vendor[.]hwcomposer-3|surfaceflinger)' [(]pid |CANNOT LINK EXECUTABLE|avc: +denied.*(hal_graphics_composer|surfaceflinger|uke-composer|pid=$client )|Fatal signal.*(composer|surfaceflinger)|starting service 'vendor[.]qti[.]hardware[.]display[.]composer'" normalized; then return 1; fi
+    echo 'composer: remote DRM IComposer V5 answered a capability query. SurfaceFlinger started. No composition proof.'
 }
 
 check_minigbm() {

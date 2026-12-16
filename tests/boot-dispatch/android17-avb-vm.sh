@@ -181,6 +181,9 @@ policy_files() {
             [[ $path != */.. && $path != */. && $label =~ ^[a-z0-9_]+$ && $perm =~ ^06(44|00)$ ]]
             check "$inputs/services/$path" "$sum"
             if [[ -n $minigbm ]]; then
+                if (( composer_test )) && [[ $path == vendor/etc/vintf/manifest/vendor.qti.hardware.display.composer-service.xml ]]; then
+                    continue
+                fi
                 case $path in
                     vendor/etc/vintf/manifest/vendor.qti.hardware.display.allocator-service.xml|\
                     vendor/etc/vintf/manifest/android.hardware.graphics.mapper-impl-qti-display.xml) continue ;;
@@ -227,7 +230,7 @@ label_fixture() {
             if [[ $part == vendor ]]; then gid=2000; fi
             if [[ $path == /bin || $path == /bin/hw ]]; then mode=0751; gid=2000; fi
         elif [[ $path == /bin/hw/* || $path == /bin/hwservicemanager || $path == /bin/qseecomd ||
-                $path == /bin/uke-allocator-client ||
+                $path == /bin/uke-allocator-client || $path == /bin/uke-composer-client ||
                 $path == /bin/vndservicemanager || $path == /bin/toolbox ]]; then
             mode=0755
             gid=2000
@@ -444,6 +447,7 @@ check_vm_data() {
     echo 'data: no-format mount requested, waiting for android.security.maintenance. No data mount or encryption proof.'
     if (( graphics_test )); then check_vm_graphics; fi
     if [[ -n $minigbm ]]; then check_minigbm; fi
+    if (( composer_test )); then check_composer; fi
 }
 
 check_vm_services() {

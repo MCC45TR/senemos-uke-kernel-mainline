@@ -12,6 +12,11 @@ data_test=0
 graphics_test=0
 tee_overlay=
 minigbm=
+composer_test=0
+if [[ ${1:-} == --local-composer ]]; then
+    composer_test=1
+    set -- --local-minigbm "${@:2}"
+fi
 if [[ ${1:-} == --local-minigbm ]]; then
     [[ $# == 12 ]] || exit 2
     minigbm=$(realpath -e -- "$4")
@@ -45,7 +50,7 @@ case ${1:-} in
         shift 3;;
 esac
 [[ $# == 8 ]] || {
-    echo "Usage: $0 [--signed|--system|--policy|--services|--local-{services,bootctl,ufs,data,graphics} LINUX OUTPUT|--local-{qtee,native,minigbm} LINUX OUTPUT OVERLAY] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
+    echo "Usage: $0 [--signed|--system|--policy|--services|--local-{services,bootctl,ufs,data,graphics} LINUX OUTPUT|--local-{qtee,native,minigbm,composer} LINUX OUTPUT OVERLAY] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
     exit 2
 }
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)

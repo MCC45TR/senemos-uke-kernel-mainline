@@ -4,8 +4,14 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
+composer=
+if [[ ${1:-} == --composer && $# == 8 ]]; then
+    composer=$(realpath -e -- "$2")
+    probe=$(realpath -e -- "$3")
+    shift 3
+fi
 if [[ $# != 5 ]]; then
-    echo "Usage: ${0##*/} ROM_POLICY_ROOT MINIGBM_SOURCE VENDOR CLIENT NEW_DIRECTORY" >&2
+    echo "Usage: ${0##*/} [--composer DRM_INPUTS COMPOSER_CLIENT] ROM_POLICY_ROOT MINIGBM_SOURCE VENDOR CLIENT NEW_DIRECTORY" >&2
     exit 2
 fi
 here=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -51,10 +57,20 @@ for path in bin/hw/android.hardware.graphics.allocator-service.minigbm \
     if [[ $path == bin/* ]]; then mode=0755; fi
     install -Dm"$mode" "$vendor/$path" "$path"
 done
-for file in client bin/hw/* lib64/*.so lib64/hw/*.so; do
+clients=(client)
+if [[ -n $composer ]]; then
+    while IFS=$'\t' read -r sum mode type path; do
+        [[ $path =~ ^(lib64|bin/hw|etc/init|etc/vintf/manifest)/[a-zA-Z0-9_][a-zA-Z0-9_.-]+$ ]]
+        install -Dm"$mode" "$composer/$path" "$path"
+        [[ $(sha256sum < "$path" | cut -d' ' -f1) == "$sum" ]] || { echo "Unexpected $path" >&2; exit 1; }
+    done < "$here/android17-vm-composer.tsv"
+    install -m755 "$probe" composer-client
+    clients+=(composer-client)
+fi
+for file in "${clients[@]}" bin/hw/* lib64/*.so lib64/hw/*.so; do
     readelf -hW "$file" | grep -Eq 'Machine: +AArch64$'
 done
-sha256sum client bin/hw/* lib64/*.so lib64/hw/*.so etc/init/* etc/vintf/manifest/* precompiled_sepolicy > SHA256SUMS
+sha256sum "${clients[@]}" bin/hw/* lib64/*.so lib64/hw/*.so etc/init/* etc/vintf/manifest/* precompiled_sepolicy > SHA256SUMS
 mv -Tn -- "$testroot" "$out"
 [[ ! -e $testroot ]]
 echo "Prepared disposable allocator VM inputs in $out"

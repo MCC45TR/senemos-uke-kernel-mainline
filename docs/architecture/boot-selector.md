@@ -682,6 +682,23 @@ adapter and Android init must both refuse that handoff.
   two 320×240 RGBA buffers, drops the original handles and reads back
   distinct patterns. This test stops short of SurfaceFlinger composition,
   encrypted data access and physical display operation.
+* `--local-composer LINUX_SOURCE SENEMOS_OUTPUT COMPOSER_STAGE` also
+  runs a DRM Composer service from the vendor partition. Use the five
+  pinned files from `android17-vm-composer.tsv` at the paths in its last
+  column under `DRM_INPUTS`. Build `android17-composer.cpp` for ARM64
+  with the frozen V5 composer3 NDK bindings, libbinder_ndk and libc++.
+
+  ```sh
+  tests/boot-dispatch/android17-prepare-minigbm.sh \
+      --composer "$DRM_INPUTS" "$COMPOSER_CLIENT" \
+      "$ROM_POLICY_ROOT" "$MINIGBM_SOURCE" "$VENDOR" "$CLIENT" "$COMPOSER_STAGE"
+  ```
+
+  The client checks the VINTF declaration, remote interface version,
+  hash, batched layer lifecycle and display configuration capabilities.
+  It leaves client creation to SurfaceFlinger. The VM checks its process
+  startup only. This fixture cannot qualify the production composer APEX,
+  frame presentation or a complete Android session.
 * `--local-native LINUX_SOURCE SENEMOS_OUTPUT NATIVE_INPUTS` uses both
   sets of private service inputs and the combined overlay. It includes
   the five firmware files and checks their image labels. The guest uses
