@@ -35,6 +35,35 @@ for pass in a b; do
     )
 done
 diff -qr "$work/a" "$work/b"
+display=$android/prepare-android17-display.sh
+for pass in a b; do
+    receipt=$work/$pass/android-ramdisk.json
+    "$display" "${runtime[0]}" "${runtime[1]}" "$receipt" "$(digest "$receipt")" "$work/display-$pass"
+    (
+        cd "$work/display-$pass"
+        sha256sum --check --strict --quiet SHA256SUMS
+        jq -e --arg release "${runtime[2]}" '
+            .release_id==$release and .source_evidence=="inspection" and .module_count==21
+        ' display.json >/dev/null
+        cmp "$android/uke-android17-display.rc" vendor/etc/init/uke-android17-display.rc
+        cd vendor_dlkm/lib/modules/uke-display
+        [[ $(find kernel -type f -name '*.ko' | wc -l) == 21 ]]
+        sed 's/\.zst$//' "$android/uke-android17-display.modules" | cmp - modules.load
+    )
+done
+diff -qr "$work/display-a" "$work/display-b"
+for edit in '.first_stage_module_names|=reverse' '.android_api=36' \
+        '.module_certificate_sha256=("0"*64)' '.module_inventory_sha256=("0"*64)' \
+        '.evidence_class="prelink"'; do
+    jq "$edit" "$receipt" > "$work/changed"
+    if "$display" "${runtime[0]}" "${runtime[1]}" "$work/changed" "$(digest "$work/changed")" \
+            "$work/rejected" > "$work/display.log" 2>&1; then
+        echo "Unexpected display input acceptance for $edit" >&2
+        exit 1
+    fi
+    [[ ! -e $work/rejected ]]
+done
+echo 'Reproducible display module preparation and rejection of mismatched cohorts passed.'
 reject() {
     local expected=$1
     shift

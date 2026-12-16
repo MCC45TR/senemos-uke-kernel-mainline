@@ -67,13 +67,17 @@ tee_vendor_files() {
 graphics_files() {
     local part=$1 sum perm label path dest
     case $part in
-        vendor) echo 'vendor_hal_file /lib64/hw' >> vendor.labels;;
+        vendor)
+            echo 'vendor_hal_file /lib64/hw' >> vendor.labels
+            install -m644 "$android/uke-android17-display.rc" vendor.fs/etc/init/
+            echo 'vendor_configs_file /etc/init/uke-android17-display.rc' >> vendor.labels;;
         odm) echo 'vendor_file /lib64' >> odm.labels;;
         *) return 0;;
     esac
     while read -r sum perm label path; do
         [[ $path == "$part/"* ]] || continue
-        [[ $path =~ ^(vendor|odm)/(lib64(/hw)?|bin/hw|etc/init)/[a-zA-Z0-9_@+.-]+$ ]]
+        [[ $path == vendor/bin/vndservicemanager || $path == vendor/bin/toolbox ||
+           $path =~ ^(vendor|odm)/(lib64(/hw)?|bin/hw|etc/init)/[a-zA-Z0-9_@+.-]+$ ]]
         [[ $path != */.. && $path != */. && $label =~ ^[a-z0-9_]+$ && $perm =~ ^0(644|755)$ ]]
         dest=$part.fs/${path#*/}
         [[ ! -e $dest ]]
@@ -102,6 +106,9 @@ hardware_manager_files() {
 policy_files() {
     local part=$1 sum label path root=system_file etc=system_file
     case $part in
+        vendor_dlkm)
+            if (( graphics_test )); then local_display_modules; fi
+            return;;
         vendor|odm) root=vendor_file; etc=vendor_configs_file;;
         product|system_ext) ;;
         *) return 0;;
@@ -174,7 +181,8 @@ label_fixture() {
             mode=0755
             if [[ $part == vendor ]]; then gid=2000; fi
             if [[ $path == /bin || $path == /bin/hw ]]; then mode=0751; gid=2000; fi
-        elif [[ $path == /bin/hw/* || $path == /bin/hwservicemanager || $path == /bin/qseecomd ]]; then
+        elif [[ $path == /bin/hw/* || $path == /bin/hwservicemanager || $path == /bin/qseecomd ||
+                $path == /bin/vndservicemanager || $path == /bin/toolbox ]]; then
             mode=0755
             gid=2000
         elif [[ $path == */build.prop ]]; then
@@ -312,19 +320,47 @@ check_vm_bootctl() {
 # A manifest lookup comes before registration. Check the calling domain
 # and PID without treating this early probe as a usable display.
 check_vm_graphics() {
-    local service pid allocator
+    local service pid allocator loader composer
     local -A seen=()
-    for service in vendor.qti.hardware.display.allocator vendor.qti.hardware.display.composer surfaceflinger; do
+    for service in vndservicemanager vendor.uke-display-modules vendor.qti.hardware.display.allocator \
+            vendor.qti.hardware.display.composer surfaceflinger; do
         pid=$(grep -F "started service '$service' has pid " normalized | awk '{print $NF}') || return 1
         [[ $pid =~ ^[1-9][0-9]*$ && ! -v seen[$pid] ]] || return 1
         seen[$pid]=1
-        if [[ $service == *.allocator ]]; then allocator=$pid; fi
+        case $service in
+            vendor.uke-display-modules) loader=$pid; continue;;
+            *.allocator) allocator=$pid;;
+            *.composer) composer=$pid;;
+        esac
         if grep -Fq "Service '$service' (pid $pid)" normalized; then return 1; fi
     done
+    # A successful init exec_start alone says nothing about modprobe's exit.
+    # Require the signed load order between its own start and completion.
+    local name=vendor.uke-display-modules
+    awk -v start="SVC_EXEC service '$name' pid $loader " \
+        -v finish="Service '$name' (pid $loader) exited with status 0 waiting" '
+        /vndservicemanager: Starting sm instance on \/dev\/vndbinder$/ { manager++ }
+        index($0,start) {
+            if (state || !index($0,"context u:r:vendor_modprobe:s0")) exit 1
+            state=1
+        }
+        /modprobe: Loaded kernel module / {
+            if (state!=1 || !sub(/^.*modprobe: Loaded kernel module \/vendor_dlkm\/lib\/modules\/uke-display\//,"")) exit 1
+            print
+        }
+        index($0,finish) { if (state!=1) exit 1; state=2 }
+        /init: .*started service .*vendor[.]qti[.]hardware[.]display[.](allocator|composer).* has pid / {
+            if (state!=2 || manager!=1) exit 1
+            started++
+        }
+        END { if (state!=2 || manager!=1 || started!=2) exit 1 }
+    ' normalized > display.loaded || return 1
+    sed 's/\.zst$//' "$android/uke-android17-display.modules" | cmp - display.loaded || return 1
+    if grep -Eq "binder: $composer:[0-9]+ (cannot find target node|transaction .*failed)" normalized; then return 1; fi
     grep -Fq "Caller(pid=$allocator,uid=1000,sid=u:r:hal_graphics_allocator_default:s0) Found android.hardware.graphics.allocator.IAllocator/default in device VINTF manifest." normalized || return 1
-    if grep -Eq 'CANNOT LINK EXECUTABLE|avc: +denied.*(hal_graphics_|surfaceflinger)|Fatal signal.*(allocator|composer|surfaceflinger)' normalized; then return 1; fi
+    if grep -Eq 'CANNOT LINK EXECUTABLE|avc: +denied.*(hal_graphics_|surfaceflinger|vendor_modprobe|vndservicemanager)|Fatal signal.*(allocator|composer|surfaceflinger|vndservicemanager)|Unknown symbol|module verification failed' normalized; then return 1; fi
     [[ $(grep -Fc 'Waited one second for android.security.maintenance ' normalized) -ge 8 ]] || return 1
-    echo 'graphics: three init starts and the allocator VINTF lookup observed. No proof of registration or scanout.'
+    echo 'graphics: vendor Binder started, 21 display modules loaded, three graphics processes and allocator VINTF lookup observed. No registration or scanout proof.'
 }
 
 # Check the real late-mount request and its unresolved Binder dependency.

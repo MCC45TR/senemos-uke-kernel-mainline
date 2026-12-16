@@ -4,10 +4,9 @@
 [[ ${BASH_SOURCE[0]} != "$0" && $PWD == /dev/shm/uke-init-vm.* && $PWD == "$work" ]] || exit 2
 
 prepare_local_guest() {
-    local path module file item
+    local item
     release=7.3.8-uke-local
     local prefix=lib/modules/$release
-    local -a files=()
     bash "$repo/tools/boot/audit-android-kernel.sh" "$linux_source" "$development" both
     (cd "$development" && sha256sum --strict --quiet -c SHA256SUMS)
     for item in 'CONFIG_INITRAMFS_SOURCE=""' '# CONFIG_INITRAMFS_FORCE is not set' \
@@ -25,22 +24,8 @@ prepare_local_guest() {
     check guest "$(awk '$2=="Image" {print $1}' "$development/SHA256SUMS")"
     sed -n 's/^\(kernel\/.*\.ko\)\.zst$/\1/p' "$android/uke-android17.modules" > selected
     [[ $(sort -u selected | wc -l) == 35 ]]
-    while read -r module; do
-        [[ $module =~ ^kernel/([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.ko$ ]]
-        files+=("$prefix/$module")
-    done < selected
-    mkdir local
-    tar -C local --zstd -xf "$development/modules.tar.zst" --no-same-owner --no-same-permissions -- "${files[@]}"
     openssl x509 -inform DER -in "$development/signing_key.x509" -out cert.pem
-    for path in "${files[@]}"; do
-        file=local/$path
-        [[ -f $file && ! -L $file && $(modinfo -F vermagic "$file") == "$release "* ]]
-        perl "$linux_source/scripts/extract-module-sig.pl" -0 "$file" >body 2>extract.log
-        perl "$linux_source/scripts/extract-module-sig.pl" -s "$file" >signature.der 2>>extract.log
-        openssl cms -verify -binary -inform DER -in signature.der -content body \
-            -certfile cert.pem -nointern -noverify -out /dev/null 2>verify.log
-    done
-    depmod -b local "$release" 2>depmod.log
+    verified_local_modules selected local
     mkdir -p "initrd/$prefix"
     mv "local/$prefix/kernel" "initrd/$prefix/"
     cp selected "initrd/$prefix/modules.load"
@@ -53,4 +38,41 @@ prepare_local_guest() {
     check generic/first-stage.cpio.gz 26d1b5c4b01f4de28ab74ab843a1eeac0f33ac59d292648fd401df9594585fa6
     cat generic/first-stage.cpio.gz local.gz bootstrap.gz > ramdisk
     sha256sum guest launcher ramdisk > hashes
+}
+
+verified_local_modules() {
+    local list=$1 root=$2 prefix=lib/modules/$release path module file
+    local -a files=()
+    while read -r module; do
+        [[ $module =~ ^kernel/([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.ko$ ]]
+        files+=("$prefix/$module")
+    done < "$list"
+    mkdir "$root"
+    tar -C "$root" --zstd -xf "$development/modules.tar.zst" --no-same-owner --no-same-permissions -- "${files[@]}"
+    for path in "${files[@]}"; do
+        file=$root/$path
+        [[ -f $file && ! -L $file && $(modinfo -F vermagic "$file") == "$release "* ]]
+        perl "$linux_source/scripts/extract-module-sig.pl" -0 "$file" >body 2>extract.log
+        perl "$linux_source/scripts/extract-module-sig.pl" -s "$file" >signature.der 2>>extract.log
+        openssl cms -verify -binary -inform DER -in signature.der -content body \
+            -certfile cert.pem -nointern -noverify -out /dev/null 2>verify.log
+    done
+    depmod -b "$root" "$release" 2>"$root.depmod.log"
+}
+
+local_display_modules() {
+    local prefix=lib/modules/$release target=vendor_dlkm.fs/lib/modules/uke-display
+    sed 's/\.zst$//' "$android/uke-android17-display.modules" > display.load
+    [[ $(sort -u display.load | wc -l) == 21 && $(cat selected display.load | sort -u | wc -l) == 56 ]]
+    verified_local_modules display.load display
+    mkdir -p "$target"
+    mv "display/$prefix/kernel" "$target/"
+    cp display.load "$target/modules.load"
+    cp "display/$prefix/modules.dep" "$target/"
+    touch "$target"/modules.{alias,blocklist,options,softdep,preloaded}
+    [[ $(wc -l < "$target/modules.dep") == 21 ]]
+    find vendor_dlkm.fs -type d -exec chmod 0755 {} +
+    find vendor_dlkm.fs -type f -exec chmod 0644 {} +
+    echo 'vendor_file /' > vendor_dlkm.labels
+    find vendor_dlkm.fs -mindepth 1 -printf 'vendor_file /%P\n' | sort >> vendor_dlkm.labels
 }

@@ -358,6 +358,31 @@ Use `UKE_SHARED_ANDROID_FRAGMENT` and `UKE_SHARED_ANDROID_FRAGMENT_SHA256`
 boot recipe. Do not combine a prebuilt fragment with the Axion source
 producer or a different module build.
 
+### Prepare the Uke Android 17 display modules
+
+Use the same kernel tree and extracted signed core as the first-stage
+producer. Pin the first-stage receipt independently. Run on the PC.
+
+```sh
+boot/initramfs/android/prepare-android17-display.sh \
+  "$KERNEL_TREE" "$CORE_ROOT" "$ANDROID_RAMDISK_JSON" "$RECEIPT_SHA256" "$NEW_DISPLAY_INPUTS"
+```
+
+Check SHA256SUMS and the source evidence class in display.json.
+Inspection outputs are for offline development only. The result contains
+21 signed modules under `vendor_dlkm/lib/modules/uke-display` and an
+Android init file under `vendor/etc/init`. Preserve these paths, the
+product's file contexts and root ownership. Install directories as 0755
+and files as 0644. Keep the signed module bytes intact.
+
+Use this input set only with a matching Senemos kernel, DT, firmware
+and a product providing the vendor toolbox modprobe applet and its
+existing vendor_modprobe domain. The post-fs service owns this load
+list. Exclude duplicate loaders and incompatible stock kernel modules.
+Keep other product module lists separate. Rebuild and verify both logical
+images and the AVB chain before considering device use. Driver loading
+alone cannot establish hardware binding or graphics HAL compatibility.
+
 ### Prepare the Uke Android 17 QTEE inputs
 
 Use the August 2026 Evolution X 12.1 Uke profile only for offline
@@ -493,13 +518,16 @@ adapter and Android init must both refuse that handoff.
   exit and an unresolved maintenance lookup on a guest without secure
   hardware. A pass establishes only this failure path.
 * `--local-graphics LINUX_SOURCE SENEMOS_OUTPUT` extends
-  `--local-data` with the original allocator, composer, mapper and
-  associated vendor and ODM libraries. Supply the pinned files in
+  `--local-data` with the original vendor service manager, toolbox,
+  allocator, composer, mapper and associated vendor and ODM libraries.
+  Supply the pinned files in
   `tests/boot-dispatch/android17-vm-graphics.tsv` under
   `$ROM_INPUTS/graphics/<path from column 4>`. The disposable guest
-  requests the two Qualcomm services and SurfaceFlinger at late-fs
-  before the unresolved data mount. This checks their distinct init
-  process IDs and an allocator manifest lookup in the expected domain.
+  loads the 21 signed local display modules from vendor_dlkm at post-fs.
+  It checks the exact order and loader exit status, then requests
+  the two Qualcomm services and SurfaceFlinger at late-fs before the
+  unresolved data mount. It checks their distinct init process IDs,
+  vendor Binder startup and an allocator lookup in the expected domain.
   It cannot establish a successful Binder registration, normal service
   order, a rendered frame or any physical display functionality.
 
