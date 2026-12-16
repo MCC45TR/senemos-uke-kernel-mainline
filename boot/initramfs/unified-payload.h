@@ -37,6 +37,8 @@ struct Entry {
 
 enum class Archive { linux, android };
 
+std::string payload_sha256(std::span<const unsigned char> bytes);
+void verify_payload(const char* path, const Payload& expected);
 // Entry views remain valid while the caller keeps the archive buffer alive.
 std::vector<unsigned char> load_payload(const char* path, const Payload& expected);
 std::vector<Entry> inspect_archive(std::span<const unsigned char> archive, std::uint16_t machine,

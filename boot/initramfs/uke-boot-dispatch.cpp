@@ -139,13 +139,14 @@ Manifest parse_manifest(std::string_view manifest)
     return {release, linux_profile, android_profile};
 }
 
-std::string read_manifest(const char* path)
+std::string read_manifest(const char* path, bool trusted = false)
 {
     File file{open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
     require(file.fd >= 0, "open payload manifest");
     struct stat info {};
     require(fstat(file.fd, &info) == 0, "stat payload manifest");
-    if (!S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size > 512)
+    if (!S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size > 512 ||
+        (trusted && (info.st_uid != 0 || info.st_gid != 0 || (info.st_mode & 07777) != 0400)))
         throw std::runtime_error("invalid payload manifest size");
     std::string text(static_cast<std::size_t>(info.st_size), '\0');
     const auto count = read(file.fd, text.data(), text.size());
@@ -322,9 +323,10 @@ unsigned long long read_sysfs_number(const std::string& path)
 }
 
 // Linux uses the same fitted controller path in its root guard.
-bool find_partitions(std::string_view sysfs, AndroidPartitions& partitions)
+template<std::size_t N>
+bool find_partitions(std::string_view sysfs, const std::array<std::string_view, N>& labels,
+                     std::array<Partition, N>& partitions)
 {
-    const auto& labels = android_partition_labels;
     const std::string blocks = std::string(sysfs) + "/class/block/";
     const auto close_directory = [](DIR* dir) { closedir(dir); };
     std::unique_ptr<DIR, decltype(close_directory)> directory(opendir(blocks.c_str()), close_directory);
@@ -369,7 +371,7 @@ bool find_partitions(std::string_view sysfs, AndroidPartitions& partitions)
     });
 }
 
-void check_partition_ranges(const AndroidPartitions& partitions)
+void check_partition_ranges(std::span<const Partition> partitions)
 {
     for (std::size_t i = 0; i < partitions.size(); ++i) {
         const auto& left = partitions[i];
@@ -423,9 +425,9 @@ void check_android_filesystems(int linux_fd, int userdata_fd, int metadata_fd)
         throw std::runtime_error("metadata is missing the required F2FS filesystem signature");
 }
 
-int open_partition(const Partition& partition)
+int open_partition(const Partition& partition, const char* dev = input_mount)
 {
-    const std::string path = std::string(input_mount) + "/" + partition.name;
+    const std::string path = std::string(dev) + "/" + partition.name;
     File file{open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
     require(file.fd >= 0, "open partition read-only");
     struct stat status {};
@@ -435,9 +437,9 @@ int open_partition(const Partition& partition)
     return std::exchange(file.fd, -1);
 }
 
-void protect_android_persist(const Partition& persist)
+void protect_android_persist(const Partition& persist, const char* dev = input_mount)
 {
-    const File device{open_partition(persist)};
+    const File device{open_partition(persist, dev)};
     int readonly = 1;
     // Android fs_mgr can run fsck on dirty ext4 even without the fstab check flag.
     require(ioctl(device.fd, BLKROSET, &readonly) == 0, "protect persist from writes");
@@ -478,7 +480,7 @@ void guard_android_storage(std::string_view release)
     require(mkdir(input_mount, 0700) == 0, "create selector device mountpoint");
     require(mount("devtmpfs", input_mount, "devtmpfs", flags, nullptr) == 0, "mount selector devtmpfs");
     AndroidPartitions partitions;
-    for (int seconds = 0; !find_partitions(storage_sysfs, partitions); ++seconds) {
+    for (int seconds = 0; !find_partitions(storage_sysfs, android_partition_labels, partitions); ++seconds) {
         if (seconds == 44)
             throw std::runtime_error(missing_android_partitions);
         partitions = {};
@@ -499,9 +501,11 @@ void guard_android_storage(std::string_view release)
     require(rmdir(storage_sysfs) == 0, "remove selector sysfs mountpoint");
 }
 
-std::string filesystem_path(std::string_view entry)
+std::string filesystem_path(std::string_view entry, std::string_view root)
 {
-    return entry == "init" ? next_init : "/" + std::string(entry);
+    if (root.empty() && entry == "init")
+        return next_init;
+    return std::string(root) + "/" + std::string(entry);
 }
 
 void write_all(int fd, std::span<const unsigned char> bytes)
@@ -528,9 +532,9 @@ void apply_metadata(const std::string& path, const Entry& entry)
             "set payload mtime");
 }
 
-void extract_entry(const Entry& entry)
+void extract_entry(const Entry& entry, std::string_view root)
 {
-    const auto path = filesystem_path(entry.path);
+    const auto path = filesystem_path(entry.path, root);
     if (S_ISREG(entry.mode)) {
         File file{open(path.c_str(), O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)};
         require(file.fd >= 0, "create payload file");
@@ -540,6 +544,8 @@ void extract_entry(const Entry& entry)
                                         entry.contents.size());
         require(symlink(target.c_str(), path.c_str()) == 0, "create payload symlink");
     } else {
+        if (!root.empty())
+            return; // Android first stage creates its own device nodes.
         // Kernel PID 1 already has the original console open. Keep the single
         // canonical console node from the common archive in place.
         struct stat console {};
@@ -550,14 +556,14 @@ void extract_entry(const Entry& entry)
     apply_metadata(path, entry);
 }
 
-void extract_payload(std::vector<Entry> entries)
+void extract_payload(std::vector<Entry> entries, std::string_view root = {})
 {
     std::ranges::sort(entries, {}, &Entry::path);
     for (const auto& entry : entries) {
         if (!S_ISDIR(entry.mode) || entry.path == ".")
             continue;
-        const auto path = filesystem_path(entry.path);
-        if (entry.path != "dev") {
+        const auto path = filesystem_path(entry.path, root);
+        if (!root.empty() || entry.path != "dev") {
             require(mkdir(path.c_str(), 0700) == 0, "create payload directory");
             continue;
         }
@@ -569,17 +575,229 @@ void extract_payload(std::vector<Entry> entries)
 
     for (const auto& entry : entries) {
         if (!S_ISDIR(entry.mode) && entry.link_source.empty())
-            extract_entry(entry);
+            extract_entry(entry, root);
     }
     for (const auto& entry : entries) {
         if (!entry.link_source.empty())
-            require(link(filesystem_path(entry.link_source).c_str(), filesystem_path(entry.path).c_str()) == 0,
+            require(link(filesystem_path(entry.link_source, root).c_str(), filesystem_path(entry.path, root).c_str()) == 0,
                     "create payload hardlink");
     }
     for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
         if (S_ISDIR(it->mode) && it->path != ".")
-            apply_metadata(filesystem_path(it->path), *it);
+            apply_metadata(filesystem_path(it->path, root), *it);
     }
+}
+
+struct SystemdAndroid {
+    std::string_view release;
+    Payload payload;
+    std::size_t vbmeta_bytes;
+    std::string_view vbmeta_sha;
+};
+
+SystemdAndroid systemd_manifest(std::string_view input)
+{
+    if (take_token(input, '\n') != "uke-android-first-stage 1")
+        throw std::runtime_error("invalid systemd Android manifest version");
+    const auto release = take_token(input, '\n');
+    auto payload_line = take_token(input, '\n');
+    const auto compressed = take_token(payload_line, ' ');
+    const auto expanded = take_token(payload_line, ' ');
+    auto avb_line = take_token(input, '\n');
+    const auto vbmeta_bytes = size_value(take_token(avb_line, ' '));
+    if (!valid_id(release) || !input.empty() || vbmeta_bytes < 256 || vbmeta_bytes > 8192)
+        throw std::runtime_error("invalid systemd Android manifest fields");
+    const auto avb = payload_info("1", "1", avb_line);
+    return {release, payload_info(compressed, expanded, payload_line), vbmeta_bytes, avb.sha256};
+}
+
+void verify_vbmeta(int fd, const SystemdAndroid& manifest)
+{
+    std::array<unsigned char, 8192> data{};
+    const auto bytes = std::span(data).first(manifest.vbmeta_bytes);
+    ssize_t count;
+    do {
+        count = pread(fd, bytes.data(), bytes.size(), 0);
+    } while (count < 0 && errno == EINTR);
+    if (count != static_cast<ssize_t>(bytes.size()) ||
+        std::memcmp(bytes.data(), "AVB0", 4) != 0 ||
+        uke::boot::payload_sha256(bytes) != manifest.vbmeta_sha)
+        throw std::runtime_error("Android vbmeta_system does not match the signed ramdisk cohort");
+}
+
+std::string read_boot_parameter_file(const char* path, bool optional = false)
+{
+    const File file{open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+    if (file.fd < 0 && optional && errno == ENOENT)
+        return {};
+    require(file.fd >= 0, "open boot parameters");
+    std::array<char, 16385> bytes{};
+    std::size_t size = 0;
+    while (size < bytes.size()) {
+        const auto count = read(file.fd, bytes.data() + size, bytes.size() - size);
+        if (count < 0 && errno == EINTR)
+            continue;
+        require(count >= 0, "read boot parameters");
+        if (count == 0)
+            return {bytes.data(), size};
+        size += static_cast<std::size_t>(count);
+    }
+    throw std::runtime_error("boot parameters exceed their bound");
+}
+
+std::string_view trim_parameter(std::string_view value)
+{
+    constexpr auto whitespace = " \t\r\n";
+    const auto first = value.find_first_not_of(whitespace);
+    if (first == value.npos)
+        return {};
+    return value.substr(first, value.find_last_not_of(whitespace) - first + 1);
+}
+
+std::string android_slot(std::string_view cmdline, std::string_view bootconfig)
+{
+    const auto parse = [](std::string_view text, char delimiter) {
+        constexpr std::string_view key = "androidboot.slot_suffix";
+        std::string result;
+        for (text = trim_parameter(text); !text.empty(); text = trim_parameter(text)) {
+            const auto token = text.find(delimiter) == text.npos ? std::exchange(text, {}) :
+                take_token(text, delimiter);
+            const auto equal = token.find('=');
+            if (equal == token.npos || trim_parameter(token.substr(0, equal)) != key)
+                continue;
+            auto value = trim_parameter(token.substr(equal + 1));
+            if (delimiter == '\n' && value.size() > 1 && value.front() == '"' && value.back() == '"')
+                value = value.substr(1, value.size() - 2);
+            if (!result.empty() || (value != "_a" && value != "_b"))
+                throw std::runtime_error("ambiguous Android boot slot");
+            result = value;
+        }
+        return result;
+    };
+    auto command = parse(cmdline, ' ');
+    const auto config = parse(bootconfig, '\n');
+    if (command.empty())
+        command = config;
+    if (command.empty() || (!config.empty() && config != command))
+        throw std::runtime_error("cannot identify the running Android boot slot");
+    return command;
+}
+
+void check_shared_handoff(std::string_view cmdline)
+{
+    bool shared = false, admitted = false;
+    for (cmdline = trim_parameter(cmdline); !cmdline.empty(); cmdline = trim_parameter(cmdline)) {
+        const auto token = cmdline.find(' ') == cmdline.npos ? std::exchange(cmdline, {}) :
+            take_token(cmdline, ' ');
+        if (token.starts_with("senemos.boot=")) {
+            if (shared || token != "senemos.boot=shared-v1")
+                throw std::runtime_error("ambiguous Senemos boot profile");
+            shared = true;
+        }
+        if (token.starts_with("senemos.android_handoff=")) {
+            if (admitted || token != "senemos.android_handoff=valid")
+                throw std::runtime_error("ambiguous Senemos Android handoff");
+            admitted = true;
+        }
+    }
+    if (!shared || !admitted)
+        throw std::runtime_error("the running Senemos kernel did not admit the Android boot properties");
+}
+
+std::vector<Entry> systemd_android_entries(std::span<const unsigned char> archive)
+{
+    auto entries = uke::boot::inspect_archive(archive, EM_AARCH64, uke::boot::Archive::android);
+    const auto init = std::ranges::find(entries, "init", &Entry::path);
+    const auto fstab = std::ranges::find(entries, "first_stage_ramdisk/fstab.qcom", &Entry::path);
+    if (init == entries.end() || (init->mode != (S_IFREG | 0750) && init->mode != (S_IFREG | 0755)) || init->uid || init->gid ||
+        fstab == entries.end() || fstab->mode != (S_IFREG | 0644) || fstab->uid || fstab->gid ||
+        fstab->contents.empty())
+        throw std::runtime_error("unexpected Android first-stage init or fstab");
+    return entries;
+}
+
+void stage_android_root(std::vector<Entry> entries, const char* root, const Partition* persist = nullptr)
+{
+    require(mkdir(root, 0755) == 0, "create Android switch-root directory");
+    if (mount("tmpfs", root, "tmpfs", MS_NOSUID, "mode=0755,size=160m") != 0) {
+        const int error = errno;
+        rmdir(root);
+        throw std::system_error(error, std::generic_category(), "mount Android ramdisk");
+    }
+    try {
+        extract_payload(std::move(entries), root);
+        for (const auto* name : {"dev", "proc", "sys", "run"}) {
+            const auto path = filesystem_path(name, root);
+            struct stat info {};
+            if (mkdir(path.c_str(), 0755) != 0 &&
+                (errno != EEXIST || lstat(path.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)))
+                throw std::runtime_error("invalid Android mountpoint: " + path);
+        }
+        const auto init = filesystem_path("init", root);
+        struct stat info {};
+        require(lstat(init.c_str(), &info) == 0, "stat staged Android init");
+        const auto mode = info.st_mode & 07777;
+        if (!S_ISREG(info.st_mode) || info.st_uid != 0 || info.st_gid != 0 || (mode != 0750 && mode != 0755))
+            throw std::runtime_error("Android switch-root requires a root-owned executable /init");
+        if (persist)
+            protect_android_persist(*persist, "/dev");
+    } catch (...) {
+        umount(root);
+        rmdir(root);
+        throw;
+    }
+}
+
+void systemd_android(int argc, char** argv)
+{
+    const bool prepare = std::string_view(argv[1]) == "prepare";
+    constexpr auto root = "/sysroot.android";
+    if ((prepare && (argc != 6 || std::string_view(argv[5]) != root)) ||
+        (!prepare && argc != 5) || geteuid() != 0)
+        throw std::runtime_error("invalid Android handoff invocation");
+    constexpr auto artifact = "/usr/lib/uke-shared-android/first-stage.cpio.gz";
+    const auto text = read_manifest("/usr/lib/uke-shared-android/manifest", true);
+    const auto manifest = systemd_manifest(text);
+    struct utsname running {};
+    require(uname(&running) == 0, "read running kernel");
+    if (manifest.release != running.release || manifest.release != argv[4])
+        throw std::runtime_error("Android ramdisk and running kernel releases differ");
+    {
+        const Stream mode(fopen("/sys/module/qcom_ice/parameters/use_wrapped_keys", "re"));
+        if (!mode || fgetc(mode.get()) != 'Y' || fgetc(mode.get()) != '\n' ||
+            fgetc(mode.get()) != EOF || ferror(mode.get()))
+            throw std::runtime_error("Android requires the running ICE wrapped-key profile");
+    }
+    const auto cmdline = read_boot_parameter_file("/proc/cmdline");
+    check_shared_handoff(cmdline);
+    const auto slot = android_slot(cmdline, read_boot_parameter_file("/proc/bootconfig", true));
+    const auto avb_label = "vbmeta_system" + slot;
+    const std::array<std::string_view, 6> labels{"linux", "userdata", "metadata", "super", "persist", avb_label};
+    std::array<Partition, labels.size()> partitions;
+    if (!find_partitions("/sys", labels, partitions))
+        throw std::runtime_error("required shared Android storage is unavailable");
+    check_partition_ranges(partitions);
+    const std::string dev = "/dev/";
+    if (argv[2] != dev + partitions[1].name || argv[3] != dev + partitions[3].name)
+        throw std::runtime_error("Android data and super differ from the registered UFS devices");
+    {
+        const File linux{open_partition(partitions[0], "/dev")};
+        const File userdata{open_partition(partitions[1], "/dev")};
+        const File metadata{open_partition(partitions[2], "/dev")};
+        const File super{open_partition(partitions[3], "/dev")};
+        const File avb{open_partition(partitions[5], "/dev")};
+        check_android_filesystems(linux.fd, userdata.fd, metadata.fd);
+        constexpr std::array<unsigned char, 4> lp_geometry{0x67, 0x44, 0x6c, 0x61};
+        if (read_at<4>(super.fd, 4096) != lp_geometry && read_at<4>(super.fd, 8192) != lp_geometry)
+            throw std::runtime_error("super is missing Android logical partition geometry");
+        verify_vbmeta(avb.fd, manifest);
+    }
+    if (!prepare) {
+        uke::boot::verify_payload(artifact, manifest.payload);
+        return;
+    }
+    const auto archive = uke::boot::load_payload(artifact, manifest.payload);
+    stage_android_root(systemd_android_entries(archive), root, &partitions[4]);
 }
 
 void write_boot_file(const char* path, std::string_view contents)
@@ -660,6 +878,40 @@ int main(int argc, char** argv)
             return 1;
         }
         const std::string_view command = argc > 1 ? argv[1] : "";
+        if (command == "probe" || command == "prepare") {
+            systemd_android(argc, argv);
+            return 0;
+        }
+        if (argc == 5 && command == "--verify-systemd-android") {
+            const auto text = read_manifest(argv[2]);
+            const auto manifest = systemd_manifest(text);
+            const File avb{open(argv[4], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+            struct stat info {};
+            require(avb.fd >= 0 && fstat(avb.fd, &info) == 0, "open verified child vbmeta image");
+            if (!S_ISREG(info.st_mode) || info.st_size != static_cast<off_t>(manifest.vbmeta_bytes))
+                throw std::runtime_error("unexpected Android vbmeta_system file size");
+            verify_vbmeta(avb.fd, manifest);
+            const auto archive = uke::boot::load_payload(argv[3], manifest.payload);
+            systemd_android_entries(archive);
+            return 0;
+        }
+#ifdef UKE_BOOT_DISPATCH_VM_FIXTURE
+        if (argc == 5 && command == "--stage-android-fixture") {
+            const auto text = read_manifest(argv[2]);
+            const auto manifest = systemd_manifest(text);
+            const auto archive = uke::boot::load_payload(argv[3], manifest.payload);
+            stage_android_root(uke::boot::inspect_archive(archive, EM_X86_64, uke::boot::Archive::android), argv[4]);
+            return 0;
+        }
+        if (argc == 4 && command == "--check-android-slot-fixture") {
+            std::puts(android_slot(argv[2], argv[3]).c_str());
+            return 0;
+        }
+        if (argc == 3 && command == "--check-shared-handoff-fixture") {
+            check_shared_handoff(argv[2]);
+            return 0;
+        }
+#endif
         if (argc == 6 && (command == "--inspect-android" || command == "--android-trailer-offset")) {
             const auto archive = uke::boot::load_payload(argv[2], payload_info(argv[3], argv[4], argv[5]));
             std::size_t offset = 0;
@@ -683,7 +935,7 @@ int main(int argc, char** argv)
         }
         if (argc == 6 && command == "--check-android-storage") {
             AndroidPartitions partitions;
-            if (!find_partitions(argv[2], partitions))
+            if (!find_partitions(argv[2], android_partition_labels, partitions))
                 throw std::runtime_error(missing_android_partitions);
             check_partition_ranges(partitions);
             const File linux{open(argv[3], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
@@ -695,8 +947,9 @@ int main(int argc, char** argv)
         }
         std::fprintf(stderr, "Usage: %s --verify|--verify-aarch64 MANIFEST LINUX_PAYLOAD ANDROID_PAYLOAD\n"
                              "       %s --inspect-android|--android-trailer-offset PAYLOAD GZIP_BYTES ARCHIVE_BYTES SHA256\n"
-                             "       %s --check-android-storage SYSFS LINUX USERDATA METADATA\n",
-                     argv[0], argv[0], argv[0]);
+                             "       %s --check-android-storage SYSFS LINUX USERDATA METADATA\n"
+                             "       %s --verify-systemd-android MANIFEST ANDROID_PAYLOAD VBMETA_SYSTEM\n",
+                     argv[0], argv[0], argv[0], argv[0]);
         return 2;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "uke-boot-dispatch: %s\n", error.what());

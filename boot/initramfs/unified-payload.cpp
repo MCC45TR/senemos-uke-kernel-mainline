@@ -274,7 +274,12 @@ void validate_tree(std::vector<Entry>& entries,
 
 } // namespace
 
-std::vector<unsigned char> load_payload(const char* path, const Payload& expected)
+std::string payload_sha256(std::span<const unsigned char> bytes)
+{
+    return sha256(bytes);
+}
+
+static std::vector<unsigned char> checked_payload(const char* path, const Payload& expected)
 {
     if (expected.compressed_bytes == 0 || expected.compressed_bytes > max_compressed_bytes ||
         expected.archive_bytes == 0 || expected.archive_bytes > max_archive_bytes)
@@ -282,7 +287,17 @@ std::vector<unsigned char> load_payload(const char* path, const Payload& expecte
     auto compressed = read_payload(path, expected.compressed_bytes);
     if (sha256(compressed) != expected.sha256)
         throw std::runtime_error("payload SHA-256 mismatch");
+    return compressed;
+}
 
+void verify_payload(const char* path, const Payload& expected)
+{
+    checked_payload(path, expected);
+}
+
+std::vector<unsigned char> load_payload(const char* path, const Payload& expected)
+{
+    auto compressed = checked_payload(path, expected);
     // One extra byte distinguishes the declared size from decompression overflow.
     std::vector<unsigned char> archive(expected.archive_bytes + 1);
     z_stream stream{};
