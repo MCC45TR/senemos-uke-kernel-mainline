@@ -6,8 +6,8 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
-if [[ $# != 5 ]]; then
-    echo "Usage: ${0##*/} LINARO_TGZ TURNIP_USR_SHARE RUNTIME_ROOT ROM_REFS PROBE" >&2
+if [[ $# != 5 && $# != 6 ]]; then
+    echo "Usage: ${0##*/} LINARO_TGZ TURNIP_USR_SHARE RUNTIME_ROOT ROM_REFS PROBE [MINIGBM_VENDOR]" >&2
     exit 2
 fi
 here=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -59,17 +59,53 @@ done
 
 # Keep the executable in the system section of ld.config.txt. The probe
 # explicitly selects sphal. No LD_LIBRARY_PATH, host devices or network.
-run() {
+guest() {
     timeout -k 2 12 bwrap --unshare-all --die-with-parent --clearenv \
         --ro-bind "$runtime/qemu-aarch64-static" /qemu \
         --ro-bind "$runtime/apex" /apex --ro-bind "$runtime/system/lib64" /system/lib64 \
         --ro-bind "$runtime/generated" /linkerconfig --ro-bind "$tmp/vendor" /vendor \
         --ro-bind "$probe" /system/bin/uke-mesa-probe --dev /dev --proc /proc --tmpfs /tmp \
-        -- /qemu /system/bin/uke-mesa-probe
+        -- /qemu "$@"
+}
+args=()
+if [[ $# == 6 ]]; then
+    # Only import the renderer dependencies. The service must exit before
+    # registration when the isolated emulator has no DRM device.
+    service=bin/hw/android.hardware.graphics.allocator-service.minigbm
+    for path in "$service" lib64/hw/{gralloc,mapper}.minigbm.so \
+                lib64/{libdmabufheap,libminigbm_gralloc,libminigbm_gralloc4_utils,android.hardware.graphics.allocator-V3-ndk}.so; do
+        [[ -s $6/$path && -f $6/$path && ! -L $6/$path ]] || { echo "Missing $path" >&2; exit 1; }
+        install -Dm600 "$6/$path" "$tmp/vendor/$path"
+    done
+    chmod 700 "$tmp/vendor/$service"
+    guest /apex/com.android.runtime/bin/linker64 --list "/vendor/$service" > "$tmp/allocator"
+    for lib in android.hardware.graphics.allocator-V3-ndk libminigbm_gralloc4_utils libminigbm_gralloc libdmabufheap; do
+        grep -Fq "$lib.so => /vendor/lib64/$lib.so " "$tmp/allocator"
+    done
+    echo 'PASS vendor allocator dependency lookup'
+    result=0
+    guest -strace "/vendor/$service" > "$tmp/no-drm" 2>&1 || result=$?
+    [[ $result == 1 ]]
+    for node in renderD128 card0; do
+        grep -Fq "\"/dev/dri/$node\",O_RDWR) = -1 errno=2" "$tmp/no-drm"
+    done
+    if grep -Eq 'CANNOT LINK EXECUTABLE|"/dev/(vnd)?binder"' "$tmp/no-drm"; then exit 1; fi
+    echo 'PASS allocator rejected missing DRM devices before Binder registration'
+    args+=(--minigbm)
+fi
+run() {
+    guest /system/bin/uke-mesa-probe "${args[@]}"
 }
 run | tee "$tmp/result"
 grep -Fxq 'PASS Vulkan instance' "$tmp/result"
 [[ $(grep -c '^PASS sphal ' "$tmp/result") == 4 ]]
+if [[ $# == 6 ]]; then
+    grep -Fq 'PASS Mapper5 metadata descriptors ' "$tmp/result"
+    mv "$vendor/libdmabufheap.so" "$tmp/heap"
+    if run > "$tmp/log" 2>&1; then exit 1; fi
+    grep -Fq 'library "libdmabufheap.so" not found' "$tmp/log"
+    mv "$tmp/heap" "$vendor/libdmabufheap.so"
+fi
 mv "$vendor/libz.so" "$tmp/removed"
 if run > "$tmp/log" 2>&1; then exit 1; fi
 grep -Fq 'library "libz.so" not found' "$tmp/log"

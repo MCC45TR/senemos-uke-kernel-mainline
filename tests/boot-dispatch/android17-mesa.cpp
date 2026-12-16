@@ -3,12 +3,61 @@
 #include <android/dlext.h>
 #include <dlfcn.h>
 #include <hardware/hwvulkan.h>
+#include <hardware/gralloc.h>
+#include <android/hardware/graphics/mapper/IMapper.h>
 #include <stdio.h>
 #include <string.h>
 
 extern "C" android_namespace_t* android_get_exported_namespace(const char*);
 
-int main() {
+static bool checkMinigbm(const android_dlextinfo& info) {
+    auto open = [&](const char* file) {
+        auto handle = android_dlopen_ext(file, RTLD_NOW | RTLD_LOCAL, &info);
+        if (!handle) fprintf(stderr, "%s: %s\n", file, dlerror());
+        return handle;
+    };
+    auto legacy = open("/vendor/lib64/hw/gralloc.minigbm.so");
+    if (!legacy) return false;
+    auto module = static_cast<gralloc_module_t*>(dlsym(legacy, HAL_MODULE_INFO_SYM_AS_STR));
+    if (!module || module->common.tag != HARDWARE_MODULE_TAG || !module->common.id ||
+        strcmp(module->common.id, GRALLOC_HARDWARE_MODULE_ID) || !module->common.name ||
+        strcmp(module->common.name, "CrOS Gralloc") || !module->perform) return false;
+    puts("PASS CrOS gralloc metadata entry point");
+
+    auto driver = open("/vendor/lib64/hw/mapper.minigbm.so");
+    if (!driver) return false;
+    auto version = static_cast<const uint32_t*>(dlsym(driver, "ANDROID_HAL_MAPPER_VERSION"));
+    auto load = reinterpret_cast<decltype(&AIMapper_loadIMapper)>(
+        dlsym(driver, "AIMapper_loadIMapper"));
+    AIMapper* mapper = nullptr;
+    if (!version || *version != AIMAPPER_VERSION_5 || !load ||
+        load(&mapper) != AIMAPPER_ERROR_NONE || !mapper || mapper->version != AIMAPPER_VERSION_5 ||
+        !mapper->v5.listSupportedMetadataTypes || !mapper->v5.getStandardMetadata) return false;
+    const AIMapper_MetadataTypeDescription* types = nullptr;
+    size_t count = 0;
+    if (mapper->v5.listSupportedMetadataTypes(&types, &count) != AIMAPPER_ERROR_NONE ||
+        !types || count == 0 || count > 1024) return false;
+    // Frozen StandardMetadataType values for width, height, fourcc, modifier and plane layouts.
+    constexpr int64_t required[] = {3, 4, 7, 8, 15};
+    for (auto value : required) {
+        bool found = false;
+        for (size_t i = 0; i < count; ++i) {
+            const auto& t = types[i];
+            if (t.isGettable && t.metadataType.value == value &&
+                !strcmp(t.metadataType.name, "android.hardware.graphics.common.StandardMetadataType"))
+                found = true;
+        }
+        if (!found) {
+            fprintf(stderr, "Missing standard metadata type %lld\n", static_cast<long long>(value));
+            return false;
+        }
+    }
+    printf("PASS Mapper5 metadata descriptors %zu\n", count);
+    return true;
+}
+
+int main(int argc, char** argv) {
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--minigbm"))) return 2;
     setbuf(stdout, nullptr);
     android_dlextinfo info{};
     info.flags = ANDROID_DLEXT_USE_NAMESPACE;
@@ -17,6 +66,7 @@ int main() {
         fputs("Missing sphal namespace\n", stderr);
         return 1;
     }
+    if (argc == 2 && !checkMinigbm(info)) return 1;
     const struct {
         const char* path;
         const char* symbol;

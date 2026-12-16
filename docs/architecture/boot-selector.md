@@ -497,7 +497,7 @@ source. Exclude other providers of the selected module names. Preserve
 the staged notices and check redistribution terms before distribution.
 
 On the PC, compile `tests/boot-dispatch/android17-mesa.cpp` as an
-arm64 Bionic executable with Android 17 hardware and Vulkan headers,
+arm64 Bionic executable with Android 17 hardware, stable C mapper and Vulkan headers,
 `libdl` and `libdl_android`. Run the following with a private system
 and APEX test layout, generated linker configuration and pinned
 graphics and bootctl references.
@@ -508,8 +508,12 @@ tests/boot-dispatch/android17-mesa.sh "$LINARO_TGZ" "$TURNIP_SHARE" \
 ```
 
 This exercises driver loading in the Android sphal namespace and a
-Vulkan instance without a GPU. Check native buffer import and presentation
-on the target separately. Run
+Vulkan instance without a GPU. Append the path to the Android 17
+product's extracted vendor directory to exercise the CrOS gralloc
+module and the Mapper5 metadata interface. The allocator must fail
+before registration in this test because the emulator has no DRM
+device. Check native buffer import and presentation on the target
+separately. Run
 `tests/boot-dispatch/android17-msm.sh "$ANDROID_SOURCE_ROOT"` on the PC
 against the Android 17 r2 source interfaces. This compares the Make
 selection, HAL declarations, labels and GPU ID. Complete the actual
