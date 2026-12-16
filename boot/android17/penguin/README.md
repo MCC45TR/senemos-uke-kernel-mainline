@@ -83,8 +83,10 @@ runs Android init and framework build targets after checking the
 resolved product. For this target the build temporarily substitutes
 the generated board file, removes the extra gralloc.default
 fallback and maps the two Xiaomi vendor manifests to PenguinOS
-namespaces. FM and ONNX libraries keep their original filenames
-on separate partitions. The Wi-Fi driver library uses its Soong
+namespaces. Both partitions use the ROM FM HIDL variants. The
+Xiaomi ONNX library keeps its original filename on ODM. The board
+keeps Xiaomi GPS configuration and seccomp files, uses the Soong
+firmware mount points and skips the downstream kernel and DLKM rules. The Wi-Fi driver library uses its Soong
 definition only.
 The Wi-Fi tablet excludes unused Xiaomi phone biometric, Lineage touch and eSIM
 source directories. The build restores all originals on exit.

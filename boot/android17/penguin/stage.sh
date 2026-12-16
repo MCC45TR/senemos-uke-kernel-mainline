@@ -39,6 +39,7 @@ cat >"$tmp/board.mk" <<'MK'
 include device/uke/penguin/board-common.mk
 TARGET_BOOTLOADER_BOARD_NAME := uke
 TARGET_NO_KERNEL_OVERRIDE := true
+TARGET_MOUNT_POINTS_SYMLINKS := false
 include vendor/xiaomi/uke/BoardConfigVendor.mk
 include device/uke/penguin/board-extra.mk
 MK

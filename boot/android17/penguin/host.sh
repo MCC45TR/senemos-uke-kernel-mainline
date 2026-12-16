@@ -84,9 +84,16 @@ sha256sum --strict --quiet -c - <<'SUM'
 4c50d88bf3e5b616383bc8a6b43dfe4fc909ed1139f2d6abb53463bbb9125529  build/make/target/product/base_vendor.mk
 281104d4cd77fe4bf7b28454c917048dbe71b109aecc82cd172cfaa15a86e694  vendor/xiaomi/sm8635-common/sm8635-common-vendor.mk
 a1626bfb4449224e39b53c2331f2b14df5cfe3459d7436f760c249ae684246ad  hardware/qcom/wlan/qcwcn/wpa_supplicant_8_lib/Android.mk
+8b779431cf3fd1086ffe27dde2e7b2f722ae424e1b57edab60410d3c029203ce  device/qcom/kernelscripts/kernel_definitions.mk
+bce61ccf90f950df87ddceac520365ffa7a08fdc4727152822c8cc7fdc3ede6b  vendor/qcom/opensource/core-utils/build/AndroidBoardCommon.mk
+8387fae1cd8d8db52c8ef65fea0e33b8508391142df1959680cb9733b53fb622  device/xiaomi/uke/Android.mk
+13fd84933c2c5f52c4bda899b88f1ba2a0f1ef9b1793fab9ec80b037d6a2e702  hardware/qcom/gps/etc/Android.bp
 SUM
 targets=("$board" "$base" vendor/xiaomi/{uke,sm8635-common}/Android.bp vendor/xiaomi/sm8635-common/sm8635-common-vendor.mk
-         hardware/qcom/wlan/qcwcn/wpa_supplicant_8_lib/Android.mk)
+         hardware/qcom/wlan/qcwcn/wpa_supplicant_8_lib/Android.mk
+         device/qcom/kernelscripts/kernel_definitions.mk
+         vendor/qcom/opensource/core-utils/build/AndroidBoardCommon.mk device/xiaomi/uke/Android.mk
+         hardware/qcom/gps/etc/Android.bp)
 save=$(mktemp -d .repo/uke-board.XXXXXXXX)
 restore(){
     local failed=0 n path
@@ -121,7 +128,22 @@ done
 # Preserve both system and Xiaomi copies with distinct module names
 # and the original ELF names expected by proprietary clients.
 cp "${targets[4]}" "$save/4.next"
-for lib in vendor.qti.hardware.fm@1.0 libonnxruntime;do
+# HIDL already generates a vendor variant alongside system_ext.
+# Leave all FM clients bound to the upstream HIDL name.
+awk '/^cc_prebuilt_library_shared [{]$/ {
+        start=$0
+        if (getline <= 0) exit 1
+        if ($0 == "    name: \"vendor.qti.hardware.fm@1.0\",") {
+            skipped++
+            while (getline > 0 && $0 != "}") {}
+            next
+        }
+        print start
+    }
+    {print}
+    END {if (skipped != 1) exit 1}' "$save/3.next" > "$save/new"
+mv -fT "$save/new" "$save/3.next"
+for lib in libonnxruntime;do
     escaped=${lib//./[.]}
     sed -i -e "s/\"$escaped\",/\"$lib.uke\",/" \
         -e "/^    name: \"$escaped[.]uke\",$/a\\    stem: \"$lib\"," "$save/3.next"
@@ -133,6 +155,27 @@ done
 # Omit only the duplicate Make definition for this target.
 sed -n '1,15p' "${targets[5]}" > "$save/5.next"
 echo '# lib_driver_cmd_qcwcn comes from Android.bp.' >> "$save/5.next"
+# The distro Make task otherwise defines a second kernel even with
+# TARGET_NO_KERNEL. Keep the manifest symlink itself unchanged.
+[[ vendor/qcom/build/tasks/kernel_definitions.mk -ef ${targets[6]} ]]
+{
+    echo 'ifneq ($(TARGET_NO_KERNEL),true)'
+    cat "${targets[6]}"
+    printf '\nendif\n'
+} > "$save/6.next"
+# device/qcom/common already owns these three directories through Soong.
+sed '/^$(FIRMWARE_MOUNT_POINT):$/,/^$(PERSIST_MOUNT_POINT):$/{
+    /^$(PERSIST_MOUNT_POINT):$/!d
+}' "${targets[7]}" > "$save/7.next"
+# Keep device sub-makefiles but never copy Xiaomi 6.1 modules.
+sed '/^include $(CLEAR_VARS)$/,$d' "${targets[8]}" > "$save/8.next"
+echo endif >> "$save/8.next"
+# Retain Xiaomi's exact GPS configuration and five seccomp policies
+# through PRODUCT_COPY_FILES. Only the antenna file is unique here.
+awk '/^prebuilt_etc [{]/ {block=""}
+     {block=block $0 ORS}
+     /^}$/ && block ~ /name: "gnss_antenna_info[.]conf"/ {printf "%s",block}' \
+     "${targets[9]}" > "$save/9.next"
 cache=.repo/uke-penguin-overlay
 [[ ! -L $cache ]]
 mkdir -p "$cache"
