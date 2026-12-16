@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 
 namespace uke::session {
@@ -32,14 +33,36 @@ struct View {
 enum class Change { configure, closeRequested, retire };
 enum class Content { publicFrame, protectedFrame };
 
+// Captured synchronously on the GUI thread. Each point is local to this
+// view's current pixel grid. Never pass global desktop coordinates.
+struct Point {
+    int id;
+    QEventPoint::State state;
+    QPointF pixels;
+    qreal pressure;
+};
+
+struct Pointer {
+    QEvent::Type kind;
+    QPointingDevice::PointerType tool;
+    quint64 timestamp;
+    QList<Point> points;
+    Qt::MouseButtons buttons{};
+    QPointF tilt{};
+    QPoint wheel{};
+};
+
 // Trusted UI thread only. The producer must already exclude private surfaces.
 // Retire a route before migrating a task or detaching its display.
 class Views final : public QObject {
     using Notify = std::function<void(Change, const View&)>;
+    using Input = std::function<void(const View&, const Pointer&)>;
     class Surface final : public QRasterWindow {
         Views& owner;
         QPointer<QScreen> expected;
         QImage frame;
+        using Tool = QPointingDevice::PointerType;
+        std::set<Tool> active;
         bool routed() const {
             return screen() && (view.task || screen() == expected);
         }
@@ -48,8 +71,34 @@ class Views final : public QObject {
         Surface(Views& parent, ViewId id, std::optional<TaskId> task, QScreen* output = nullptr)
             : owner(parent), expected(output), view{id, 0, task, {}, {}, 0, 0} {}
 
+        void cancel() {
+            for (auto tool : active) owner.input(view, {QEvent::TouchCancel, tool, 0, {}});
+            active.clear();
+        }
+
+        bool routePointer(QPointerEvent& e) {
+            if (!owner.input || !routed() || !isExposed() || !view.revision) return false;
+            if (e.type() == QEvent::TouchCancel) {
+                cancel();
+                return true;
+            }
+            Pointer packet{e.type(), e.pointerType(), e.timestamp(), {}};
+            for (const auto& p : e.points())
+                packet.points.append({p.id(), p.state(), p.position() * view.scale, p.pressure()});
+            if (auto* single = dynamic_cast<QSinglePointEvent*>(&e)) packet.buttons = single->buttons();
+            if (auto* pen = dynamic_cast<QTabletEvent*>(&e)) packet.tilt = {pen->xTilt(), pen->yTilt()};
+            if (auto* wheel = dynamic_cast<QWheelEvent*>(&e)) packet.wheel = wheel->angleDelta();
+            if (e.isBeginEvent()) active.insert(packet.tool);
+            if (!active.contains(packet.tool) &&
+                (e.isEndEvent() || e.type() == QEvent::TouchUpdate || packet.buttons)) return true;
+            if (e.isEndEvent() && !packet.buttons) active.erase(packet.tool);
+            owner.input(view, packet);
+            return true;
+        }
+
         void refresh() {
             if (!routed() || size().isEmpty()) {
+                cancel();
                 frame = {};
                 return;
             }
@@ -57,6 +106,7 @@ class Views final : public QObject {
             const View next{view.id, view.revision, view.task, screen()->name(), size() * scale,
                             scale, qRound(screen()->refreshRate() * 1000)};
             if (next == view) return;
+            cancel();
             frame = {};
             view = next;
             ++view.revision;
@@ -92,6 +142,23 @@ class Views final : public QObject {
         }
 
         bool event(QEvent* e) override {
+            switch (e->type()) {
+            case QEvent::TouchBegin: case QEvent::TouchUpdate:
+            case QEvent::TouchEnd: case QEvent::TouchCancel:
+            case QEvent::TabletPress: case QEvent::TabletMove: case QEvent::TabletRelease:
+            case QEvent::MouseButtonPress: case QEvent::MouseButtonDblClick:
+            case QEvent::MouseMove: case QEvent::MouseButtonRelease: case QEvent::Wheel:
+                if (routePointer(*static_cast<QPointerEvent*>(e))) {
+                    e->accept();
+                    return true;
+                }
+                break;
+            case QEvent::Hide: case QEvent::FocusOut: case QEvent::UngrabMouse:
+                cancel();
+                break;
+            default:
+                break;
+            }
             const bool result = QRasterWindow::event(e);
             if (e->type() == QEvent::DevicePixelRatioChange || e->type() == QEvent::Resize ||
                 e->type() == QEvent::Expose || e->type() == QEvent::ScreenChangeInternal)
@@ -101,6 +168,7 @@ class Views final : public QObject {
     };
 
     Notify notify;
+    Input input;
     ViewId next = 0;
     bool full = false;
     std::map<ViewId, std::unique_ptr<Surface>> live;
@@ -110,6 +178,7 @@ class Views final : public QObject {
     void retire(ViewId id) {
         auto node = live.extract(id);
         if (node.empty()) return;
+        node.mapped()->cancel();
         const auto old = node.mapped()->view;
         node.mapped()->hide();
         node.mapped().reset();
@@ -140,7 +209,8 @@ class Views final : public QObject {
 public:
     // Notifications describe surface lifetime. Queue any changes to Views
     // requested by a notification until after the callback returns.
-    explicit Views(Notify callback) : notify(std::move(callback)) {
+    explicit Views(Notify callback, Input pointer = {})
+        : notify(std::move(callback)), input(std::move(pointer)) {
         if (!notify || QGuiApplication::platformName() != QStringLiteral("wayland"))
             throw std::runtime_error("expected Wayland and a view listener");
         for (auto* screen : QGuiApplication::screens()) watch(screen);

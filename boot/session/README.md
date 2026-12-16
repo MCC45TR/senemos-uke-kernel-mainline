@@ -64,10 +64,18 @@ outside the callback. Call `clear()` on revocation and before logout.
 This is a CPU copy path for public frames. It cannot display protected
 content. The producer must exclude it before exporting any pixels.
 Compositor names are local to the session. An Android display adapter,
-persistent connector identity, task export, input and explicit GPU
+persistent connector identity, task export, Android input delivery and explicit GPU
 synchronization remain separate integration work.
 
 Run `bash tests/session/wayland-live.sh` on a PC with Qt 6 development
 files, KWin Wayland, kscreen-doctor and dbus-run-session. It creates
 an isolated virtual compositor with two outputs. No Android image,
 display manager registration or change to the active desktop is required.
+
+The optional pointer callback delivers touch, pen, mouse and wheel
+samples with the current view descriptor. Positions are local pixels.
+Use the task or display binding from that same revision. A TouchCancel
+with the original tool type terminates its gesture before a resize,
+focus loss or withdrawal. Cancel any remaining guest state at retire.
+The callback does not inject events into the Linux desktop. The PC
+test uses Qt Test synthetic contacts and stylus samples.
