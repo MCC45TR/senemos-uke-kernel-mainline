@@ -274,9 +274,50 @@ receipt and its checksum are exported. The logical partition hashes
 in the receipt describe expected inputs. This operation does not
 inspect or authenticate the contents of super.
 
+### Build the matching Android product
+
+Use the original product files in a private build directory. In addition
+to the four inputs above, supply `vendor/etc/fstab.qcom`,
+`vendor/etc/charger_fw_fstab.qti`, `vendor/etc/init/hw/init.qcom.rc`
+and `vendor/etc/init/hw/init.target.rc`. The profile pins the original
+files and the expected output. Prepare the storage sources before building
+and signing the ROM.
+
+```sh
+boot/initramfs/android/android17-storage.sh prepare \
+  "$PROFILE" "$PROFILE_SHA256" "$ROM_INPUTS" "$NEW_PRODUCT_SOURCES"
+```
+
+Check the resulting SHA256SUMS. Use the files at the listed relative
+paths as replacements in the existing product rules. Preserve the
+product's UID, GID and SELinux labels. The first-stage and vendor
+fstabs must match. The two vendor init scripts retain the early, late
+and charger mount actions and omit the reviewed attempts to change
+permissions, labels and directories on the read-only persist volume.
+Do not redistribute vendor files or run their init commands on the PC.
+
+After building, use a new independently reviewed profile with the
+finished logical image hashes, matching boot inputs and signed AVB
+chain. Put the final unmounted raw ext4 `vendor.img` and `odm.img`
+in the input directory. Keep them immutable throughout verification.
+Check them on a PC with e2fsprogs.
+
+```sh
+boot/initramfs/android/android17-storage.sh verify-images \
+  "$PROFILE" "$PROFILE_SHA256" "$ROM_INPUTS" "$NEW_REPORT"
+```
+
+This operation reads selected files via debugfs. It requires the
+reviewed vendor mount table and rejects alternate fstab suffixes or
+an ODM override. The report covers those files and the two image
+digests. It does not qualify vendor services, other init imports,
+dynamic volume ownership or the live device.
+
 For a separately reviewed ROM with verification enabled, omit
-`--inspect` to prepare a prelink fragment. This requires zero AVB flags
-on both images. The boot coordinator independently checks the selected
+`--inspect` from the first-stage command to prepare a prelink fragment.
+This requires zero AVB flags on both images and repeats the logical
+image check above. Keep `vendor-storage.json` with the fragment's
+build records. The boot coordinator independently checks the selected
 slot's root and child headers during probe and preparation. The header
 check alone cannot authenticate signatures. Keep the trust chain, ROM
 signing, vendor fstab, SELinux, hardware and data qualification steps

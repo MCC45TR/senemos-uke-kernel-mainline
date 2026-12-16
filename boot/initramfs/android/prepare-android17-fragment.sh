@@ -56,7 +56,6 @@ fstab_hash=$(jq -er '.first_stage_fstab_sha256' "$lock")
 copy_checked "$inputs/init_boot.img" "$work/init_boot.img" 8388608 "$init_hash"
 copy_checked "$inputs/vbmeta.img" "$work/vbmeta.img" 8192 "$(jq -er '.files["vbmeta.img"]' "$lock")"
 copy_checked "$inputs/vbmeta_system.img" "$work/vbmeta_system.img" 8192 "$child_hash"
-copy_checked "$inputs/fstab.qcom" "$work/source.fstab" 65536 "$(jq -er '.files["fstab.qcom"]' "$lock")"
 
 source "$here/../../image/axion-avb-signatures.sh"
 bits=$(jq -er .avb.system_bits "$lock")
@@ -74,14 +73,14 @@ if [[ $inspect == false ]]; then
     [[ $root_flags == 0 && $system_flags == 0 ]]
 fi
 
-# Keep the normal vbmeta_system chain, disallow formatting, and suppress
-# journal replay and fsck for the already read-only calibration partition.
-# The derived fstab has its own independent reviewed digest.
-sed -E -e '/^system[[:space:]]+\/system[[:space:]]/s/,avb_keys=[^,[:space:]]+$//' \
-    -e 's/,formattable(,|$)/\1/g' \
-    -e '\|/mnt/vendor/persist[[:space:]]| {s/noatime,nosuid,nodev,barrier=1/ro,noload,noatime,nosuid,nodev/;s/wait,check$/wait/;}' \
-    "$work/source.fstab" > "$work/fstab"
+# Use the same reviewed transformation as the Android product build.
+storage=$here/android17-storage.sh
+bash "$storage" first-stage "$lock" "$pin" "$inputs" "$work/early"
+mv "$work/early/first_stage_ramdisk/fstab.qcom" "$work/fstab"
 [[ $(digest "$work/fstab") == "$fstab_hash" ]] || { echo 'Unexpected first-stage fstab' >&2; exit 1; }
+if [[ $inspect == false ]]; then
+    bash "$storage" verify-images "$lock" "$pin" "$inputs" "$work/late"
+fi
 bash "$here/prepare-first-stage.sh" generic-init-boot "$inspector" "$work/init_boot.img" "$init_hash" "$work/generic"
 generic_hash=$(jq -er .payload_sha256 "$work/generic/android-ramdisk.json")
 jq -n --arg release_id "$release" --arg module_inventory_sha256 "$(digest "$inventory")" \
@@ -114,8 +113,9 @@ if [[ $inspect == true ]]; then
     (cd "$work/result"; sha256sum android-ramdisk.json >SHA256SUMS)
     echo "Inspection only. AVB flags root=$root_flags system=$system_flags. No boot fragment exported."
 else
+    cp "$work/late/vendor-storage.json" "$work/result/"
     mv -T -- "$fragment" "$work/result/fragment"
-    (cd "$work/result"; sha256sum android-ramdisk.json fragment/SHA256SUMS >SHA256SUMS)
+    (cd "$work/result"; sha256sum android-ramdisk.json vendor-storage.json fragment/SHA256SUMS >SHA256SUMS)
 fi
 mv -nT -- "$work/result" "$output"
 [[ ! -e $work/result ]]

@@ -20,6 +20,17 @@
     "vbmeta_system.img": "509bfdabc8542cb2ea34fa41c0b1f0e91863b73e3622973e0c7e0a33f377f4a2"
   },
   "first_stage_fstab_sha256": "cc64f4adc5796f1c5f681d69e2fc76f904c1859c8148264f7ae95fce1c642691",
+  "second_stage": {
+    "charger_fw_fstab.qti": "ea20ec5865dbfc2d877fcd7cc407f2eb58a1e7c89f3b9ed2389dc7f996dade33",
+    "source": {
+      "init.qcom.rc": "57ea385ebfbdd5e53e4b044c87b04ed32f17deb35c8ec2627fae4232501b95bf",
+      "init.target.rc": "950098b95565d5027fad61f984d4364add76540f529534841e53f1168768df20"
+    },
+    "product": {
+      "init.qcom.rc": "bb30b447d4242f7952ebd11a90fad235faff2eebf7bdcc57ba5b1f719e427863",
+      "init.target.rc": "555fe57eb612e5495d7e1907219512cd810d25470d48be1a96988624c57296df"
+    }
+  },
   "logical_partitions": {
     "odm": "b752bc8dd78c81f3d000b87cb108330dcd332f00449cd092b566fa4eda77562b",
     "product": "f468cfde48f7b182983075021f54b391d297556c3fdd60accebdb5097c02a6d4",
