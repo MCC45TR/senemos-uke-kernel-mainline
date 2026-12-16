@@ -190,3 +190,16 @@ existing spec. Use the three files and the patch together. The original
 RPM tree is unchanged. This is source preparation only. It does not
 enable a boot target, change the kernel release or sign an Android image.
 The pinned Axion inputs remain an Android 16 compatibility profile.
+
+## Android 17 source revisions
+
+Run `tools/build/lock-android17.sh android-17.0.0_r2 NEW_DIRECTORY` to
+generate a manifest for a PC checkout. The separate
+`android-security-17.0.0_r4` option generates the security branch reference.
+Keep the outputs separate. Each invocation downloads only the pinned
+manifest and a shallow superproject tree from Android Git. It verifies
+the superproject's manifest identity and resolves each project path to
+one commit. The result contains `default.xml`, a tab-separated path,
+project and commit index, the input revisions and SHA-256 sums.
+These are AOSP inputs. A custom Uke ROM still needs its device, product,
+vendor and signing inputs.
