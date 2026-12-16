@@ -394,7 +394,41 @@ adapter and Android init must both refuse that handoff.
   precompiled policy. It builds labeled ext4 fixtures and stops when
   the Android init process enters its second stage with SELinux
   enforcing. No graphic session or Android services are tested.
+* `--services` adds the files in `android17-vm-services.tsv` under
+  `$ROM_INPUTS/services/<path from column 4>`. Keep the bytes of empty
+  files unchanged. This test checks 64-bit Zygote configuration import,
+  APEX bootstrap, device and framework VINTF parsing, the `vold`
+  checkpoint command and the Binder lookup for boot control. It stops
+  at discovery of the declared HAL. The fixture has no hardware HAL
+  implementation or userdata. It reports incompatible boot claims and
+  task profile errors separately from service initialization.
+* `--local-services LINUX_SOURCE SENEMOS_OUTPUT` runs the same service
+  test with a PC-only `7.3.8-uke-local` kernel. Build the development
+  target with `CONFIG_CPUSETS_V1=y`, an empty embedded initramfs and
+  external initramfs support. Use `senemos-derle.sh --image-only` with
+  the corresponding prepared source and configuration. Only this
+  isolated VM target accepts an external archive. Keep the forced
+  embedded archive for all device builds. The test still checks the
+  pinned core and ROM inputs. It loads a separate archive with 35
+  modules from the local build, checks their signatures against its
+  build certificate and rejects task profile failures.
 
 These tests use isolated VM signing keys. They do not qualify the
 production selector, the device bootloader or a complete ROM. Never
 include the test entry or any VM disk in deployment inputs.
+
+### Compare Android runtime observations
+
+On the PC, `tools/boot/audit-android17-runtime.sh --observer` emits a
+read-only Android shell collector. Use the existing authorized device
+observation channel after boot. Preserve its tab-separated standard
+output privately. The PC check accepts an independently verified
+prelink receipt, the actual slot suffix, the independently calculated
+chained vbmeta digest and that observation file, in order.
+
+The check compares the kernel release with both `uname -r` and procfs,
+checks Android 17 API 37, the unlocked boot state and encryption
+properties, and requires boot completion and selected live processes.
+The observation cannot establish transport authenticity, validate a
+displayed About screen or acknowledge an A/B slot. Keep separate
+physical display, input, power, multi-display and recovery tests.

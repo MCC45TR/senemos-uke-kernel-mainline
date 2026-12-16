@@ -25,6 +25,21 @@ policy_files() {
         check "$part.fs/${path#*/}" "$sum"
         echo "$label /${path#*/}" >> "$part.labels"
     done < "$repo/tests/boot-dispatch/android17-vm-policy.tsv"
+    if [[ $mode == --services ]]; then
+        local perm
+        while read -r sum perm label path; do
+            [[ $path == "$part/"* ]] || continue
+            [[ $path =~ ^[a-z_]+/(etc/(vintf/(manifest/)?|selinux/)?)?[a-zA-Z0-9_@+.-]+$ ]]
+            [[ $path != */.. && $path != */. && $label =~ ^[a-z0-9_]+$ && $perm =~ ^06(44|00)$ ]]
+            check "$inputs/services/$path" "$sum"
+            install -Dm"$perm" "$inputs/services/$path" "$part.fs/${path#*/}"
+            check "$part.fs/${path#*/}" "$sum"
+            echo "$label /${path#*/}" >> "$part.labels"
+        done < "$repo/tests/boot-dispatch/android17-vm-services.tsv"
+        for path in /etc/vintf /etc/vintf/manifest; do
+            if [[ -d $part.fs$path ]]; then echo "$etc $path" >> "$part.labels"; fi
+        done
+    fi
 }
 
 # Apply the image's original label to each fixture inode before hashing
@@ -38,6 +53,8 @@ label_fixture() {
         if [[ -d $part.fs$path ]]; then
             mode=0755
             if [[ $part == vendor ]]; then gid=2000; fi
+        elif [[ $path == */build.prop ]]; then
+            mode=0600
         fi
         debugfs -w -R "set_inode_field $path uid 0" "$part.img" 2>>debugfs.log
         debugfs -w -R "set_inode_field $path gid $gid" "$part.img" 2>>debugfs.log
@@ -83,10 +100,10 @@ make_vm_chain() {
             elif [[ $part == vendor ]]; then
                 install -Dm644 early/first_stage_ramdisk/fstab.qcom vendor.fs/etc/fstab.qcom
             fi
-            if [[ $mode == --policy ]]; then policy_files "$part"; fi
+            if [[ $mode == --policy || $mode == --services ]]; then policy_files "$part"; fi
             truncate -s 12M "$part.img"
             mkfs.ext4 -qF -b 4096 -E no_copy_xattrs -d "$part.fs" "$part.img"
-            if [[ $mode == --policy ]]; then label_fixture "$part"; fi
+            if [[ $mode == --policy || $mode == --services ]]; then label_fixture "$part"; fi
             avbtool add_hashtree_footer --image "$part.img" --partition_name "$part" \
                 --partition_size 16777216 --hash_algorithm sha256 --do_not_generate_fec
         fi
@@ -97,7 +114,7 @@ make_vm_chain() {
         size=$(stat -c%s "$part.img")
         lp+=(-p "${part}_a:readonly:$size" -i "${part}_a=$part.img")
     done
-    if [[ $mode == --policy ]]; then check_policy_pair; fi
+    if [[ $mode == --policy || $mode == --services ]]; then check_policy_pair; fi
     avbtool make_vbmeta_image --key child.pem --algorithm SHA256_RSA2048 \
         "${child[@]}" --output vbmeta_system.img
     avbtool make_vbmeta_image --key root.pem --algorithm SHA256_RSA4096 \
@@ -142,6 +159,32 @@ CONFIG
     fi
 }
 
+check_vm_services() {
+    local service
+    grep -Fq "Setting product property ro.product.device to 'uke' (from ro.product.odm.device)" normalized
+    grep -Fq 'Parsing file /system/etc/init/hw/init.zygote64.rc' normalized
+    grep -Eq 'apexd-bootstrap: Activated [1-9][0-9]* packages' normalized
+    grep -Eq "Service 'apexd-bootstrap' .*exited with status 0 " normalized
+    for service in logd lmkd servicemanager vold; do
+        grep -Eq "init: .*started service '$service' has pid [1-9]" normalized
+        if grep -Eq "Service '$service' .* (received signal|received SIG|exited)" normalized; then return 1; fi
+    done
+    for service in Device Framework; do
+        grep -Fq "servicemanager: get${service}HalManifest: Successfully processed VINTF information" normalized
+    done
+    grep -Eq 'vdc checkpoint markBootAttempt.*exited with status 0 ' normalized
+    grep -Fq 'uid=0,sid=u:r:vold:s0) Found android.hardware.boot.IBootControl/default in device VINTF manifest' normalized
+    if grep -Eq 'VINTF parse error|NULL VINTF MANIFEST|InitFatalReboot|user_tmp_t' normalized; then return 1; fi
+    if grep -Eq "Property 'ro.boot.(flash.locked|verifiedbootstate|vbmeta.device_state)' set successfully to '(1|green|locked)'" normalized; then
+        echo 'Ineligible ROM: init reports a locked or verified state in a VM without a trusted bootloader.' >&2
+    fi
+    if grep -Eq 'Failed to mount controller cpuset|failed to set task profiles' normalized; then
+        echo 'Android task profile support missing in this kernel.' >&2
+        [[ $release == 7.3.8-38-unstable ]] || return 1
+    fi
+    echo 'services: Android APEX bootstrap, device and framework VINTF, vold checkpoint and Binder lookup observed'
+}
+
 check_vm_mounts() {
     local part
     grep -Fq 'Returning avb_handle with status: Success' normalized
@@ -158,10 +201,14 @@ check_vm_mounts() {
         grep -E "Built verity table: .* sha256 $expected_root .* fec_roots 2 " normalized >/dev/null
         grep -Fq 'init: Opening SELinux policy' normalized
         if grep -Eq 'Kernel panic|Could not read default fstab' normalized; then return 1; fi
-        if [[ $mode == --policy ]]; then
+        if [[ $mode == --policy || $mode == --services ]]; then
             grep -Fq 'init: Loading SELinux policy' normalized
             grep -Eq 'enforcing=1 .*enabled=1 .*res=1' normalized
             grep -Fq 'init: init second stage started!' normalized
+            if [[ $mode == --services ]]; then
+                check_vm_services
+                return
+            fi
             if grep -Eq 'avc: +denied|Unable to open SELinux policy|user_tmp_t|InitFatalReboot' normalized; then return 1; fi
             echo 'policy: Android 17 loaded its matched SELinux policy and entered second-stage init'
             return

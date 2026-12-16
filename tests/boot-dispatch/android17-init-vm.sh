@@ -5,9 +5,18 @@ set -Eeuo pipefail
 export LC_ALL=C
 umask 077
 mode=--blank
-case ${1:-} in --signed|--system|--policy) mode=$1; shift;; esac
+development=
+case ${1:-} in
+    --signed|--system|--policy|--services) mode=$1; shift;;
+    --local-services)
+        [[ $# == 11 ]] || exit 2
+        linux_source=$(realpath -e -- "$2")
+        development=$(realpath -e -- "$3")
+        mode=--services
+        shift 3;;
+esac
 [[ $# == 8 ]] || {
-    echo "Usage: $0 [--signed|--system|--policy] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
+    echo "Usage: $0 [--signed|--system|--policy|--services|--local-services LINUX OUTPUT] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
     exit 2
 }
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -88,30 +97,38 @@ dir /usr/lib/systemd 0755 0 0
 file /usr/lib/systemd/systemd launcher 0755 0 0
 LIST
 "$gen" -t 0 list | gzip -n -9 > bootstrap.gz
-cat "$payload" bootstrap.gz > ramdisk
-symbol() { awk -v sym="$1" '$3==sym {print "0x"$1}' "$map"; }
-base=$(symbol _text)
-start=$(symbol __initramfs_start)
-size_at=$(symbol __initramfs_size)
-offset=$((start-base))
-length=$(od -An -tu8 -j "$((size_at-base))" -N8 "$image" |tr -d ' ')
-end=$((offset+length))
-(( offset > 0 && length > $(stat -c%s ramdisk) && end <= size_at-base && size_at-base-end < 8 ))
-truncate -s "$length" ramdisk
-cp -- "$image" guest
-dd if=ramdisk of=guest bs=1M seek="$offset" oflag=seek_bytes conv=notrunc status=none
-cmp -n "$offset" "$image" guest
-cmp -i "$end" "$image" guest
-sha256sum "$payload" guest launcher > hashes
+prepare_release_guest() {
+    cat "$payload" bootstrap.gz > ramdisk
+    symbol() { awk -v sym="$1" '$3==sym {print "0x"$1}' "$map"; }
+    base=$(symbol _text)
+    start=$(symbol __initramfs_start)
+    size_at=$(symbol __initramfs_size)
+    offset=$((start-base))
+    length=$(od -An -tu8 -j "$((size_at-base))" -N8 "$image" |tr -d ' ')
+    end=$((offset+length))
+    (( offset > 0 && length > $(stat -c%s ramdisk) && end <= size_at-base && size_at-base-end < 8 ))
+    truncate -s "$length" ramdisk
+    cp -- "$image" guest
+    dd if=ramdisk of=guest bs=1M seek="$offset" oflag=seek_bytes conv=notrunc status=none
+    cmp -n "$offset" "$image" guest
+    cmp -i "$end" "$image" guest
+    sha256sum "$payload" guest launcher > hashes
+}
+if [[ -n $development ]]; then
+    source "$repo/tests/boot-dispatch/android17-local-vm.sh"
+    prepare_local_guest
+else
+    prepare_release_guest
+fi
 logical=(system system_ext system_dlkm vendor vendor_dlkm product odm)
 
-# Generate a fresh disk with F2FS metadata. The two ROM tests import
+# Generate a fresh disk with F2FS metadata. The ROM tests import
 # the pinned system image. The other logical filesystems are fixtures.
 make_logical_disk() {
     local part size start file super_mb=64
     local -a lp=() parts=(metadata super)
     if [[ $mode == --signed ]]; then super_mb=128; fi
-    if [[ $mode == --system || $mode == --policy ]]; then super_mb=1024; fi
+    if [[ $mode == --system || $mode == --policy || $mode == --services ]]; then super_mb=1024; fi
     truncate -s "$((super_mb+128))M" logical.raw
     {
         echo 'label: gpt'
@@ -180,7 +197,7 @@ CONFIG
         sha256sum synthetic.raw > disk.sha256
         disk=(-drive if=none,id=empty,format=raw,readonly=on,file=synthetic.raw -device virtio-blk-device,drive=empty)
     fi
-    : > config
+    if [[ -n $development ]]; then cp ramdisk config; else : > config; fi
     bootconfig -a args config >/dev/null
     (ulimit -f 4096; export TMPDIR="$work"; exec timeout -k 3 65 "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1536M -accel tcg \
         -nodefaults -nic none -no-reboot -display none -monitor none -serial stdio \
@@ -189,6 +206,8 @@ CONFIG
     for ((n=0; n<600; n++)); do
         if grep -q 'end Kernel panic' "$log"; then break; fi
         if [[ $name == signed && $mode == --policy ]] && grep -Fq 'init: init second stage started!' "$log"; then break; fi
+        if [[ $name == signed && $mode == --services ]] &&
+            grep -Eq 'vold:s0\) Found android.hardware.boot.IBootControl/default in device VINTF manifest|InitFatalReboot' "$log"; then break; fi
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.1
     done
