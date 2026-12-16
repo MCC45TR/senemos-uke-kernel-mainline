@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 set -Eeuo pipefail
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+trap 'find "$tmp" -depth -delete' EXIT
 mkdir -m700 "$tmp"/{run,home}
 c++ -O2 -Wall -Wextra -Werror -std=c++20 -fPIC "$(dirname "$0")/wayland-live.cpp" \
     -o "$tmp/client" $(pkg-config --cflags --libs Qt6Gui Qt6Test)

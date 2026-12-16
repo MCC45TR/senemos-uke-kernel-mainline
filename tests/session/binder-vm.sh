@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 [[ $# == 3 ]] || { echo "usage: $0 GEN_INIT_CPIO STATIC_TEST_INIT X86_KERNEL" >&2; exit 2; }
 tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
+trap 'find "$tmp" -depth -delete' EXIT
 cp -- "$2" "$tmp/init"
 "$1" - > "$tmp/initrd" <<CPIO
 dir /dev 0755 0 0
