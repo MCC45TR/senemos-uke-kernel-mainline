@@ -2,7 +2,7 @@
 Description=Select an admitted Android or Fedora boot
 DefaultDependencies=no
 After=systemd-udev-trigger.service
-Before=uke-root-guard.service sysroot.mount
+Before=uke-root-guard.service sysroot.mount plymouth-start.service
 ConditionKernelCommandLine=root=PARTLABEL=linux
 ConditionPathExists=/etc/uke-shared-boot.profile
 OnFailure=emergency.target
@@ -12,5 +12,5 @@ Type=oneshot
 ExecStart=/usr/libexec/uke-shared-boot
 RemainAfterExit=yes
 TimeoutStartSec=150
-StandardOutput=journal+console
-StandardError=journal+console
+StandardOutput=journal
+StandardError=journal

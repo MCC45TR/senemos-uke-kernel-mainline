@@ -20,7 +20,21 @@ uke-boot-selector decide PARTUUID FEDORA_READY ANDROID_READY RESCUE_READY open|c
 
 Each readiness argument is `0` or `1`. The coordinator must derive readiness from its verified boot profile, exact partition identity and usable handoff. Mutable selector preferences cannot authorize an operating system. Pass `-` for the PARTUUID on paths with fewer than two operating systems.
 
-On the two-system path, menu mode uses the early framebuffer with volume and short power keys from the native input devices. Cover mode reads the Uke lid switch without opening the display. An unavailable or ambiguous lid state uses the configured default. Menu mode falls back to its initial selection when input or the framebuffer is unavailable.
+With both targets ready, use either volume key to change the selection and
+press power briefly to confirm. A zero timeout hides the menu. Cover mode
+reads the Uke lid switch without opening the display. An unavailable or
+ambiguous lid state uses the configured default. Hold Volume Down when the
+selector starts to recall a hidden menu for five seconds. A pending one-time
+request takes priority. The shared service runs before the Fedora splash
+and sends its diagnostics to the journal.
+
+On a compatible early framebuffer, tap and release a single finger on the
+desired entry. This requires an already active direct Uke NT36532 touchscreen
+whose axes match the display. The selector leaves driver loading to the
+initramfs. Dragging outside the entry or using multiple fingers cancels the
+tap. Lost synchronization disables touch for this menu. Hardware keys remain
+available. Without a framebuffer or usable controls, selection proceeds
+with the initial target.
 
 ## Select a system for the next normal boot
 

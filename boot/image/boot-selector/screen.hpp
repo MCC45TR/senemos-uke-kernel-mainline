@@ -13,6 +13,25 @@
 
 namespace uke::boot_selector {
 
+struct MenuGeometry {
+    unsigned width, height;
+    unsigned scale() const { return std::clamp(std::min(width, height) / 210U, 3U, 16U); }
+    unsigned row(Target target) const { return height / 2 - (target == Target::fedora ? 14U * scale() : 0); }
+    bool matches(unsigned columns, unsigned rows) const {
+        const auto a = std::uint64_t(columns) * height;
+        const auto b = std::uint64_t(rows) * width;
+        return columns && rows && (a > b ? a - b : b - a) <= b / 25;
+    }
+    Target hit(unsigned x, unsigned y) const {
+        const auto unit = scale();
+        if (x < width / 2 - 25 * unit || x >= width / 2 + 25 * unit) return Target::none;
+        for (auto target : {Target::fedora, Target::android}) {
+            if (y >= row(target) - 2 * unit && y < row(target) + 9 * unit) return target;
+        }
+        return Target::none;
+    }
+};
+
 // Original 5×7 glyphs for the two boot entries and countdown digits.
 inline std::array<std::uint8_t, 7> glyph(char value) {
     switch (value) {
@@ -60,7 +79,7 @@ public:
         width_ = geometry.xres;
         height_ = geometry.yres;
         stride_ = fixed.line_length / sizeof(std::uint32_t);
-        scale_ = std::clamp(std::min(width_, height_) / 340U, 3U, 12U);
+        scale_ = layout().scale();
     }
 
     ~Screen() {
@@ -74,6 +93,7 @@ public:
     Screen &operator=(const Screen &) = delete;
 
     bool ready() const { return pixels_ != nullptr; }
+    MenuGeometry layout() const { return {width_, height_}; }
 
     void show(Target selected, unsigned seconds) {
         if (!painted_) {
@@ -81,8 +101,8 @@ public:
             painted_ = true;
         }
         if (selected != selected_) {
-            entry("FEDORA", height_ / 2 - 14 * scale_, selected == Target::fedora);
-            entry("ANDROID", height_ / 2, selected == Target::android);
+            entry("FEDORA", layout().row(Target::fedora), selected == Target::fedora);
+            entry("ANDROID", layout().row(Target::android), selected == Target::android);
             selected_ = selected;
         }
         const unsigned y = height_ / 2 + 19 * scale_;

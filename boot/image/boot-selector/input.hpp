@@ -2,6 +2,7 @@
 #pragma once
 
 #include "state.hpp"
+#include "screen.hpp"
 
 #include <cstring>
 #include <filesystem>
@@ -24,12 +25,77 @@ inline bool input_bit(const std::uint8_t *bits, unsigned index) {
     return (bits[index / 8] & (1U << (index % 8))) != 0;
 }
 
+inline bool menu_keys(std::string_view label) {
+    return label == "gpio-keys" || label == "pmic_pwrkey" || label == "pmic pwrkey" || label == "pmic_resin";
+}
+
+// Type B multitouch. Commit only on release after a single uninterrupted
+// contact. Losing synchronization disables touch for this short menu.
+class TouchGesture {
+public:
+    TouchGesture(MenuGeometry panel, unsigned columns, unsigned rows, int slot)
+        : panel_(panel), columns_(columns), rows_(rows), slot_(slot) {}
+
+    Target event(unsigned type, unsigned code, int value) {
+        if (type == EV_SYN && code == SYN_DROPPED) disabled_ = true;
+        if (disabled_) return Target::none;
+        if (type == EV_ABS && code == ABS_MT_SLOT) slot_ = value;
+        if (slot_ < 0 || slot_ >= 32) {
+            disabled_ = true;
+            return Target::none;
+        }
+        const auto mask = std::uint32_t{1} << slot_;
+        if (type == EV_ABS && code == ABS_MT_TRACKING_ID) {
+            if (value >= 0) {
+                if (contacts_ || releasing_) cancelled_ = true;
+                contacts_ |= mask;
+                x_ = y_ = -1;
+            } else {
+                contacts_ &= ~mask;
+                releasing_ = !contacts_;
+            }
+        }
+        if (type == EV_ABS && (contacts_ & mask)) {
+            if (code == ABS_MT_POSITION_X) x_ = value;
+            if (code == ABS_MT_POSITION_Y) y_ = value;
+        }
+        if (type != EV_SYN || code != SYN_REPORT) return Target::none;
+        if ((contacts_ || releasing_) && !cancelled_) {
+            if (x_ < 0 || y_ < 0 || unsigned(x_) >= columns_ || unsigned(y_) >= rows_) {
+                cancelled_ = true;
+            } else {
+                auto x = static_cast<unsigned>(std::uint64_t(x_) * panel_.width / columns_);
+                auto y = static_cast<unsigned>(std::uint64_t(y_) * panel_.height / rows_);
+                const auto target = panel_.hit(x, y);
+                if (pressed_ == Target::none && !releasing_) pressed_ = target;
+                if (target == Target::none || pressed_ != target) cancelled_ = true;
+            }
+        }
+        if (releasing_) {
+            const auto result = cancelled_ ? Target::none : pressed_;
+            pressed_ = Target::none;
+            releasing_ = cancelled_ = false;
+            return result;
+        }
+        return Target::none;
+    }
+
+private:
+    MenuGeometry panel_;
+    unsigned columns_, rows_;
+    int slot_, x_ = -1, y_ = -1;
+    std::uint32_t contacts_ = 0;
+    Target pressed_ = Target::none;
+    bool releasing_ = false, cancelled_ = false, disabled_ = false;
+};
+
 class Controls {
 public:
     explicit Controls(bool cover) {
         std::error_code error;
         auto entries = std::filesystem::directory_iterator("/dev/input", error);
-        for (const auto &entry : entries) {
+        for (; !error && entries != std::filesystem::directory_iterator{}; entries.increment(error)) {
+            const auto &entry = *entries;
             const auto file = entry.path().filename().string();
             if (file.rfind("event", 0) != 0 || file.size() == 5 ||
                 file.find_first_not_of("0123456789", 5) != std::string::npos) continue;
@@ -49,11 +115,13 @@ public:
                     lid_seen_ = true;
                 }
             }
-            if (!cover && (label == "gpio-keys" || label == "pmic_pwrkey" || label == "pmic pwrkey")) {
+            if (!cover && menu_keys(label)) {
                 std::array<std::uint8_t, (KEY_MAX + 8) / 8> keys{};
                 if (ioctl(fd, EVIOCGBIT(EV_KEY, keys.size()), keys.data()) > 0 &&
                     (input_bit(keys.data(), KEY_VOLUMEUP) || input_bit(keys.data(), KEY_VOLUMEDOWN) ||
                      input_bit(keys.data(), KEY_POWER))) {
+                    if (ioctl(fd, EVIOCGKEY(keys.size()), keys.data()) > 0 &&
+                        input_bit(keys.data(), KEY_VOLUMEDOWN)) menu_held_ = true;
                     keys_.push_back({fd, POLLIN, 0});
                     continue;
                 }
@@ -70,8 +138,51 @@ public:
 
     std::optional<bool> lid() const { return lid_; }
     bool keys_ready() const { return !keys_.empty(); }
+    bool menu_held() const { return menu_held_; }
 
-    enum class Event { idle, move, confirm, unavailable };
+    void attach_touch(MenuGeometry panel) {
+        std::error_code error;
+        auto entries = std::filesystem::directory_iterator("/sys/class/input", error);
+        for (; !error && entries != std::filesystem::directory_iterator{}; entries.increment(error)) {
+            const auto &entry = *entries;
+            const auto name = entry.path().filename().string();
+            if (name.rfind("event", 0) || name.find_first_not_of("0123456789", 5) != name.npos) continue;
+            std::error_code path_error;
+            auto driver = std::filesystem::canonical(entry.path() / "device/device/driver", path_error);
+            if (path_error || driver.filename() != "nt36532-uke-touch") continue;
+            const int fd = open(("/dev/input/" + name).c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+            if (fd < 0) continue;
+            input_id id{};
+            input_absinfo x{}, y{}, slot{};
+            std::array<int, 33> ids{ABS_MT_TRACKING_ID};
+            std::array<std::uint8_t, (INPUT_PROP_MAX + 8) / 8> properties{};
+            if (ioctl(fd, EVIOCGID, &id) < 0 || id.bustype != BUS_SPI ||
+                ioctl(fd, EVIOCGPROP(properties.size()), properties.data()) < 0 ||
+                !input_bit(properties.data(), INPUT_PROP_DIRECT) ||
+                ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &x) < 0 || x.minimum || x.maximum <= 0 ||
+                ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &y) < 0 || y.minimum || y.maximum <= 0 ||
+                !panel.matches(unsigned(x.maximum) + 1, unsigned(y.maximum) + 1) ||
+                ioctl(fd, EVIOCGABS(ABS_MT_SLOT), &slot) < 0 || slot.minimum || slot.maximum < 0 ||
+                slot.maximum >= 32 || ioctl(fd, EVIOCGMTSLOTS(sizeof(ids)), ids.data()) < 0 ||
+                std::any_of(ids.begin() + 1, ids.begin() + 2 + slot.maximum, [](int v) { return v >= 0; })) {
+                close(fd);
+                continue;
+            }
+            if (touch_) {
+                close(fd);
+                close(touch_fd_);
+                keys_.pop_back();
+                touch_.reset();
+                touch_fd_ = -1;
+                return;
+            }
+            touch_.emplace(panel, unsigned(x.maximum) + 1, unsigned(y.maximum) + 1, slot.value);
+            touch_fd_ = fd;
+            keys_.push_back({fd, POLLIN, 0});
+        }
+    }
+
+    enum class Event { idle, move, confirm, unavailable, android, fedora };
 
     Event wait(unsigned milliseconds) {
         if (keys_.empty()) return Event::unavailable;
@@ -79,11 +190,23 @@ public:
         if (ready == 0 || (ready < 0 && errno == EINTR)) return Event::idle;
         if (ready < 0) return Event::unavailable;
         for (auto &key : keys_) {
-            if (key.revents & (POLLERR | POLLHUP | POLLNVAL)) return Event::unavailable;
+            if (key.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                if (key.fd != touch_fd_) return Event::unavailable;
+                close(key.fd);
+                key.fd = -1;
+                touch_.reset();
+                continue;
+            }
             if (!(key.revents & POLLIN)) continue;
             input_event event{};
             const auto bytes = read(key.fd, &event, sizeof(event));
             if (bytes != sizeof(event)) continue;
+            if (key.fd == touch_fd_) {
+                const auto target = touch_->event(event.type, event.code, event.value);
+                if (target == Target::android) return Event::android;
+                if (target == Target::fedora) return Event::fedora;
+                continue;
+            }
             if (event.type != EV_KEY) continue;
             if ((event.code == KEY_VOLUMEUP || event.code == KEY_VOLUMEDOWN) && event.value == 1)
                 return Event::move;
@@ -106,6 +229,9 @@ public:
 
 private:
     std::vector<pollfd> keys_;
+    std::optional<TouchGesture> touch_;
+    int touch_fd_ = -1;
+    bool menu_held_ = false;
     std::optional<bool> lid_;
     bool lid_seen_ = false;
     std::optional<std::int64_t> power_down_;

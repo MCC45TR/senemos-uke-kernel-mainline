@@ -254,12 +254,14 @@ constexpr char usage[] =
 Selection choose(const Layout &layout, const State &state) {
     auto choice = select(layout, state, std::nullopt);
     if (!layout.fedora || !layout.android) return choice;
-    if (state.mode == Mode::cover) return select(layout, state, Controls(true).lid());
-    if (!choice.menu) return choice;
     Controls controls(false);
-    if (!controls.keys_ready()) return {choice.target, false, 0};
+    if (state.mode == Mode::cover) choice = select(layout, state, Controls(true).lid());
+    if (!choice.menu && controls.menu_held()) choice = {choice.target, true, State{}.timeout};
+    if (!choice.menu) return choice;
     Screen screen;
     if (!screen.ready()) return {choice.target, false, 0};
+    controls.attach_touch(screen.layout());
+    if (!controls.keys_ready()) return {choice.target, false, 0};
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(choice.timeout);
     unsigned shown = 0;
     auto shown_target = Target::none;
@@ -274,6 +276,10 @@ Selection choose(const Layout &layout, const State &state) {
         }
         const auto event = controls.wait(static_cast<unsigned>(remaining - ((seconds - 1) * 1000)));
         if (event == Controls::Event::confirm || event == Controls::Event::unavailable) break;
+        if (event == Controls::Event::android || event == Controls::Event::fedora) {
+            choice.target = event == Controls::Event::android ? Target::android : Target::fedora;
+            break;
+        }
         if (event == Controls::Event::move) choice.target = choice.target == Target::fedora ? Target::android : Target::fedora;
     }
     return choice;

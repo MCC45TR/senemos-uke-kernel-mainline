@@ -10,8 +10,53 @@
 
 using namespace uke::boot_selector;
 
+void touch_test() {
+    const MenuGeometry panel{3200, 2136};
+    const int x = 1600;
+    const int y = 1068;
+    const int other = y - 14 * static_cast<int>(panel.scale());
+    assert(panel.hit(x, y) == Target::android);
+    assert(panel.hit(x, other) == Target::fedora);
+    assert(panel.hit(0, 0) == Target::none);
+    assert(panel.hit(x, y - 30) == Target::none);
+    assert(panel.matches(3200, 2136) && !panel.matches(2136, 3200));
+    TouchGesture touch{panel, 3200, 2136, 0};
+    const auto frame = [&] { return touch.event(EV_SYN, SYN_REPORT, 0); };
+    const auto down = [&](int row) {
+        touch.event(EV_ABS, ABS_MT_TRACKING_ID, 5);
+        touch.event(EV_ABS, ABS_MT_POSITION_X, x);
+        touch.event(EV_ABS, ABS_MT_POSITION_Y, row);
+        assert(frame() == Target::none);
+    };
+    const auto up = [&] {
+        touch.event(EV_ABS, ABS_MT_TRACKING_ID, -1);
+        return frame();
+    };
+    down(y);
+    assert(up() == Target::android);
+    down(other);
+    assert(up() == Target::fedora);
+    down(other);
+    touch.event(EV_ABS, ABS_MT_POSITION_Y, y);
+    assert(frame() == Target::none && up() == Target::none);
+    down(other);
+    touch.event(EV_ABS, ABS_MT_POSITION_Y, y);
+    assert(up() == Target::none);
+    down(y);
+    touch.event(EV_ABS, ABS_MT_SLOT, 1);
+    down(other);
+    assert(up() == Target::none);
+    touch.event(EV_ABS, ABS_MT_SLOT, 0);
+    assert(up() == Target::none);
+    down(y);
+    touch.event(EV_SYN, SYN_DROPPED, 0);
+    assert(up() == Target::none);
+    assert(menu_keys("pmic_resin") && menu_keys("gpio-keys") && !menu_keys("USB Keyboard"));
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
+    touch_test();
     State state;
     state.installation[0] = 5;
     state.registration.fedora[0] = 11;
