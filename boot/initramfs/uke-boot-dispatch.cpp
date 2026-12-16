@@ -397,8 +397,24 @@ std::array<unsigned char, N> read_at(int fd, off_t offset)
     return bytes;
 }
 
+// A failed first-stage mount may otherwise trigger Android's format policy.
+// Include every secondary header location from the LUKS2 on-disk format.
+void reject_linux_encryption(int fd)
+{
+    constexpr std::array<unsigned char, 6> primary{'L', 'U', 'K', 'S', 0xba, 0xbe};
+    constexpr std::array<unsigned char, 6> secondary{'S', 'K', 'U', 'L', 0xba, 0xbe};
+    if (read_at<6>(fd, 0) == primary)
+        throw std::runtime_error("Android storage contains a LUKS header");
+    for (off_t offset = 16 * 1024; offset <= 4 * 1024 * 1024; offset *= 2) {
+        if (read_at<6>(fd, offset) == secondary)
+            throw std::runtime_error("Android storage contains a LUKS header");
+    }
+}
+
 void check_android_filesystems(int linux_fd, int userdata_fd, int metadata_fd)
 {
+    reject_linux_encryption(userdata_fd);
+    reject_linux_encryption(metadata_fd);
     constexpr std::array<unsigned char, 2> ext_magic{0x53, 0xef};
     constexpr std::array<unsigned char, 4> f2fs_magic{0x10, 0x20, 0xf5, 0xf2};
     constexpr std::array<unsigned char, 10> linux_label{'U', 'K', 'E', '_', 'L', 'I', 'N', 'U', 'X', 0};
@@ -418,8 +434,11 @@ void check_android_filesystems(int linux_fd, int userdata_fd, int metadata_fd)
         if (read_at<4>(userdata_fd, offset) == f2fs_magic &&
             read_at<20>(userdata_fd, offset + 124) == f2fs_linux_label)
             throw std::runtime_error("userdata contains a UKE_LINUX F2FS volume");
-        if (read_at<4>(metadata_fd, offset) == f2fs_magic)
+        if (read_at<4>(metadata_fd, offset) == f2fs_magic) {
+            if (read_at<20>(metadata_fd, offset + 124) == f2fs_linux_label)
+                throw std::runtime_error("metadata contains a UKE_LINUX F2FS volume");
             metadata_f2fs = true;
+        }
     }
     if (!metadata_f2fs || read_at<2>(metadata_fd, 1024 + 56) == ext_magic)
         throw std::runtime_error("metadata is missing the required F2FS filesystem signature");

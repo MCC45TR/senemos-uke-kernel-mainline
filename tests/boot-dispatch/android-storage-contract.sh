@@ -62,6 +62,16 @@ reject foreign-controller 'ambiguous or non-Uke partition: super'
 mv -- sys/sda4 "$disk"
 ln -sfn -- "../../${disk#sys/}/sda4" "$blocks/sda4"
 
+for offset in 0 16384 32768 65536 131072 262144 524288 1048576 2097152 4194304; do
+    if ((offset == 0)); then header=LUKS; else header=SKUL; fi
+    for device in userdata metadata; do
+        printf '%s\xba\xbe' "$header" | dd of="$device" bs=1 seek="$offset" conv=notrunc status=none
+        reject "encrypted-$device-$offset" 'Android storage contains a LUKS header'
+        dd if=/dev/zero of="$device" bs=1 count=6 seek="$offset" conv=notrunc status=none
+    done
+done
+"${check[@]}"
+
 mkfs.ext4 -q -F -L UKE_LINUX userdata
 reject fedora-userdata 'userdata has an existing Linux filesystem signature'
 truncate -s 0 userdata
@@ -75,6 +85,8 @@ truncate -s 0 metadata
 truncate -s 64M metadata
 mkfs.ext4 -q -F metadata
 reject ext4-metadata 'metadata is missing the required F2FS filesystem signature'
+mkfs.f2fs -q -f -l UKE_LINUX metadata
+reject f2fs-fedora-metadata 'metadata contains a UKE_LINUX F2FS volume'
 mkfs.f2fs -q -f metadata
 mkfs.ext4 -q -F -L other fedora
 reject unprovisioned-fedora 'linux is missing the provisioned Fedora root signature'
