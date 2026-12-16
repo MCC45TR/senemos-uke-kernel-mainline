@@ -765,6 +765,7 @@ void check_dualboot_fstab(std::string_view text)
     };
     bool data = false, metadata = false, persist = false;
     std::map<View, unsigned> logical;
+    std::map<View, unsigned> auxiliary;
     while (!text.empty()) {
         auto line = text.find('\n') == View::npos ? std::exchange(text, {}) : take_token(text, '\n');
         line = trim_parameter(line);
@@ -783,12 +784,15 @@ void check_dualboot_fstab(std::string_view text)
         const auto label = device(source);
         const auto leaf = source.substr(source.rfind('/') + 1);
         check(leaf != "linux" && leaf != "uke_boot_state" && leaf != "fedora_rescue");
-        check(!fs.contains("slotselect_other"));
+        check(!fs.contains("slotselect_other") && !fs.contains("avb_keys") &&
+              !fs.contains("recoveryonly") && !fs.contains("user_devices") &&
+              !mount.contains("bind") && !mount.contains("rbind") && !mount.contains("remount"));
         if (path == "/data" || path == "/metadata" || path == "/mnt/vendor/persist")
             check(!fs.contains("logical") && !fs.contains("slotselect") && !fs.contains("nofail"));
         const auto flag = [&](View key) { return fs[key] == key; };
         if (path == "/data" || leaf == "userdata") {
             check(!data && path == "/data" && label == "userdata" && kind == "f2fs" &&
+                  !fs.contains("first_stage_mount") && !fs.contains("voldmanaged") &&
                   mount["inlinecrypt"] == "inlinecrypt" && flag("latemount") && flag("wait") &&
                   fs["keydirectory"] == "keydirectory=/metadata/vold/metadata_encryption" &&
                   fs["fileencryption"] == "fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0" &&
@@ -796,12 +800,13 @@ void check_dualboot_fstab(std::string_view text)
             data = true;
         } else if (path == "/metadata" || leaf == "metadata") {
             check(!metadata && path == "/metadata" && label == "metadata" && kind == "f2fs" &&
-                  flag("first_stage_mount") && flag("wait"));
+                  flag("first_stage_mount") && flag("wait") && !fs.contains("latemount") &&
+                  !fs.contains("voldmanaged"));
             metadata = true;
         } else if (path == "/mnt/vendor/persist" || leaf == "persist") {
             check(!persist && path == "/mnt/vendor/persist" && label == "persist" && kind == "ext4" &&
                   mount["ro"] == "ro" && mount["noload"] == "noload" && !mount.contains("rw") &&
-                  !fs.contains("check"));
+                  fs_options == "wait");
             persist = true;
         } else if (path == "/system" || path == "/system_ext" || path == "/product" ||
                    path == "/vendor" || path == "/odm" || path == "/vendor_dlkm" ||
@@ -813,6 +818,34 @@ void check_dualboot_fstab(std::string_view text)
                   flag("slotselect") && flag("first_stage_mount") && !fs.contains("nofail") &&
                   fs["avb"] == (system ? "avb=vbmeta_system" : "avb=vbmeta"));
             logical[path] |= bit;
+        } else {
+            // Never pass through a raw UFS path, an arbitrary alias or a
+            // second mount of a protected volume under another name.
+            check(++auxiliary[path] == 1);
+            if (path == "/boot" || path == "/init_boot" || path == "/vendor_boot" ||
+                path == "/dtbo" || path == "/recovery") {
+                check(label == path.substr(1) && kind == "emmc" && mount_options == "defaults" &&
+                      fs.size() == 3 && flag("slotselect") && flag("first_stage_mount") &&
+                      fs["avb"] == "avb=vbmeta");
+            } else if (path == "/misc") {
+                check(label == "misc" && kind == "emmc" && mount_options == "defaults" && fs_options == "defaults");
+            } else if (path == "/storage/sdcard1" || path == "/storage/usbotg") {
+                const bool sd = path == "/storage/sdcard1";
+                check(source == (sd ? "/devices/platform/soc/8804000.sdhci/mmc_host*" :
+                                      "/devices/platform/soc/*.ssusb/*.dwc3/xhci-hcd.*.auto*") &&
+                      kind == "vfat" && mount_options == "nosuid,nodev" &&
+                      fs_options == (sd ? "wait,voldmanaged=sdcard1:auto,encryptable=footer" :
+                                          "wait,voldmanaged=usbotg:auto"));
+            } else if (path == "/vendor/firmware_mnt" || path == "/vendor/dsp" || path == "/vendor/bt_firmware") {
+                check(label == (path == "/vendor/dsp" ? "dsp" :
+                                path == "/vendor/firmware_mnt" ? "modem" : "bluetooth") &&
+                      kind == (label == "dsp" ? "ext4" : "vfat") && mount["ro"] == "ro" &&
+                      !mount.contains("rw") && fs_options == "wait,slotselect");
+            } else {
+                check((path == "/mnt/vendor/qmcs" || path == "/mnt/vendor/spunvm") &&
+                      label == path.substr(path.rfind('/') + 1) && kind == "vfat" &&
+                      mount["nosuid"] == "nosuid" && mount["nodev"] == "nodev" && fs_options == "wait,check");
+            }
         }
     }
     check(data && metadata && logical["/system"] && logical["/vendor"] && logical["/product"]);

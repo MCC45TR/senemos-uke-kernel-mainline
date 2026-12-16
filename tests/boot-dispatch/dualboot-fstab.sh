@@ -68,6 +68,18 @@ reject 's|slotselect,||'
 reject 's|/product ext4 ro|/product ext4 rw|'
 reject '$a/dev/block/by-name/uke_boot_state /scratch ext4 rw wait'
 reject '$a/dev/block/by-name/userdata /other f2fs rw wait'
+reject '/^system /s/$/,avb_keys=\/avb\/other/'
+reject '/\/metadata /s/$/,latemount/'
+reject '/\/data /s/$/,first_stage_mount/'
+reject '/\/data /s/$/,recoveryonly/'
+reject 's|ro,noload|ro,noload,remount|'
+reject '$a/dev/block/sda99 /scratch ext4 rw wait'
+reject '$a/dev/block/by-name/super /misc emmc defaults defaults'
+reject '$a/dev/block/by-name/boot /recovery emmc defaults slotselect,avb=vbmeta,first_stage_mount'
+reject '$a/dev/block/by-name/modem /vendor/firmware_mnt vfat rw wait,slotselect'
+reject '$a/dev/block/by-name/metadata_a /scratch f2fs rw wait'
+reject '$a/dev/block/by-name/spunvm /mnt/vendor/qmcs vfat nosuid,nodev wait,check'
+reject '$a/dev/block/by-name/unknown /storage/usbotg vfat nosuid,nodev wait,voldmanaged=usbotg:auto'
 if [[ -n ${UKE_DONOR_FSTAB:-} ]]; then
     # The read-only compatibility input contains formattable entries.
     cp -- "$UKE_DONOR_FSTAB" fstab
