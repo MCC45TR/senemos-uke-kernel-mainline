@@ -415,6 +415,42 @@ These files are build inputs only. A product still needs rebuilt,
 correctly labeled partitions, reviewed image digests and a signed AVB
 chain. The source ROM remains ineligible for native deployment.
 
+### Combine native Android 17 firmware and policy
+
+Use the same August 2026 private source tree, first-stage receipt,
+signed kernel inputs and QTEE overlay. Use only the reviewed Uke
+Adreno 732 files and both NT36532 variants. The GPU directory contains
+the three `gen71100_*` files. The touch directory contains
+`csot/normal.bin`, `tm/normal.bin` and `odm-NOTICE.xml.gz`.
+Keep these inputs and the resulting tree private.
+
+```sh
+boot/initramfs/android/prepare-android17-native.sh \
+  "$KERNEL_TREE" "$CORE_ROOT" "$ANDROID_RAMDISK_JSON" "$RECEIPT_SHA256" \
+  "$ROM_TREE" "$TEE_OVERLAY" "$GPU_DIR" "$TOUCH_DIR" "$NEW_NATIVE_INPUTS"
+```
+
+Include vendor, vendor_dlkm and ODM together. Preserve root ownership,
+file modes and the merged file contexts. Keep the stock policy mapping
+digests. The post-fs action sets the kernel firmware search path to
+`/vendor/firmware` before loading the display modules. Exclude competing
+firmware path setters. Label only the five files in
+`uke-android17-display.sha256` with `vendor_uke_display_fw`.
+Rebuild the read-only images and verify their labels and AVB chain.
+The inherited evidence class in `native.json` still applies. The
+inspection profile is unsuitable for installation.
+
+For the offline checks use secilc, matchpathcon, a C++20 compiler and
+libsepol development files on the PC. The checker reads the product
+policy in memory. It never changes the PC policy.
+
+```sh
+c++ -std=c++20 -O2 tests/boot-dispatch/android17-firmware-policy.cpp -lsepol -o "$CHECKER"
+tests/boot-dispatch/android17-native.sh "$CHECKER" \
+  "$KERNEL_TREE" "$CORE_ROOT" "$ANDROID_RAMDISK_JSON" "$RECEIPT_SHA256" \
+  "$ROM_TREE" "$TEE_OVERLAY" "$GPU_DIR" "$TOUCH_DIR"
+```
+
 ### ARM64 first-stage regression
 
 Use `tests/boot-dispatch/android17-init-vm.sh` on an isolated development
@@ -530,6 +566,12 @@ adapter and Android init must both refuse that handoff.
   vendor Binder startup and an allocator lookup in the expected domain.
   It cannot establish a successful Binder registration, normal service
   order, a rendered frame or any physical display functionality.
+* `--local-native LINUX_SOURCE SENEMOS_OUTPUT NATIVE_INPUTS` uses both
+  sets of private service inputs and the combined overlay. It includes
+  the five firmware files and checks their image labels. The guest uses
+  the local kernel's own signed modules. An emulated CPU cannot establish
+  that the Adreno or touchscreen loaded firmware or that QTEE accepted
+  a hardware key.
 
 These tests use isolated VM signing keys. They do not qualify the
 production selector, the device bootloader or a complete ROM. Never

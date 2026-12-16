@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 # For a custom Uke product where this is the sole owner of these drivers.
 on post-fs
+    write /sys/module/firmware_class/parameters/path /vendor/firmware
     exec_start vendor.uke-display-modules
 
 service vendor.uke-display-modules /vendor/bin/toolbox modprobe -b -s -v --all=/vendor_dlkm/lib/modules/uke-display/modules.load

@@ -36,8 +36,14 @@ bootctl_files() {
         if (( data_test )); then
             printf '%s\n' '/dev/block/by-name/userdata u:object_r:userdata_block_device:s0' \
                 '/dev/block/by-name/metadata u:object_r:metadata_block_device:s0' >> vendor.fs/etc/selinux/vendor_file_contexts
-            printf '%s\n' 'on late-fs' '    wait_for_prop hwservicemanager.ready true' \
-                '    mount_all /vendor/etc/fstab.qcom --late' >> vendor.fs/etc/init/vm-storage.rc
+            {
+                printf '%s\n' 'on late-fs' '    wait_for_prop hwservicemanager.ready true'
+                if [[ $graphics_test == 1 && -n $tee_overlay ]]; then
+                    # Read back the path from vendor init only in this VM.
+                    echo '    copy /sys/module/firmware_class/parameters/path /dev/kmsg'
+                fi
+                echo '    mount_all /vendor/etc/fstab.qcom --late'
+            } >> vendor.fs/etc/init/vm-storage.rc
         fi
         return
     fi
@@ -57,6 +63,9 @@ tee_vendor_files() {
             overlay) file=$tee_overlay/$path;;
             *) return 1;;
         esac
+        if [[ $graphics_test == 1 && $path == vendor/etc/selinux/vendor_sepolicy.cil ]]; then
+            sum=541162b8fc06fb117fd3eea8bbb2a47de09ea8eccafc2f51cade15eac112b205
+        fi
         check "$file" "$sum"
         install -Dm"$perm" "$file" "vendor.fs/${path#*/}"
         check "vendor.fs/${path#*/}" "$sum"
@@ -64,11 +73,30 @@ tee_vendor_files() {
     done < "$repo/tests/boot-dispatch/android17-vm-qtee.tsv"
 }
 
+display_firmware() {
+    local path sum fw=$tee_overlay/vendor/firmware
+    local context=$tee_overlay/vendor/etc/selinux/vendor_file_contexts
+    for path in /firmware /firmware/qcom /firmware/qcom/uke /firmware/qcom/uke/touch \
+                /firmware/qcom/uke/touch/csot /firmware/qcom/uke/touch/tm; do
+        install -dm755 "vendor.fs$path"
+        echo "vendor_firmware_file $path" >> vendor.labels
+    done
+    while read -r sum path; do
+        check "$fw/$path" "$sum"
+        [[ $(matchpathcon -n -f "$context" "/vendor/firmware/$path") == u:object_r:vendor_uke_display_fw:s0 ]]
+        install -m644 "$fw/$path" "vendor.fs/firmware/$path"
+        check "vendor.fs/firmware/$path" "$sum"
+        echo "vendor_uke_display_fw /firmware/$path" >> vendor.labels
+    done < "$android/uke-android17-display.sha256"
+    cmp "$tee_overlay/vendor/etc/init/uke-android17-display.rc" "$android/uke-android17-display.rc"
+}
+
 graphics_files() {
     local part=$1 sum perm label path dest
     case $part in
         vendor)
-            echo 'vendor_hal_file /lib64/hw' >> vendor.labels
+            if [[ -n $tee_overlay ]]; then display_firmware
+            else echo 'vendor_hal_file /lib64/hw' >> vendor.labels; fi
             install -m644 "$android/uke-android17-display.rc" vendor.fs/etc/init/
             echo 'vendor_configs_file /etc/init/uke-android17-display.rc' >> vendor.labels;;
         odm) echo 'vendor_file /lib64' >> odm.labels;;
@@ -80,8 +108,14 @@ graphics_files() {
            $path =~ ^(vendor|odm)/(lib64(/hw)?|bin/hw|etc/init)/[a-zA-Z0-9_@+.-]+$ ]]
         [[ $path != */.. && $path != */. && $label =~ ^[a-z0-9_]+$ && $perm =~ ^0(644|755)$ ]]
         dest=$part.fs/${path#*/}
-        [[ ! -e $dest ]]
         check "$inputs/graphics/$path" "$sum"
+        if [[ -e $dest ]]; then
+            # Five VNDK libraries are common to QTEE and graphics.
+            [[ -n $tee_overlay && $path == vendor/lib64/* && $perm == 0644 ]]
+            check "$dest" "$sum"
+            grep -Fxq "$label /${path#*/}" vendor.labels
+            continue
+        fi
         install -Dm"$perm" "$inputs/graphics/$path" "$dest"
         check "$dest" "$sum"
         echo "$label /${path#*/}" >> "$part.labels"
@@ -127,9 +161,11 @@ policy_files() {
         if [[ $part == vendor ]]; then
             path=etc/selinux/vendor_file_contexts
             sum=6fc4b08c223f4d8dfaab36d2aec83ace08cb8657ea344f8698ebed2962a674c2
+            if (( graphics_test )); then sum=bd76a495135bc7cd989afd0c0da2588ba18d5213e21761031c232d727a54d2a4; fi
         else
             path=etc/selinux/precompiled_sepolicy
             sum=096dc0dc2138b3638d0b42dbaed4fd1bcfb825c43df3a2b8ebb10e6340d8fed5
+            if (( graphics_test )); then sum=80cb63c491dfeb96ab3d75bdf72f2945b38cc9ad1eadbd1bd1b37130f7cd5f2c; fi
         fi
         check "$tee_overlay/$part/$path" "$sum"
         install -m644 "$tee_overlay/$part/$path" "$part.fs/$path"
@@ -198,6 +234,9 @@ label_fixture() {
         debugfs -R "ea_get -f observed $path security.selinux" "$part.img" 2>>debugfs.log
         cmp context observed
         unlink observed
+        if [[ $label == vendor_uke_display_fw ]]; then
+            debugfs -R "cat $path" "$part.img" 2>>debugfs.log | cmp - "$part.fs$path"
+        fi
     done < "$part.labels"
 }
 
@@ -236,6 +275,7 @@ make_vm_chain() {
             local fs_mb=12
             if [[ $part == vendor && -n $tee_overlay ]]; then fs_mb=24; fi
             if [[ $part == vendor && $graphics_test == 1 ]]; then fs_mb=24; fi
+            if [[ $part == vendor && $graphics_test == 1 && -n $tee_overlay ]]; then fs_mb=48; fi
             truncate -s "${fs_mb}M" "$part.img"
             mkfs.ext4 -qF -b 4096 -E no_copy_xattrs -d "$part.fs" "$part.img"
             if [[ $mode == --policy || $mode == --services ]]; then label_fixture "$part"; fi
@@ -356,6 +396,10 @@ check_vm_graphics() {
         END { if (state!=2 || manager!=1 || started!=2) exit 1 }
     ' normalized > display.loaded || return 1
     sed 's/\.zst$//' "$android/uke-android17-display.modules" | cmp - display.loaded || return 1
+    if grep -Eq 'firmware_class/parameters/path.*failed|avc: +denied.*(vendor_uke_display_fw|firmware_load)' normalized; then return 1; fi
+    if [[ -n ${tee_overlay:-} ]]; then
+        grep -Eq '^\[ *[0-9.]+\] /vendor/firmware$' normalized || return 1
+    fi
     if grep -Eq "binder: $composer:[0-9]+ (cannot find target node|transaction .*failed)" normalized; then return 1; fi
     grep -Fq "Caller(pid=$allocator,uid=1000,sid=u:r:hal_graphics_allocator_default:s0) Found android.hardware.graphics.allocator.IAllocator/default in device VINTF manifest." normalized || return 1
     if grep -Eq 'CANNOT LINK EXECUTABLE|avc: +denied.*(hal_graphics_|surfaceflinger|vendor_modprobe|vndservicemanager)|Fatal signal.*(allocator|composer|surfaceflinger|vndservicemanager)|Unknown symbol|module verification failed' normalized; then return 1; fi

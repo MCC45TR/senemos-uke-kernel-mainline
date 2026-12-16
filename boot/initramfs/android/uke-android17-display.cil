@@ -1,0 +1,8 @@
+; Direct firmware loading on the mainline Uke product. Only five exact
+; vendor paths carry this type. Keep other firmware on the ROM's policy.
+(type vendor_uke_display_fw)
+(roletype object_r vendor_uke_display_fw)
+(typeattributeset file_type (vendor_uke_display_fw))
+(typeattributeset vendor_file_type (vendor_uke_display_fw))
+(allow kernel_202604 vendor_uke_display_fw (file (getattr open read)))
+(allow kernel_202604 vendor_uke_display_fw (system (firmware_load)))

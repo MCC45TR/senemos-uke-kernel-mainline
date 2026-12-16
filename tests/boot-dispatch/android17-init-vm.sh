@@ -11,6 +11,10 @@ ufs_test=0
 data_test=0
 graphics_test=0
 tee_overlay=
+if [[ ${1:-} == --local-native ]]; then
+    graphics_test=1
+    set -- --local-qtee "${@:2}"
+fi
 if [[ ${1:-} == --local-graphics ]]; then
     graphics_test=1
     set -- --local-data "${@:2}"
@@ -35,7 +39,7 @@ case ${1:-} in
         shift 3;;
 esac
 [[ $# == 8 ]] || {
-    echo "Usage: $0 [--signed|--system|--policy|--services|--local-{services,bootctl,ufs,data,graphics} LINUX OUTPUT|--local-qtee LINUX OUTPUT OVERLAY] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
+    echo "Usage: $0 [--signed|--system|--policy|--services|--local-{services,bootctl,ufs,data,graphics} LINUX OUTPUT|--local-{qtee,native} LINUX OUTPUT OVERLAY] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
     exit 2
 }
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
