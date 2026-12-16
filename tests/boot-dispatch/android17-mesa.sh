@@ -6,8 +6,8 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
-if [[ $# != 5 && $# != 6 ]]; then
-    echo "Usage: ${0##*/} LINARO_TGZ TURNIP_USR_SHARE RUNTIME_ROOT ROM_REFS PROBE [MINIGBM_VENDOR]" >&2
+if [[ $# != 5 && $# != 6 && $# != 9 ]]; then
+    echo "Usage: ${0##*/} LINARO_TGZ TURNIP_USR_SHARE RUNTIME_ROOT ROM_REFS PROBE [MINIGBM_VENDOR [DEVELOPMENT INIT GEN_INIT_CPIO]]" >&2
     exit 2
 fi
 here=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -68,7 +68,7 @@ guest() {
         -- /qemu "$@"
 }
 args=()
-if [[ $# == 6 ]]; then
+if [[ $# -ge 6 ]]; then
     # Only import the renderer dependencies. The service must exit before
     # registration when the isolated emulator has no DRM device.
     service=bin/hw/android.hardware.graphics.allocator-service.minigbm
@@ -99,15 +99,18 @@ run() {
 run | tee "$tmp/result"
 grep -Fxq 'PASS Vulkan instance' "$tmp/result"
 [[ $(grep -c '^PASS sphal ' "$tmp/result") == 4 ]]
-if [[ $# == 6 ]]; then
+if [[ $# -ge 6 ]]; then
     grep -Fq 'PASS Mapper5 metadata descriptors ' "$tmp/result"
     mv "$vendor/libdmabufheap.so" "$tmp/heap"
     if run > "$tmp/log" 2>&1; then exit 1; fi
     grep -Fq 'library "libdmabufheap.so" not found' "$tmp/log"
     mv "$tmp/heap" "$vendor/libdmabufheap.so"
 fi
+if [[ $# == 9 ]]; then
+    "$here/android17-vkms.sh" "$7" "$8" "$9" "$runtime" "$tmp/vendor" "$probe"
+fi
 mv "$vendor/libz.so" "$tmp/removed"
 if run > "$tmp/log" 2>&1; then exit 1; fi
 grep -Fq 'library "libz.so" not found' "$tmp/log"
 echo 'PASS input rejection, module staging, Bionic loader and missing dependency checks'
-echo 'No device, GPU rendering, buffer import or display test.'
+echo 'Physical displays and hardware GPU rendering remain untested.'

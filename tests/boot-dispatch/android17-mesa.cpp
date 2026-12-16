@@ -8,6 +8,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef UKE_VKMS_GUEST
+#include "android17-vkms.h"
+#endif
+
 extern "C" android_namespace_t* android_get_exported_namespace(const char*);
 
 static bool checkMinigbm(const android_dlextinfo& info) {
@@ -53,11 +57,21 @@ static bool checkMinigbm(const android_dlextinfo& info) {
         }
     }
     printf("PASS Mapper5 metadata descriptors %zu\n", count);
+#ifdef UKE_VKMS_GUEST
+    if (kms >= 0) return scanout(module, mapper);
+#endif
     return true;
 }
 
 int main(int argc, char** argv) {
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--minigbm"))) return 2;
+    if (argc > 2) return 2;
+    if (argc == 2 && strcmp(argv[1], "--minigbm")) {
+#ifdef UKE_VKMS_GUEST
+        if (strcmp(argv[1], "--vkms") || !openKms()) return 1;
+#else
+        return 2;
+#endif
+    }
     setbuf(stdout, nullptr);
     android_dlextinfo info{};
     info.flags = ANDROID_DLEXT_USE_NAMESPACE;

@@ -520,6 +520,32 @@ selection, HAL declarations, labels and GPU ID. Complete the actual
 Soong build and verify the VINTF, compiled SELinux policy, AVB chain,
 hardware renderer, physical outputs and input before deployment.
 
+#### Virtual display and buffer sharing
+
+For a diskless PC test, enable `CONFIG_DRM_VKMS=y`,
+`CONFIG_CONFIGFS_FS=y` and `CONFIG_DEVTMPFS=y` in the isolated
+Senemos VM seed. Keep the default VKMS card enabled. Use the local
+ARM64 Image with external initramfs support and the fixed systemd
+rdinit path. Keep this configuration out of tablet releases.
+Build the same Bionic probe with `-DUKE_VKMS_GUEST` and libdrm UAPI
+headers. Build `tests/boot-dispatch/android17-vkms-init.cpp` as a
+static ARM64 C++20 executable. Pass the extracted minigbm vendor
+tree and the three extra arguments together.
+
+```sh
+tests/boot-dispatch/android17-mesa.sh "$LINARO_TGZ" "$TURNIP_SHARE" \
+    "$RUNTIME_ROOT" "$ROM_REFS" "$BIONIC_PROBE" "$MINIGBM_VENDOR" \
+    "$VM_DEVELOPMENT" "$STATIC_GUEST_INIT" "$GEN_INIT_CPIO"
+```
+
+The guest creates a second VKMS card with two connectors and independent
+CRTCs. It uses Android gralloc, Mapper5 import, CPU pixel readback and
+DMA-BUF transfer to check 640×480 and 800×600 outputs. It checks active
+modes and vblank progress while disconnecting and reconnecting the
+second output. It has no host graphics or storage passthrough.
+Adreno rendering, SurfaceFlinger and physical displays require
+separate tests.
+
 ### ARM64 first-stage regression
 
 Use `tests/boot-dispatch/android17-init-vm.sh` on an isolated development
