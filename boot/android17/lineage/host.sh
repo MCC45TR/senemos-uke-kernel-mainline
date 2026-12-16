@@ -62,8 +62,35 @@ case "$action" in
     sync)
         # Partial clones also fetch objects during checkout. Bound both
         # phases on hosts that share an anonymous Git service quota.
-        repo sync --no-manifest-update -c --fail-fast --no-clone-bundle \
-            --optimized-fetch --retry-fetches=5 -j2
+        fetch=(--no-manifest-update -c --fail-fast --no-clone-bundle
+               --optimized-fetch --retry-fetches=5)
+        if [[ ${UKE_RESUME_SYNC:-0} == 1 ]]; then
+            # The pinned repo records a checkout time only on success.
+            # Treat the record as a fetch hint. Reconcile the entire
+            # manifest locally before accepting any resolved revisions.
+            repo list -ap > "$resolved"
+            [[ $(wc -l < "$resolved") == 1248 ]] || die 'Incomplete project list'
+            declare -A done_paths=()
+            state=.repo/.repo_localsyncstate.json
+            if [[ -s $state && ! -L $state ]]; then
+                while IFS= read -r path; do
+                    [[ -n $path ]] && done_paths["$path"]=1
+                done < <(jq -r 'to_entries[] | select(.value.last_checkout != null and
+                    .value.last_checkout >= .value.last_fetch) | .key' "$state")
+            fi
+            pending=()
+            while IFS= read -r path; do
+                [[ -n ${done_paths[$path]:-} && -e $path/.git ]] || pending+=("$path")
+            done < "$resolved"
+            echo "Remaining source checkouts: ${#pending[@]}"
+            if (( ${#pending[@]} )); then
+                repo sync "${fetch[@]}" -j1 "${pending[@]}"
+            fi
+            repo sync --no-manifest-update --local-only --fail-fast -j1
+            repo manifest > "$resolved"
+        else
+            repo sync "${fetch[@]}" -j2
+        fi
         ;;
 esac
 verify_repo

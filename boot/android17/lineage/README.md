@@ -108,6 +108,14 @@ available locally. After a successful sync, resume an interrupted build
 with the build command. Keep the resolved manifest and output directory
 together. The build checks the manifest again before invoking Soong.
 
+On a rate-limited host, wait for the service to recover and use
+`UKE_RESUME_SYNC=1 ./host.sh sync "$HOME/android-uke"` with the same
+manifest and unmodified checkout. This mode requests unfinished
+projects one at a time. It uses the checkout timestamps from repo
+v2.75 to select downloads, then runs a local sync across the complete
+manifest and the same source checks. Use the regular sync command to
+refresh every branch or repair missing Git objects.
+
 The output directory is `out/uke-framework/target/product/uke`.
 The build checks the resolved Soong product before compilation.
 Inspect `framework.sha256` and `graphics.sha256` locally. The latter
