@@ -32,7 +32,9 @@ static int peer(QProcess& process, int rounds, const QString& mode = {}) {
     const QString dir = QCoreApplication::applicationDirPath();
     process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     QStringList args{QString::number(remote.value), QString::number(rounds)};
-    if (!mode.isEmpty() && qEnvironmentVariableIsSet("UKE_SESSION_ART")) {
+    if (mode == "canvas") {
+        process.start(qEnvironmentVariable("UKE_SESSION_CANVAS"), {QString::number(remote.value)});
+    } else if (!mode.isEmpty() && qEnvironmentVariableIsSet("UKE_SESSION_ART")) {
         process.start(qEnvironmentVariable("UKE_SESSION_ART"), {QString::number(remote.value), mode});
     } else if (!mode.isEmpty()) {
         process.start(qEnvironmentVariable("JAVA_HOME") + "/bin/java",
@@ -256,6 +258,113 @@ static void sessionCycle(Supervisor::Mode mode) {
     require(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0, "peer failed");
 }
 
+static QByteArray canvasLine(QProcess& process) {
+    waitFor([&] { return process.canReadLine() || process.state() == QProcess::NotRunning; });
+    auto line = process.readLine().trimmed();
+    require(!line.isEmpty(), "Android graphics process ended unexpectedly");
+    return line;
+}
+
+static void finishCanvas(QProcess& process) {
+    require(canvasLine(process) == "DONE", "guest did not see output revocation");
+    waitFor([&] { return process.state() == QProcess::NotRunning; });
+    require(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+            "framework shutdown failed");
+}
+
+static void canvasPixels() {
+    using namespace uke::session::control;
+    QProcess process;
+    Fd session(peer(process, 0, "canvas"));
+    auto command = [&](Action action) {
+        pollfd state{session.value, POLLIN, 0};
+        Command cmd;
+        Fd unused;
+        require(poll(&state, 1, 9000) == 1 && receive(session.value, cmd, unused) &&
+                cmd.action == action && !cmd.request && !cmd.task, "expected display command");
+        return cmd.view;
+    };
+    require(!command(Action::outputs), "wrong mode");
+    int pair[2];
+    require(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) == 0, "socketpair");
+    Fd channel(pair[0]), guest(pair[1]);
+    Packet route;
+    route.view = 21;
+    route.revision = 1;
+    route.width = 181;
+    route.height = 99;
+    route.dpi = 320;
+    route.milliHz = 120000;
+    require(sendPacket(session.value, message(Action::offer, route.view), guest.value), "offer");
+    guest.reset();
+    require(sendPacket(channel.value, route) && command(Action::bound) == route.view, "attach");
+    pollfd ready{channel.value, POLLIN, 0};
+    require(!poll(&ready, 1, 0), "early Canvas frame");
+    require(sendPacket(session.value, message(Action::start, route.view)), "start drawing");
+    for (int n = 1; n <= 2; ++n) {
+        Packet p;
+        Fd file;
+        require(poll(&ready, 1, 5000) == 1 && receive(channel.value, p, file) &&
+                p.kind == Kind::pixels && p.sameRoute(route) && p.serial == uint64_t(n) &&
+                immutable(file.value, p.bytes()), "bad Canvas frame");
+        uint32_t center = 0, corner = 0;
+        off_t pos = 4 * (p.height / 2 * p.width + p.width / 2);
+        require(pread(file.value, &corner, 4, 0) == 4 && corner == 0xff112337 &&
+                pread(file.value, &center, 4, pos) == 4 && center == 0xff37acca,
+                "Canvas pixels changed in transit");
+        if (n == 1) {
+            // Change dimensions before acknowledging the old buffer.
+            route.revision++;
+            route.width = 128;
+            route.height = 201;
+            require(sendPacket(channel.value, route), "resize");
+        }
+        p.kind = Kind::consumed;
+        require(sendPacket(channel.value, p), "release Canvas buffer");
+    }
+    require(canvasLine(process) == "PAINTED 21", "missing resized frame acknowledgement");
+    channel.reset();
+    process.write("d", 1);
+    require(canvasLine(process) == "RETIRED 21", "unplug during submit closed session");
+    require(sendPacket(session.value, message(Action::retired, route.view)), "delayed withdrawal");
+    process.write("w", 1);
+    require(canvasLine(process) == "AWAKE", "missed compositor wake");
+    session.reset();
+    finishCanvas(process);
+    std::cerr << "PASS Android 17 Canvas pixel samples, resize during flight and compositor wake\n";
+}
+
+static void canvasDisplays() {
+    QProcess process;
+    int ends = 0;
+    Supervisor owner(Fd{peer(process, 0, "canvas")}, Supervisor::Mode::outputs, [&] { ++ends; });
+    auto view = [&](QByteArray kind) {
+        auto fields = canvasLine(process).split(' ');
+        require(fields.size() == 2 && fields[0] == kind && fields[1].toULongLong(), "output event");
+        return fields[1].toULongLong();
+    };
+    auto painted = [&] {
+        auto id = view("PAINTED");
+        require(owner.bound(id) && owner.lastAccepted(id) == 1, "missing Wayland frame");
+        return id;
+    };
+    auto a = painted(), b = painted();
+    require(a != b && owner.count() == 2, "mirrored outputs");
+    require(QProcess::execute("/usr/bin/kscreen-doctor", {"output.Virtual-1.disable"}) == 0, "disable");
+    auto gone = view("RETIRED");
+    auto kept = gone == a ? b : a;
+    require((gone == a || gone == b) && owner.count() == 1 && !owner.bound(gone) &&
+            owner.bound(kept) && owner.lastAccepted(kept) == 1, "lost unrelated display");
+    require(QProcess::execute("/usr/bin/kscreen-doctor", {"output.Virtual-1.enable"}) == 0, "enable");
+    auto fresh = painted();
+    require(fresh > std::max(a, b) && owner.count() == 2 && owner.bound(kept), "stale display");
+    owner.revoke();
+    finishCanvas(process);
+    require(ends == 1 && !owner.count() && QGuiApplication::topLevelWindows().isEmpty(),
+            "logout leaked output");
+    std::cerr << "PASS Android 17 Canvas to two Wayland outputs, unplug, reconnect and logout\n";
+}
+
 static void refusedSessions() {
     using namespace uke::session::control;
     for (int scenario = 0; scenario < 9; ++scenario) {
@@ -310,6 +419,11 @@ int main(int argc, char** argv) try {
     require(qEnvironmentVariable("WAYLAND_DISPLAY") == "uke-test" &&
             qEnvironmentVariable("UKE_SESSION_TEST") == "virtual" &&
             QGuiApplication::screens().size() == 2, "isolated KWin required");
+    if (qEnvironmentVariableIsSet("UKE_SESSION_CANVAS")) {
+        canvasPixels();
+        canvasDisplays();
+        return 0;
+    }
     inspectPixels();
     std::map<ViewId, View> routes;
     std::set<ViewId> ended;
@@ -336,6 +450,13 @@ int main(int argc, char** argv) try {
         waitFor([&] { return ended.contains(a.id) && ended.contains(b.id); });
         require(first.lastAccepted() == 1 && second.lastAccepted() == 1, "missing display frame");
     }
+    // This low-level peer accepts exactly two configurations. Isolate the
+    // resize from a compositor-driven screen migration (a third revision).
+    // Presentation and the display supervisor handle dynamic outputs below.
+    views.clear();
+    require(QProcess::execute("/usr/bin/kscreen-doctor", {"output.Virtual-1.disable"}) == 0,
+            "isolate resize");
+    waitFor([&] { return app.screens().size() == 1; });
     auto id = views.showTask(23, "Task", {400, 240});
     views.showTask(47, "Other", {200, 220});
     waitFor(ready);
@@ -353,6 +474,9 @@ int main(int argc, char** argv) try {
     require(channel.lastAccepted() == 2, "missing resized frame");
     views.clear();
     require(routes.empty(), "leaked routes");
+    require(QProcess::execute("/usr/bin/kscreen-doctor", {"output.Virtual-1.enable"}) == 0,
+            "restore second output");
+    waitFor([&] { return app.screens().size() == 2; });
     lifetime();
     if (!qEnvironmentVariableIsSet("UKE_FRAME_ARM64")) {
         sessionCycle(Supervisor::Mode::windows);

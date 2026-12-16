@@ -4,8 +4,10 @@
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
+canvas=false
+if [[ ${1:-} == --canvas ]]; then canvas=true; shift; fi
 [[ $# == 6 ]] || {
-    echo "Usage: $0 SYSTEM_IMG ANDROID_ARM64_CXX ANDROID_JAR D8_JAR QEMU_AARCH64_STATIC NEW_DIRECTORY" >&2
+    echo "Usage: $0 [--canvas] SYSTEM_IMG ANDROID_ARM64_CXX ANDROID_JAR D8_JAR QEMU_AARCH64_STATIC NEW_DIRECTORY" >&2
     exit 2
 }
 : "${JAVA_HOME:?provide a host JDK}"
@@ -33,8 +35,9 @@ ln root/classes.dex root/app/classes.dex
 install -m700 "$src"/frames-{art,bionic}.sh root/
 # Keep test-only code in a separate DEX and native library.
 "$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "$sdk" -d classes "$guest"/*.java
-"$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "classes:$sdk" -d tests \
-    "$src"/{FramePeer,SessionPeer}.java
+peers=("$src"/{FramePeer,SessionPeer}.java)
+if $canvas; then peers+=("$src/CanvasPeer.java"); fi
+"$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "classes:$sdk" -d tests "${peers[@]}"
 "$JAVA_HOME/bin/java" -cp "$d8" com.android.tools.r8.D8 --min-api 35 --map-diagnostics warning error \
     --lib "$sdk" --classpath classes --output fixture tests/org/senemos/session/*.class
 mv fixture/classes.dex root/app/tests.dex
@@ -124,6 +127,26 @@ for round in {1..16}; do
     debugfs -f plan "$system" >>extract.log 2>&1
 done
 [[ ! -s plan ]]
+if $canvas; then
+    mkdir root/system/framework
+    for jar in framework framework-graphics framework-location ext telephony-common voip-common \
+            ims-common framework-ondeviceintelligence-platform WfdCommon; do
+        dump "$system" "/system/framework/$jar.jar" "root/system/framework/$jar.jar"
+    done
+    dump "$system" /system/build.prop build.prop
+    for property in ro.system.product.cpu.abilist{,64}=arm64-v8a \
+            ro.build.version.{sdk=37,sdk_full=37.0,release=17,codename=REL,all_codenames=REL}; do
+        grep -Fxq "$property" build.prop
+    done
+    c++ -std=c++20 -Werror -Wall -Wextra "$src/canvas-metadata.cpp" -o metadata
+    ./metadata > root/abi
+    chmod 400 root/abi
+    "$cxx" -std=c++20 -Wall -Wextra -Werror -O2 -fPIE -pie -nostdlib++ -fno-exceptions -fno-rtti \
+        -mbranch-protection=standard -fstack-protector-strong -Wl,-z,relro,-z,now,-z,defs,-z,max-page-size=16384 \
+        -Lroot/system/lib64 -Lroot/apex/com.android.art/lib64 "$src/canvas-runtime.cpp" \
+        -lnativehelper -landroid_runtime -o root/system/bin/canvas-test
+    install -m700 "$src/frames-canvas.sh" root/
+fi
 check_system
 # Expose only the scratch configuration directory for writes.
 timeout -k 2 15 bwrap --unshare-all --die-with-parent --clearenv \

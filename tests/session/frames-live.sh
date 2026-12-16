@@ -25,6 +25,13 @@ env -i PATH=/usr/bin:/bin HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" \
     --height 600 --output-count 2 --no-kactivities --no-global-shortcuts \
     --socket uke-test --exit-with-session "$tmp/client" 2>&1 | tee "$tmp/log"
 }
+if [[ $# == 2 && $1 == --canvas ]]; then
+    [[ -x $2 && $2 == /* ]]
+    run_session "UKE_SESSION_CANVAS=$2"
+    grep -qF 'PASS Android 17 Canvas pixel samples' "$tmp/log"
+    grep -qF 'PASS Android 17 Canvas to two Wayland outputs' "$tmp/log"
+    exit 0
+fi
 run_session
 grep -qF 'PASS Java/JNI' "$tmp/log"
 grep -qF 'PASS session supervisor' "$tmp/log"

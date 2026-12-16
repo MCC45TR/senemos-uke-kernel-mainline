@@ -21,7 +21,7 @@ trap 'find "$work" -depth -delete' EXIT
 mkdir "$work/result"
 "$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "$sdk" -d "$work/classes" \
     "$guest/FrameStream.java" "$guest/HostedDisplay.java" \
-    "$guest/SessionLink.java" "$guest/HostedSession.java"
+    "$guest/SessionLink.java" "$guest/HostedSession.java" "$guest/HostedOutputs.java"
 "$JAVA_HOME/bin/java" -cp "$d8" com.android.tools.r8.D8 --min-api 35 --map-diagnostics warning error \
     --lib "$sdk" --output "$work/result" "$work"/classes/org/senemos/session/*.class
 flags=(-O2 -Wall -Wextra -Werror -std=c++20 -fno-exceptions -fno-rtti -nostdlib++

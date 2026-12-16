@@ -71,12 +71,34 @@ session manager for authentication, namespace setup and endpoint delivery.
   Discard pending state in `onRemoved()` and all state in `onEnded()`.
   The supervisor rejects early frame data, removes unbound views after
   15 seconds and withholds input until the binding is active.
-* For a dedicated login, select `Supervisor::Mode::outputs`. The guest
-  endpoint belongs to the ROM's full-display producer. It must use
-  `SessionLink` in output mode, bind each offered view with task zero
-  and wait for START before submitting pixels. This mode rejects app
-  window requests. The application-only `HostedSession` cannot supply a
-  primary Android display. A compositor integration is still required.
+* For a dedicated login, select `Supervisor::Mode::outputs`. Construct
+  `HostedOutputs` on the trusted compositor's output thread with the
+  Android endpoint and a separate, readable local wake descriptor.
+  The object takes ownership of the endpoint on success. Keep the
+  wake descriptor open until the session closes. This mode rejects
+  application window requests and binds each output with task zero.
+
+Call `next()` on that same thread. It sleeps until a socket or the
+local wake source changes. The ROM must provide its own compositor
+integration and seat authorization. Keep protected layers out of these
+buffers during composition. Never use this path for a protected display.
+
+* On CONFIGURE, allocate or resize the compositor output using the
+  supplied dimensions, DPI and refresh rate. Call `attach(output)` once
+  after reserving a new output. Keep only the newest Output object for
+  a view, even when the dimensions stay the same.
+* On CONFIGURE, READY or local damage, check `ready(output)`. Call
+  `submit(output, publicRgba, rowStride)` with a direct public RGBA
+  buffer only when the current revision has damage. The method copies
+  synchronously. A false result means to wait for another event.
+  One frame per output can await release. READY permits another frame
+  and does not imply physical presentation.
+* On WAKE, drain the local source and process revocation before damage.
+  Wake this thread immediately on lock, logout, profile change or
+  authorization loss. Close the session and discard outstanding frames.
+* On RETIRE, release that view. On END or failure, release all outputs.
+  Always use try-with-resources for `HostedOutputs`. A new login needs
+  fresh descriptors.
 
 The supervisor accepts up to 16 simultaneous routes. Its input callback
 receives the view, the confirmed task ID (zero for a display) and a
@@ -179,6 +201,22 @@ placement events and synthetic pixels. Android framework services,
 real launcher dispatch, user authentication, the task observer and
 hardware are outside this test. Keep the entire directory private.
 Never include these checks, test images or runtime extracts in a ROM.
+
+For the optional Android 17 graphics check, supply a host C++20 compiler
+and prepare a fresh directory with the same inputs.
+
+```bash
+tests/session/prepare-art.sh --canvas "$SYSTEM_IMG" "$ANDROID_CXX" "$ANDROID_JAR" \
+  "$D8_JAR" "$QEMU_STATIC" "$NEW_GRAPHICS_DIR"
+tests/session/frames-live.sh --canvas "$NEW_GRAPHICS_DIR/frames-canvas.sh"
+```
+
+This loads selected framework JARs and registers the ROM's JNI methods
+in a standalone ART process. A private read-only fixture supplies the
+checked CPU ABI and Android API version fields inside a disposable user
+namespace. CanvasPeer draws software bitmaps and drives HostedOutputs
+through the frame bridge to virtual Wayland screens. This test has no
+Android system services, hardware compositor, SystemUI or login manager.
 
 ### Low-level views
 
