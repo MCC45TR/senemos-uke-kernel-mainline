@@ -14,7 +14,7 @@ lists from the framework output. Keep kernel development on the PC.
 
 Run on a fresh, unprivileged x86_64 Linux build host. Follow the
 [AOSP host requirements](https://source.android.com/docs/setup/start/requirements)
-and install Git LFS, xmllint, the Android build dependencies and the
+and install Git LFS, xmllint, jq, the Android build dependencies and the
 [Android repo launcher](https://gerrit.googlesource.com/git-repo/+/refs/tags/v2.75/repo).
 Use the v2.75 launcher with SHA-256
 `d5a78beb87231cadcab6cf40a4db7ea563db70e67a21c249c99090fed6b448a7`.
@@ -24,7 +24,8 @@ out of the tablet and kernel payloads.
 
 Use a separate, empty source directory on a case-sensitive filesystem.
 Run these commands from this directory in the Senemos checkout.
-Keep the adjacent `../msm` directory with it.
+Keep the adjacent `../msm` directory and the storage scripts under
+`../../initramfs/android` with it.
 
 ```bash
 mkdir "$HOME/android-uke"
@@ -67,6 +68,26 @@ Use `tests/boot-dispatch/android17-lineage.sh ANDROID_ROOT XIAOMI_VENDOR_ROOT`
 from the Senemos repository for the PC Make check. Pass the two
 directories `uke` and `sm8635-common` under the second argument,
 each containing its original vendor makefiles.
+
+## Private storage inputs
+
+Both sync and build check the common vendor makefile and its 96
+copied init and shell inputs. The product uses the same reviewed
+fstab for first stage, vendor and the board configuration. It omits
+automatic formatting, keeps persist read-only without journal replay
+and retains the firmware-only charger table. Ten vendor and ODM init
+files omit operations on calibration, rescue, logfs and numbered UFS
+partitions. Generated files stay in `device/uke/senemos-storage`.
+The build checks the resolved copy destinations before compilation.
+
+Run `tests/boot-dispatch/android17-lineage-storage.sh ANDROID_ROOT XIAOMI_VENDOR_ROOT`
+on Linux with e2fsprogs and the original private vendor sources.
+The test uses disposable ext4 files. The [storage profile](storage.json)
+pins sources only. Final vendor and ODM images require a separate
+review with their image hashes and the matching signed boot chain.
+The boot selector requires a separate Linux root, Android userdata
+and F2FS metadata. Never use a Fedora root labeled `userdata` as
+Android data.
 
 ## Framework build
 

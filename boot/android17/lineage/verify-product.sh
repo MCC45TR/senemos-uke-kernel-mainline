@@ -14,7 +14,7 @@ vars=(TARGET_DEVICE TARGET_ARCH PLATFORM_SDK_VERSION TARGET_PRODUCT PRODUCT_MODE
       TARGET_NO_KERNEL TARGET_NO_KERNEL_OVERRIDE BOARD_AVB_ENABLE AB_OTA_PARTITIONS
       BUILDING_SYSTEM_IMAGE BUILDING_PRODUCT_IMAGE BUILDING_SYSTEM_EXT_IMAGE PRODUCT_BUILD_SUPER_PARTITION
       PRODUCT_PACKAGES PRODUCT_VENDOR_PROPERTIES TARGET_SYSTEM_PROP PRODUCT_COPY_FILES
-      BOARD_VENDOR_SEPOLICY_DIRS "${empty[@]}")
+      BOARD_VENDOR_SEPOLICY_DIRS TARGET_RECOVERY_FSTAB "${empty[@]}")
 if [[ ${1:-} == --vars ]]; then echo "${vars[*]}"; exit 0; fi
 [[ $# == 1 ]] || exit 2
 die() { echo "Invalid Android product selection: $*" >&2; exit 1; }
@@ -69,4 +69,31 @@ done
 [[ ${data[TARGET_SYSTEM_PROP]} != *device/xiaomi/uke/configs/properties/system.prop* &&
    " ${data[PRODUCT_COPY_FILES]} " != *':kernel '* && ${data[PRODUCT_COPY_FILES]} != *:kernel:* &&
    ${data[PRODUCT_COPY_FILES]} != */etc/init/init.qti.graphics.rc* ]] || die 'reference OTA, kernel or init'
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+storage=device/uke/senemos-storage
+fstab=$storage/first_stage_ramdisk/fstab.qcom
+[[ ${data[TARGET_RECOVERY_FSTAB]} == "$fstab" ]] || die 'recovery fstab'
+paths=$(jq -er '.second_stage.product | keys[]' "$here/storage.json")
+declare -A expected=(
+    [vendor_ramdisk/first_stage_ramdisk/fstab.qcom]=$fstab
+    [vendor/etc/fstab.qcom]=$fstab
+    [vendor/etc/charger_fw_fstab.qti]=vendor/xiaomi/sm8635-common/proprietary/vendor/etc/charger_fw_fstab.qti
+    [recovery/root/vendor/etc/charger_fstab.qti]=device/xiaomi/sm8635-common/charger_fstab.qti
+)
+while read -r path; do expected[$path]=$storage/$path; done <<< "$paths"
+read -r -a copies <<< "${data[PRODUCT_COPY_FILES]}"
+for item in "${copies[@]}"; do
+    dest=${item#*:}
+    dest=${dest%%:*}
+    case $dest in
+        vendor/etc/fstab.*|odm/etc/fstab.*|vendor_ramdisk/first_stage_ramdisk/fstab.*|*/etc/*charger*fsta*|*/etc/init/*.rc)
+            if [[ -n ${expected[$dest]+x} ]]; then
+                [[ ${item%%:*} == "${expected[$dest]}" ]] || die "$dest"
+                expected[$dest]=''
+            elif [[ $dest != */etc/init/*.rc ]]; then
+                die "$dest"
+            fi ;;
+    esac
+done
+for path in "${!expected[@]}"; do [[ -z ${expected[$path]} ]] || die "missing $path"; done
 echo 'Verified Uke framework build selection'

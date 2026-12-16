@@ -327,6 +327,12 @@ and charger mount actions and omit the reviewed attempts to change
 permissions, labels and directories on the read-only persist volume.
 Do not redistribute vendor files or run their init commands on the PC.
 
+The [LineageOS product](../../boot/android17/lineage/README.md)
+stages its own storage sources during sync and build. Its
+`uke-lineage24-v1` policy uses full vendor and ODM paths in
+`second_stage.source` and `second_stage.product`. Keep this policy
+and the complete file lists when reviewing the final image hashes.
+
 After building, use a new independently reviewed profile with the
 finished logical image hashes, matching boot inputs and signed AVB
 chain. Put the final unmounted raw ext4 `vendor.img` and `odm.img`

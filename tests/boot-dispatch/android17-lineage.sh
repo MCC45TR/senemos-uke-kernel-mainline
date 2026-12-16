@@ -52,6 +52,8 @@ TARGET_PRODUCT := lineage_uke_senemos
 PRODUCT_PACKAGES := SystemUI
 PRODUCT_COPY_FILES :=
 TARGET_COPY_OUT_VENDOR := vendor
+TARGET_COPY_OUT_VENDOR_RAMDISK := vendor_ramdisk
+TARGET_COPY_OUT_RECOVERY := recovery
 TARGET_COPY_OUT_ODM := odm
 soong_config_set = $(if $(filter minigbm,$(1)),$(eval selected_gbm := $(3)))
 inherit-product = $(info inherit $(strip $(1)))
@@ -79,6 +81,8 @@ for file in device/uke/senemos/{uke,common}.mk vendor/xiaomi/uke/uke-vendor.mk; 
 done
 verify values
 for bad in "PRODUCT_PACKAGES:vendor.qti.hardware.display.composer-service" \
+           "PRODUCT_COPY_FILES:prebuilt:vendor/etc/fstab.qcom" "PRODUCT_COPY_FILES:other:odm/etc/fstab.uke" \
+           "PRODUCT_COPY_FILES:original:odm/etc/init/init.cirrus.rc" "TARGET_RECOVERY_FSTAB:original" \
            "PRODUCT_COPY_FILES:prebuilt:kernel" "PRODUCT_VENDOR_PROPERTIES:ro.hardware.egl=adreno" \
            "BOARD_AVB_MAKE_VBMETA_IMAGE_ARGS:--flags 3" "AB_OTA_PARTITIONS:abl" \
            "TARGET_PREBUILT_KERNEL:prebuilt" "BUILDING_BOOT_IMAGE:true" \
@@ -91,4 +95,4 @@ if verify rejected 2>/dev/null; then exit 1; fi
 echo '# local' >> vendor/extra/BoardConfigExtra.mk
 if bash "$here/stage.sh" >/dev/null 2>&1; then exit 1; fi
 grep -Fxq '# local' vendor/extra/BoardConfigExtra.mk
-echo 'PASS Uke Make inputs and ten negative controls. Full Soong build pending.'
+echo 'PASS Uke Make inputs and fourteen negative controls. Full Soong build pending.'

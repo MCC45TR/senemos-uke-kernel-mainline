@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "profile_id": "lineage-24-uke",
+  "device": "uke",
+  "android_api": 37,
+  "files": {
+    "fstab.qcom": "2714faf42e1ab680144ed8518fdd96d8a74f1a131baba42f2a42fd294d9daa06"
+  },
+  "first_stage_fstab_sha256": "cc64f4adc5796f1c5f681d69e2fc76f904c1859c8148264f7ae95fce1c642691",
+  "second_stage": {
+    "policy": "uke-lineage24-v1",
+    "charger_fw_fstab.qti": "ea20ec5865dbfc2d877fcd7cc407f2eb58a1e7c89f3b9ed2389dc7f996dade33",
+    "init_inventory_sha256": "a70135931fcdc9337e1caa82b9e32e1250d5207f915472b86398f4db414bbf3c",
+    "source": {
+      "odm/etc/init/init.awinic.rc": "020537984155650a7a304d3337b93ed918b86f0feddcb58c9894c2484048f018",
+      "odm/etc/init/init.cirrus.rc": "889c35f9e3ad000bc0edad570a6c4dff488d81a1032f5fc22107d1de20fe8c72",
+      "odm/etc/init/init.foursemi.rc": "9d55542b20b8cd32256c57d7df4b414e9fb94bee92a083eee706d915b71babbd",
+      "odm/etc/init/init.sia91xx.rc": "e30030563bb93b00f9f5e0d75f8a2fd7012fe7e10336a063024761db8f9a303e",
+      "odm/etc/init/vendor.xiaomi.hw.touchfeature-service.rc": "a0820ee10a3fa612008c36d498b0dcf855b74329669628e24c29f404ed1cb536",
+      "vendor/etc/init/feature_enabler_client.rc": "03794cb79b1206a61c126ff283215ef41419e5978a2b8d0bd1049b8300385740",
+      "vendor/etc/init/hw/init.qcom.rc": "57ea385ebfbdd5e53e4b044c87b04ed32f17deb35c8ec2627fae4232501b95bf",
+      "vendor/etc/init/hw/init.qti.kernel.rc": "bf871dd2aa13ad6fbc4637e09f351288c9d7bf6deb65260c84e5a0d8bff7981b",
+      "vendor/etc/init/hw/init.target.rc": "950098b95565d5027fad61f984d4364add76540f529534841e53f1168768df20",
+      "vendor/etc/init/init.vendor.sensors.rc": "840b6c42d59fd868b74b8166d2dcdc05f0290bb7ab012b076cd2d2c3c283539f"
+    },
+    "product": {
+      "odm/etc/init/init.awinic.rc": "b4bb3090634172b2abadca46869985a5d8b0a5ae6c57fe411807f186dcbdd5fa",
+      "odm/etc/init/init.cirrus.rc": "37a96d442848731eeb0492605226c436cba63f12eebc31eca6e7a1eb9cf0a03a",
+      "odm/etc/init/init.foursemi.rc": "b4bb3090634172b2abadca46869985a5d8b0a5ae6c57fe411807f186dcbdd5fa",
+      "odm/etc/init/init.sia91xx.rc": "b4bb3090634172b2abadca46869985a5d8b0a5ae6c57fe411807f186dcbdd5fa",
+      "odm/etc/init/vendor.xiaomi.hw.touchfeature-service.rc": "6d0c18c406375d9868309e8a175d40b564fa2959838b442b211e9a287bdf4f2e",
+      "vendor/etc/init/feature_enabler_client.rc": "9ea43fb9a0e8126ecb85d31c71bb3fa47a85a57db3490cfbc965d8a830392196",
+      "vendor/etc/init/hw/init.qcom.rc": "bb30b447d4242f7952ebd11a90fad235faff2eebf7bdcc57ba5b1f719e427863",
+      "vendor/etc/init/hw/init.qti.kernel.rc": "18b7493e66c71a6a79cb548f0eb458a98f68096fe8e21ab50a83beeb36b1649e",
+      "vendor/etc/init/hw/init.target.rc": "70a7d7cfc426b50dcf8c7a382c7a57d7125bba62804f8c23e8e7b57139c0857d",
+      "vendor/etc/init/init.vendor.sensors.rc": "df8e2a3f3a95c3a9592e1d581c03926acd535f6c0f31746dc4849d48440dfae2"
+    }
+  }
+}

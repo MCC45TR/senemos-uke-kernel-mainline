@@ -38,6 +38,13 @@ sed -e '1i LOCAL_PATH := device/xiaomi/sm8635-common' \
     "$common/common.mk" > "$tmp/common.mk"
 grep -Fxq 'include vendor/xiaomi/sm8635-common/sm8635-common-vendor.mk' "$tmp/common.mk"
 printf '\ninclude device/uke/senemos/graphics.mk\n' >> "$tmp/common.mk"
+storage=device/uke/senemos-storage
+{
+    printf 'PRODUCT_COPY_FILES := $(subst device/xiaomi/sm8635-common/fstab.qcom:,%s/first_stage_ramdisk/fstab.qcom:,$(PRODUCT_COPY_FILES))\n' "$storage"
+    jq -er '.second_stage.product | keys[]' "$here/storage.json" | while read -r path; do
+        printf 'PRODUCT_COPY_FILES := $(subst vendor/xiaomi/sm8635-common/proprietary/%s:,%s/%s:,$(PRODUCT_COPY_FILES))\n' "$path" "$storage" "$path"
+    done
+} >> "$tmp/common.mk"
 
 # The removed composer supplied this optional Xiaomi extension. Check that
 # the remaining HAL nodes survive the conversion byte for byte.

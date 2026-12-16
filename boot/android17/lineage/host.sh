@@ -83,6 +83,7 @@ sha256sum --check --strict --quiet - <<'SUM'
 281104d4cd77fe4bf7b28454c917048dbe71b109aecc82cd172cfaa15a86e694  vendor/xiaomi/sm8635-common/sm8635-common-vendor.mk
 dd087d6e4c9511a95787161406770873b2dbadf3fd3ec2af8f4882d4c0166abc  vendor/xiaomi/uke/uke-vendor.mk
 SUM
+bash "$here/storage.sh"
 if [[ $action == sync ]]; then
     repo manifest -r > "$resolved"
     install -m600 "$resolved" .repo/uke-sources.xml

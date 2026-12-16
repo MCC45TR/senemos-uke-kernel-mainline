@@ -35,6 +35,21 @@ value() { jq -er "$1" "$profile"; }
 early_hash=$(value '.first_stage_fstab_sha256')
 source_hash=$(value '.files["fstab.qcom"]')
 files=(init.qcom.rc init.target.rc)
+policy=$(value '.second_stage.policy // "legacy"')
+case $policy in
+    legacy) prefix=vendor/etc/init/hw/ ;;
+    uke-lineage24-v1)
+        prefix=
+        files=(odm/etc/init/init.{awinic,cirrus,foursemi,sia91xx}.rc
+               odm/etc/init/vendor.xiaomi.hw.touchfeature-service.rc
+               vendor/etc/init/feature_enabler_client.rc
+               vendor/etc/init/hw/init.{qcom,qti.kernel,target}.rc
+               vendor/etc/init/init.vendor.sensors.rc)
+        jq -e --args '.second_stage | (.source|keys)==$ARGS.positional and
+            (.product|keys)==$ARGS.positional' "${files[@]}" < "$profile" >/dev/null
+        ;;
+    *) fail "Unsupported storage policy" ;;
+esac
 if [[ $mode != verify-images ]]; then
     copy_input fstab.qcom "$work/fstab.qcom" "$source_hash"
     mkdir "$result/first_stage_ramdisk"
@@ -49,7 +64,8 @@ fi
 # The producer keeps the firmware-only charger path. Never alter services
 # or redirect private calibration writes to a writable replacement tree.
 check_vendor() {
-    local etc=$1 name
+    local etc=$1/vendor/etc name
+    local -a scripts=()
     verify "$etc/fstab.qcom" "$early_hash"
     verify "$etc/charger_fw_fstab.qti" "$(value '.second_stage["charger_fw_fstab.qti"]')"
     awk 'NF && $1 !~ /^#/ {
@@ -58,11 +74,14 @@ check_vendor() {
         rows++
     } END {exit bad || rows != 1}' "$etc/charger_fw_fstab.qti" || fail "Unexpected charger mount policy"
     for name in "${files[@]}"; do
-        verify "$etc/init/hw/$name" "$(value ".second_stage.product[\"$name\"]")"
+        verify "$1/$prefix$name" "$(value ".second_stage.product[\"$name\"]")"
+        scripts+=("$1/$prefix$name")
     done
-    awk '
+    awk -v policy="$policy" '
+        FNR==1 {trigger=""}
         /^[ \t]*(#|$)/ {next}
         $0 ~ /[ \t](\/mnt\/vendor)?\/persist([\/ \t]|$)/ {bad=1}
+        policy!="legacy" && /\/(rescue|logfs|dev\/block\/sd[a-z][0-9]+)([\/ \t]|$)/ {bad=1}
         $1=="on" {trigger=$2}
         $1=="mount_all" {
             if (NF!=3) bad=1
@@ -72,7 +91,7 @@ check_vendor() {
             else bad=1
         }
         END {exit bad || early!=1 || late!=1 || charger!=1}
-    ' "$etc/init/hw/init.qcom.rc" "$etc/init/hw/init.target.rc" || fail "Unexpected vendor init storage commands"
+    ' "${scripts[@]}" || fail "Unexpected vendor init storage commands"
 }
 
 if [[ $mode == prepare ]]; then
@@ -82,17 +101,24 @@ if [[ $mode == prepare ]]; then
     cmp "$work/fstab.qcom" "$work/vendor-fstab"
     cp -- "$early" "$etc/fstab.qcom"
     copy_input vendor/etc/charger_fw_fstab.qti "$etc/charger_fw_fstab.qti" "$(value '.second_stage["charger_fw_fstab.qti"]')"
+    outputs=(first_stage_ramdisk/fstab.qcom vendor/etc/{fstab.qcom,charger_fw_fstab.qti})
     for name in "${files[@]}"; do
-        copy_input "vendor/etc/init/hw/$name" "$work/$name" "$(value ".second_stage.source[\"$name\"]")"
+        path=$prefix$name
+        outputs+=("$path")
+        mkdir -p "$result/${path%/*}"
+        copy_input "$path" "$work/source" "$(value ".second_stage.source[\"$name\"]")"
+        if [[ $policy == uke-lineage24-v1 ]]; then
+            awk -f "$(dirname -- "$0")/android17-lineage-storage.awk" "$work/source" > "$result/$path"
+            continue
+        fi
         awk '
             $1 ~ /^(chmod|chown|restorecon_recursive|mkdir)$/ &&
             $0 ~ /[ \t](\/mnt\/vendor)?\/persist([\/ \t]|$)/ {next}
             {print}
-        ' "$work/$name" > "$etc/init/hw/$name"
+        ' "$work/source" > "$result/$path"
     done
-    check_vendor "$etc"
-    chmod 0644 "$early" "$etc"/{fstab.qcom,charger_fw_fstab.qti} "$etc"/init/hw/*.rc
-    (cd "$result"; sha256sum first_stage_ramdisk/fstab.qcom vendor/etc/{fstab.qcom,charger_fw_fstab.qti,init/hw/*.rc} > SHA256SUMS)
+    check_vendor "$result"
+    (cd "$result"; chmod 0644 "${outputs[@]}"; sha256sum "${outputs[@]}" > SHA256SUMS)
 fi
 
 # Keep a single read-only file description for hashing and every debugfs
@@ -127,13 +153,19 @@ if [[ $mode == verify-images ]]; then
             END {exit bad || dir!=1 || tables!=(part=="vendor" ? 1 : 0)}
         ' "$work/list" || fail "Unexpected $part fstab selection"
         if [[ $part == vendor ]]; then
-            for name in fstab.qcom charger_fw_fstab.qti init/hw/init.qcom.rc init/hw/init.target.rc; do
+            for name in fstab.qcom charger_fw_fstab.qti; do
                 extract "/etc/$name" "$etc/$name"
             done
-            check_vendor "$etc"
         fi
+        for name in "${files[@]}"; do
+            path=$prefix$name
+            [[ $path == "$part/"* ]] || continue
+            mkdir -p "$work/${path%/*}"
+            extract "/${path#*/}" "$work/$path"
+        done
         exec 8<&-
     done
+    check_vendor "$work"
     jq -e --arg pin "$pin" '{
         schema_version:1, scope:"uke-android17-vendor-storage", profile_sha256:$pin,
         vendor_sha256:.logical_partitions.vendor, odm_sha256:.logical_partitions.odm,
