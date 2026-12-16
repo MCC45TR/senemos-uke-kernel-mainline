@@ -48,6 +48,29 @@ bash tests/session/binder-vm.sh "$GEN_INIT_CPIO" build/session/binder-vm "$X86_K
 
 ### Session ownership
 
+The Fedora frontend accepts one of two invocations from the trusted
+session owner. Start it directly inside the authenticated user's local
+Wayland login, with the private connected Unix seqpacket endpoint on
+descriptor 3. Use `uke-android-session --outputs` for independent
+full-screen surfaces or `uke-android-session --windows` for individual
+application windows. Only pass endpoints for a ROM that implements
+contact authorization. Close all other copies after launch.
+
+The frontend resolves its own PID through login1 on the system bus.
+It requires an active, unlocked Wayland user session on a local seat
+with the same UID. A service outside the login scope may have no
+session and will be refused. The frontend drops its views and channels
+on lock, seat loss, suspend, shutdown, logout or loss of login1. Start
+a new instance after reauthorization. The login1 checks do not unlock
+an Android profile. The ROM owner remains responsible for revoking
+guest privileges and stopping its producers independently.
+
+This executable is one part of the session. It does not select a ROM,
+start a compositor or create a display manager entry. For the isolated
+PC check use `tests/session/seat-live.sh` with Qt 6 Gui and D-Bus
+development files, dbus-daemon, dbus-run-session and KWin Wayland.
+It uses a private login1 fixture and two virtual outputs.
+
 After authenticating an unlocked seat and its Android profile, create a
 private Unix `SOCK_SEQPACKET | SOCK_CLOEXEC` socket pair per session. Hand
 one endpoint to `uke::session::Supervisor` in `supervisor.hpp` on the Qt

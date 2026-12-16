@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: MIT
+#include "../../boot/session/frontend.hpp"
+#include <QDBusMetaType>
+#include <QDBusVirtualObject>
+#include <QElapsedTimer>
+#include <QGuiApplication>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QThread>
+#include <iostream>
+#include <poll.h>
+
+using namespace uke::session;
+constexpr auto root = "/org/freedesktop/login1";
+constexpr auto service = "org.freedesktop.login1";
+constexpr auto manager = "org.freedesktop.login1.Manager";
+constexpr auto session = "org.freedesktop.login1.Session";
+constexpr auto properties = "org.freedesktop.DBus.Properties";
+constexpr auto path = "/org/freedesktop/login1/session/one";
+using User = QPair<uint, QDBusObjectPath>;
+using Place = QPair<QString, QDBusObjectPath>;
+
+struct Login final : QDBusVirtualObject {
+    char state = 'g';
+    QString introspect(const QString&) const override { return {}; }
+    bool handleMessage(const QDBusMessage& msg, const QDBusConnection& bus) override {
+        if (msg.interface() == manager && msg.member() == "GetSessionByPID" &&
+            msg.path() == root && msg.arguments().value(0).toUInt() == uint(getppid())) {
+            QDBusObjectPath object(state == 'p' ? root : path);
+            return bus.send(msg.createReply(QVariant::fromValue(object)));
+        }
+        if (msg.interface() != properties || msg.member() != "GetAll") return false;
+        if (msg.path() == root && msg.arguments().value(0).toString() == manager) {
+            QVariantMap flags{{"PreparingForSleep", state == 's'}, {"PreparingForShutdown", state == 'd'}};
+            return bus.send(msg.createReply(QVariant(flags)));
+        }
+        if (msg.path() != path || msg.arguments().value(0).toString() != session) return false;
+        QVariantMap snapshot{
+            {"Active", state != 'a'}, {"Remote", state == 'r'}, {"LockedHint", state == 'l'},
+            {"Class", QString(state == 'c' ? "greeter" : "user")},
+            {"State", QString(state == 'b' ? "online" : "active")},
+            {"Type", QString(state == 'x' ? "x11" : "wayland")},
+            {"User", QVariant::fromValue(User(getuid() + (state == 'u'), QDBusObjectPath("/user")))},
+            {"Seat", QVariant::fromValue(Place(state == 'n' ? "" : "seat0", QDBusObjectPath("/seat")))}
+        };
+        if (state == 'm') snapshot.remove("User");
+        if (state == 'w') snapshot["Active"] = 1;
+        if (state == 'h') snapshot.remove("LockedHint");
+        return bus.send(msg.createReply(QVariant(snapshot)));
+    }
+    void action(QDBusConnection bus, char cmd) {
+        auto signal = QDBusMessage::createSignal;
+        if (cmd == 'O') bus.unregisterService(service);
+        else if (cmd == 'F') bus.registerService(service);
+        else if (cmd == 'S' || cmd == 'P')
+            bus.send(signal(root, manager, cmd == 'S' ? "PrepareForSleep" : "PrepareForShutdown") << true);
+        else if (cmd == 'R' || cmd == 'Z')
+            bus.send(signal(root, manager, "SessionRemoved") << QString("one")
+                     << QDBusObjectPath(cmd == 'R' ? path : "/other"));
+        else if (cmd == 'L') bus.send(signal(path, session, "Lock"));
+        else if (cmd == 'I' || cmd == 'A' || cmd == 'H' || cmd == 'N') {
+            QVariantMap update;
+            QStringList invalid;
+            if (cmd == 'I') invalid << "LockedHint";
+            if (cmd == 'A') update["Active"] = false;
+            if (cmd == 'H') update["LockedHint"] = true;
+            if (cmd == 'N') update["IdleHint"] = true;
+            bus.send(signal(path, properties, "PropertiesChanged") << QString(session) << update << invalid);
+        } else state = cmd;
+        std::cout << "ready" << std::endl;
+    }
+};
+
+static int server(QDBusConnection bus) {
+    qDBusRegisterMetaType<User>();
+    qDBusRegisterMetaType<Place>();
+    Login login;
+    if (!bus.registerVirtualObject(root, &login, QDBusConnection::SubPath) ||
+            !bus.registerService(service)) return 2;
+    QSocketNotifier input(STDIN_FILENO, QSocketNotifier::Read);
+    QObject::connect(&input, &QSocketNotifier::activated, [&] {
+        char cmd;
+        if (read(STDIN_FILENO, &cmd, 1) != 1) return QCoreApplication::quit();
+        login.action(bus, cmd);
+    });
+    std::cout << "ready" << std::endl;
+    return QCoreApplication::exec();
+}
+
+static void require(bool ok, char step) {
+    if (!ok) qFatal("login1 check failed at %c", step);
+}
+
+int main(int argc, char** argv) {
+    if (qgetenv("UKE_SEAT_FIXTURE") != "private" || qgetenv("DBUS_SESSION_BUS_ADDRESS").isEmpty()
+            || qEnvironmentVariableIsSet("DBUS_SYSTEM_BUS_ADDRESS")
+            || qgetenv("WAYLAND_DISPLAY") != "uke-seat") return 1;
+    if (argc == 2 && QString(argv[1]) == "--server") {
+        QCoreApplication app(argc, argv);
+        return server(QDBusConnection::sessionBus());
+    }
+    QGuiApplication app(argc, argv);
+    app.setQuitOnLastWindowClosed(false);
+    // Keep the login service separate from KWin so we can also lose the bus.
+    QProcess daemon;
+    daemon.start("dbus-daemon", {"--session", "--nofork", "--print-address=1"});
+    require(daemon.waitForReadyRead(3000), 'B');
+    auto address = QString::fromUtf8(daemon.readLine().trimmed());
+    require(address.startsWith("unix:"), 'B');
+    auto bus = QDBusConnection::connectToBus(address, "fixture");
+    QProcess owner;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("DBUS_SESSION_BUS_ADDRESS", address);
+    owner.setProcessEnvironment(env);
+    owner.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    owner.start(app.applicationFilePath(), {"--server"});
+    auto command = [&](char cmd) {
+        if (cmd != '-') require(owner.write(&cmd, 1) == 1, cmd);
+        require(owner.waitForReadyRead(2000) && owner.readLine() == "ready\n", cmd);
+    };
+    command('-');
+    for (char key : std::string("parlcbxunmwhsd")) {
+        command(key);
+        Seat seat(bus);
+        require(!seat.acquire(), key);
+    }
+    command('g');
+    {
+        frames::Fd loose(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+        require(loose.value >= 0 && !privateChannel(loose.value), 'j');
+        Seat seat(bus);
+        require(seat.acquire() && !seat.acquire(), 'g');
+    }
+    for (char key : std::string("LAIHSPROD")) {
+        if (key == 'D') command('F');
+        int pair[2], ended = 0;
+        require(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0 && privateChannel(pair[0]) &&
+                fcntl(pair[0], F_GETFD) == FD_CLOEXEC, 'f');
+        frames::Fd peer(pair[1]);
+        using namespace control;
+        bool windows = std::string("LISR").find(key) != std::string::npos;
+        Frontend gui(bus, frames::Fd{pair[0]}, windows ? Supervisor::Mode::windows :
+                       Supervisor::Mode::outputs, [&] { ++ended; });
+        require(frames::sendPacket(peer.value, message(windows ? Action::windows : Action::outputs)), 's');
+        if (windows) require(frames::sendPacket(peer.value, message(Action::open, 0, 1)), 'o');
+        auto pump = [&] { app.processEvents(); QThread::msleep(2); };
+        QElapsedTimer timer;
+        timer.start();
+        const size_t count = windows ? 1 : 2;
+        while (gui.count() != count && timer.elapsed() < 3000) pump();
+        require(gui.count() == count, 'v');
+        frames::Fd channels[2];
+        for (size_t i = 0; i < count; ++i) {
+            Command offer;
+            require(frames::receive(peer.value, offer, channels[i]) && offer.action == Action::offer, 'e');
+            require(frames::sendPacket(peer.value, message(Action::bound, offer.view, offer.request,
+                                                           windows ? 37 : 0)), 'd');
+        }
+        for (size_t i = 0; i < count; ++i) {
+            Command start;
+            frames::Fd unused;
+            timer.restart();
+            while (!frames::receive(peer.value, start, unused) && timer.elapsed() < 2000) pump();
+            require(start.action == Action::start && gui.bound(start.view), 't');
+        }
+        command('Z');
+        command('N');
+        // A signal sent by another connection must not revoke the session.
+        require(bus.send(QDBusMessage::createSignal(path, session, "Lock")), 'y');
+        timer.restart();
+        while (timer.elapsed() < 35) pump();
+        require(ended == 0, 'z');
+        if (key == 'D') {
+            daemon.terminate();
+            require(daemon.waitForFinished(2000), key);
+        } else command(key);
+        timer.restart();
+        while (!ended && timer.elapsed() < 2000) pump();
+        char data;
+        require(ended == 1 &&
+                recv(peer.value, &data, 1, MSG_DONTWAIT) == 0, key);
+        require(gui.count() == 0 && app.topLevelWindows().isEmpty(), key);
+        for (size_t i = 0; i < count; ++i) {
+            pollfd state{channels[i].value, POLLIN, 0};
+            require(poll(&state, 1, 0) == 1 && (state.revents & POLLHUP), key);
+        }
+        gui.close();
+        require(ended == 1, key);
+    }
+    owner.closeWriteChannel();
+    require(owner.waitForFinished(2000) && owner.exitCode() == 0, 'q');
+    std::cout << "PASS login1 snapshots, seat loss and GUI control shutdown\n";
+}
