@@ -241,3 +241,47 @@ Use trusted local build outputs. These checks do not authenticate an RPM
 or confirm availability of a module inside the initramfs. The hosted
 check covers kernel support for both login sessions and application
 windows. It does not install a session or start Android.
+
+## Prepare a Uke Android 17 first stage
+
+The PC tool `boot/initramfs/android/prepare-android17-fragment.sh` accepts
+a reviewed API 37 profile, its independent SHA-256 pin and a directory
+containing four original files. Use `init_boot.img`, `vbmeta.img` and
+`vbmeta_system.img` from the same Uke ROM and the exact
+`first_stage_ramdisk/fstab.qcom` from its vendor ramdisk. Do not use
+partition dumps with trailing padding in place of the original AVB files.
+The [Evolution X reference](https://sourceforge.net/projects/thanick49-s-uke-rom/files/EvolutionX/20260821/)
+is for offline inspection only. Supply ROM binaries privately.
+
+Use a trusted build tree containing the Linux module signature decoder
+and the matching `native-profile/tests/kernel-module-signatures-contract.sh`.
+Extract the verified Senemos core RPM to a new directory. The tool reads
+its versioned module tree, module inventory and certificate. Supply the
+kernel's gen_init_cpio, a native PC inspector and a static ARM64 adapter
+built from the matching shared dispatcher. On a PC with the prepared build
+toolchain and lz4 available, run the following from the repository root.
+
+```sh
+boot/initramfs/android/prepare-android17-fragment.sh --inspect \
+  "$PROFILE" "$PROFILE_SHA256" "$ROM_INPUTS" "$TREE" "$CORE_ROOT" \
+  "$RELEASE" "$GEN_INIT_CPIO" "$INSPECTOR" "$ARM64_ADAPTER" "$NEW_OUTPUT"
+```
+
+Inspection verifies both AVB signatures, their pinned keys and the
+vbmeta_system chain key. It assembles the original Android init with
+the reviewed first-stage fstab and matching Senemos modules. Only the
+receipt and its checksum are exported. The logical partition hashes
+in the receipt describe expected inputs. This operation does not
+inspect or authenticate the contents of super.
+
+For a separately reviewed ROM with verification enabled, omit
+`--inspect` to prepare a prelink fragment. This requires zero AVB flags
+on both images. The boot coordinator independently checks the selected
+slot's root and child headers during probe and preparation. The header
+check alone cannot authenticate signatures. Keep the trust chain, ROM
+signing, vendor fstab, SELinux, hardware and data qualification steps
+in the release process. A prelink fragment is never a flashable image.
+Use `UKE_SHARED_ANDROID_FRAGMENT` and `UKE_SHARED_ANDROID_FRAGMENT_SHA256`
+(the digest of `fragment/SHA256SUMS`) together in the matching existing
+boot recipe. Do not combine a prebuilt fragment with the Axion source
+producer or a different module build.

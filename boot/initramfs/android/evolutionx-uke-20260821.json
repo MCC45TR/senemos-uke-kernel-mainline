@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "profile_id": "evolutionx-17-uke-12.1-20260821",
+  "device": "uke",
+  "android_api": 37,
+  "security_patch": "2026-08-01",
+  "source": "https://sourceforge.net/projects/thanick49-s-uke-rom/files/EvolutionX/20260821/EvolutionX-17.0-20260821-uke-12.1-Unofficial.zip/",
+  "archive_sha256": "e4bbd6a072cd95ba558606be4a9ef1942bdce74621a65e8ee84da061d8630069",
+  "vendor_boot_sha256": "fb9fe2b1810e670894aeb2627e38962c6ca57b363a91d33bdbcc9500752410de",
+  "avb": {
+    "root_bits": 4096,
+    "root_key_sha256": "7728e30f50bfa5cea165f473175a08803f6a8346642b5aa10913e9d9e6defef6",
+    "system_bits": 2048,
+    "system_key_sha256": "22de3994532196f61c039e90260d78a93a4c57362c7e789be928036e80b77c8c"
+  },
+  "files": {
+    "init_boot.img": "0ef30fab1a89b042b866aa5abcdf7ea7c90e154de1ee1541e400bf7509d3fa11",
+    "fstab.qcom": "2714faf42e1ab680144ed8518fdd96d8a74f1a131baba42f2a42fd294d9daa06",
+    "vbmeta.img": "333f89c565e2305c00abb3b6706ae5dc1c8c33eb1e953ecd672773a8d6a87abd",
+    "vbmeta_system.img": "509bfdabc8542cb2ea34fa41c0b1f0e91863b73e3622973e0c7e0a33f377f4a2"
+  },
+  "first_stage_fstab_sha256": "cc64f4adc5796f1c5f681d69e2fc76f904c1859c8148264f7ae95fce1c642691",
+  "logical_partitions": {
+    "odm": "b752bc8dd78c81f3d000b87cb108330dcd332f00449cd092b566fa4eda77562b",
+    "product": "f468cfde48f7b182983075021f54b391d297556c3fdd60accebdb5097c02a6d4",
+    "system": "c7de75046ed5c5898bef2de3e8f2d043eb20b2e52ddeb322262b3d63836ff1a4",
+    "system_dlkm": "ef577602e47220ace4666b10fdf155f1020c03f66122456c1e200ce9f2379f48",
+    "system_ext": "57831e29db99a920e6ca30c423685504023cdc803c08ed7233b8661c67e0a966",
+    "vendor": "a1472817c35b6f112b36b659c972715b30ac6582bb0f4d42d8005e33169f2703",
+    "vendor_dlkm": "01ed4c75f2ca6cbb71b9cd566c7d81cadfc71af1ee99f775a802e0bb0db3c53c"
+  }
+}
