@@ -2,6 +2,7 @@
 package org.senemos.session;
 
 import android.app.ActivityOptions;
+import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.os.Handler;
@@ -32,6 +33,7 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
     private final Executor session;
     private final Policy policy;
     private final UserHandle user;
+    private final WindowLock lock;
     private final Map<Integer, IBinder> pending = new HashMap<>();
     private final Map<Integer, TaskWatch> watches = new HashMap<>();
     private HostedSession windows;
@@ -44,17 +46,27 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
         this.policy = policy;
         user = Process.myUserHandle();
         session = callback -> handler.post(callback);
+        lock = new WindowLock(() -> handler.postAtFrontOfQueue(() -> {
+            if (windows != null) windows.close();
+        }));
     }
 
     public static HostedSession open(Context context, Handler handler, ParcelFileDescriptor control,
                                      ShellTaskOrganizer organizer, Executor shellMain, Policy policy)
             throws IOException {
         ShellWindows owner = new ShellWindows(organizer, shellMain, handler, policy);
-        owner.windows = new HostedSession(context, handler, control, owner);
-        return owner.windows;
+        owner.lock.start(context.getSystemService(KeyguardManager.class));
+        try {
+            owner.windows = new HostedSession(context, handler, control, owner);
+            return owner.windows;
+        } catch (IOException | RuntimeException | LinkageError e) {
+            owner.lock.close();
+            throw e;
+        }
     }
 
     @Override public void configureLaunch(int request, ActivityOptions options) {
+        if (lock.blocked()) throw new IllegalStateException("Android session locked");
         if (pending.putIfAbsent(request, TaskWatch.mark(options)) != null)
             throw new IllegalStateException("duplicate launch");
     }
@@ -74,17 +86,17 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
 
     @Override public boolean mayPresent(int request, int task, int display) {
         TaskWatch watch = watches.get(request);
-        return watch != null && watch.current(task, display, false);
+        return !lock.blocked() && watch != null && watch.current(task, display, false);
     }
 
     @Override public boolean deliver(int request, int task, int display, MotionEvent event) {
         TaskWatch watch = watches.get(request);
-        return watch != null && watch.current(task, display, true) &&
+        return !lock.blocked() && watch != null && watch.current(task, display, true) &&
                 policy.deliver(request, task, display, event);
     }
 
     @Override public void onCloseRequested(int request, int task) {
-        policy.onCloseRequested(request, task);
+        if (!lock.blocked()) policy.onCloseRequested(request, task);
     }
 
     @Override public void onRemoved(int request) {
@@ -98,6 +110,10 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
         pending.clear();
         for (TaskWatch watch : watches.values()) watch.stop();
         watches.clear();
-        policy.onEnded();
+        try {
+            lock.close();
+        } finally {
+            policy.onEnded();
+        }
     }
 }

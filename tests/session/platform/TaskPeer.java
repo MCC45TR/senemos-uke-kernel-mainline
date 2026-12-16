@@ -148,6 +148,27 @@ final class TaskPeer implements TaskWatch.Target {
         change(t -> t.isVisible = false);
         change(t -> t.topActivity = new ComponentName("org.example.other", "Main"));
         change(t -> t.baseActivity = t.topActivity);
+        for (boolean deviceFirst : new boolean[]{false, true}) {
+            ArrayDeque<Integer> closes = new ArrayDeque<>();
+            WindowLock lock = new WindowLock(() -> closes.add(1));
+            lock.onDeviceLockedStateChanged(false);
+            lock.onKeyguardLockedStateChanged(false);
+            check(!lock.blocked() && closes.isEmpty());
+            if (deviceFirst) lock.onDeviceLockedStateChanged(true);
+            else lock.onKeyguardLockedStateChanged(true);
+            check(lock.blocked() && closes.size() == 1);
+            lock.onKeyguardLockedStateChanged(true);
+            lock.onDeviceLockedStateChanged(true);
+            lock.onKeyguardLockedStateChanged(false);
+            lock.onDeviceLockedStateChanged(false);
+            lock.close();
+            check(lock.blocked() && closes.size() == 1);
+            WindowLock stopped = new WindowLock(() -> closes.add(1));
+            stopped.close();
+            stopped.onDeviceLockedStateChanged(true);
+            check(stopped.blocked() && closes.size() == 1);
+        }
+        System.err.println("PASS Android 17 window lock with simulated keyguard and device callbacks");
         System.err.println("PASS Android 17 task matching with simulated Shell callbacks");
     }
 }

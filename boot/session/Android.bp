@@ -6,10 +6,12 @@ filegroup {
         "android/ContactRoute.java",
         "android/FrameStream.java",
         "android/HostedDisplay.java",
+        "android/HostedOutputs.java",
         "android/HostedSession.java",
         "android/SessionLink.java",
         "platform/ShellWindows.java",
         "platform/TaskWatch.java",
+        "platform/WindowLock.java",
     ],
     visibility: ["//frameworks/base/libs/WindowManager/Shell:__pkg__"],
 }

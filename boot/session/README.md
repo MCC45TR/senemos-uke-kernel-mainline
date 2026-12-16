@@ -140,6 +140,14 @@ Keep the native method names on `org.senemos.session.FrameStream` and
 APIs and check its Shell listener signatures. The standalone public SDK
 build excludes this adapter. Never include the PC test source tree.
 
+Use an Android 17 platform with both KeyguardManager lock listeners.
+The trusted Shell process needs SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE.
+Register both listeners before opening application windows. A lock
+notification blocks further presentation and contacts until a new
+session is created. Keep the handler running until listener removal.
+Do not apply this window policy to the full-screen login. Its compositor
+must display the ROM's own lock screen and suppress private layers.
+
 On the dedicated display handler call `ShellWindows.open(context, handler,
 control, organizer, shellMain, policy)` with the current user's existing
 ShellTaskOrganizer and its main executor. Use the resulting HostedSession
@@ -286,9 +294,13 @@ hardware are outside this test. Keep the entire directory private.
 Never include these checks, test images or runtime extracts in a ROM.
 
 For the optional Android 17 graphics check, supply a host C++20 compiler
-and prepare a fresh directory with the same inputs.
+and the API 37 SDK. Prepare a fresh directory with the other inputs.
+The first command checks that the Shell source group includes both
+presentation modes and compiles it with temporary platform declarations.
+It does not invoke Soong.
 
 ```bash
+tests/session/shell-build.sh "$ANDROID_JAR" "$D8_JAR"
 tests/session/prepare-art.sh --canvas "$SYSTEM_IMG" "$ANDROID_CXX" "$ANDROID_JAR" \
   "$D8_JAR" "$QEMU_STATIC" "$NEW_GRAPHICS_DIR"
 tests/session/frames-live.sh --canvas "$NEW_GRAPHICS_DIR/frames-canvas.sh"
