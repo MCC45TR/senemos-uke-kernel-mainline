@@ -32,11 +32,32 @@ bootctl_files() {
             '/dev/block/sdb u:object_r:vendor_gpt_block_device:s0' \
             '/dev/block/by-name/misc u:object_r:misc_block_device:s0' \
             '/dev/block/by-name/boot_[ab] u:object_r:boot_block_device:s0' >> vendor.fs/etc/selinux/vendor_file_contexts
+        if (( data_test )); then
+            printf '%s\n' '/dev/block/by-name/userdata u:object_r:userdata_block_device:s0' \
+                '/dev/block/by-name/metadata u:object_r:metadata_block_device:s0' >> vendor.fs/etc/selinux/vendor_file_contexts
+            printf '%s\n' 'on late-fs' '    wait_for_prop hwservicemanager.ready true' \
+                '    mount_all /vendor/etc/fstab.qcom --late' >> vendor.fs/etc/init/vm-storage.rc
+        fi
         return
     fi
     [[ $controller =~ ^[a-f0-9]+\.virtio_mmio$ ]]
     printf '\n/dev/block/platform/%s\\.virtio_mmio/by-name/misc u:object_r:misc_block_device:s0\n' \
         "${controller%%.*}" >> vendor.fs/etc/selinux/vendor_file_contexts
+}
+
+hardware_manager_files() {
+    local src=$inputs/hardware/system_ext
+    local binary=bin/hwservicemanager rc=etc/init/hwservicemanager.rc
+    local executable=ad01a0f9ce1ea2b6972e5f9e2988ee81025114b154a163a1a6d1dc650ca250c7
+    local config=fec3f3312b7cb0f5c22438b62cca189964878874f8aabd47396ae1f4faf8c4f9
+    check "$src/$binary" "$executable"
+    check "$src/$rc" "$config"
+    install -d -m751 system_ext.fs/bin
+    install -m755 "$src/$binary" "system_ext.fs/$binary"
+    install -m644 "$src/$rc" "system_ext.fs/$rc"
+    check "system_ext.fs/$binary" "$executable"
+    check "system_ext.fs/$rc" "$config"
+    printf '%s\n' 'system_file /bin' "hwservicemanager_exec /$binary" "system_file /$rc" >> system_ext.labels
 }
 
 policy_files() {
@@ -76,6 +97,7 @@ policy_files() {
                 > system_ext.fs/etc/init/checkpoint.rc
             chmod 0644 system_ext.fs/etc/init/checkpoint.rc
             printf '%s\n' 'system_file /etc/init' 'system_file /etc/init/checkpoint.rc' >> system_ext.labels
+            if (( data_test )); then hardware_manager_files; fi
         fi
         if [[ $part == vendor && $bootctl_test == 1 ]]; then bootctl_files; fi
     fi
@@ -92,8 +114,8 @@ label_fixture() {
         if [[ -d $part.fs$path ]]; then
             mode=0755
             if [[ $part == vendor ]]; then gid=2000; fi
-            if [[ $path == /bin || $path == /bin/hw ]]; then mode=0751; fi
-        elif [[ $path == /bin/hw/android.hardware.boot-service.qti ]]; then
+            if [[ $path == /bin || $path == /bin/hw ]]; then mode=0751; gid=2000; fi
+        elif [[ $path == /bin/hw/android.hardware.boot-service.qti || $path == /bin/hwservicemanager ]]; then
             mode=0755
             gid=2000
         elif [[ $path == */build.prop ]]; then
@@ -208,7 +230,7 @@ check_vm_bootctl() {
     grep -Eq "init: .*started service 'vendor.boot-qti' has pid [1-9]" normalized
     grep -Fq 'hal_bootctl_default:s0) Found android.hardware.boot.IBootControl/default' normalized
     grep -Fq 'android.hardware.boot-service.qti: IBootControl AIDL service running' normalized
-    grep -Eq 'vdc checkpoint prepareCheckpoint.*exited with status 0 ' normalized
+    if (( !data_test )); then grep -Eq 'vdc checkpoint prepareCheckpoint.*exited with status 0 ' normalized; fi
     if grep -Eq "Service 'vendor.boot-qti' .* (received|exited)|avc: +denied.*hal_bootctl_default|Could not read merge status|commitChanges" normalized; then
         return 1
     fi
@@ -216,12 +238,31 @@ check_vm_bootctl() {
         grep -Eq 'vdc checkpoint needsCheckpoint.*exited with status 1 ' normalized
         if grep -Eq 'IsSlotMarkedSuccessful.*failed|gpt-utils: .*Failed' normalized; then return 1; fi
         echo 'ufs: vold requested a checkpoint on the pending virtual slot.'
+        if (( data_test )); then check_vm_data; fi
         return
     fi
     grep -Fq 'gpt_get_header: Failed to open /dev/block/mmcblk0' normalized
     grep -Fq 'vold: IsSlotMarkedSuccessful(0) failed' normalized
     grep -Eq 'vdc checkpoint needsCheckpoint.*exited with status 0 ' normalized
     echo 'bootctl: AIDL started, virtual slot query failed as expected despite vdc status 0. No A/B acceptance.'
+}
+
+# Check the real late-mount request and its unresolved Binder dependency.
+# Empty virtual userdata must never become a formatting request.
+check_vm_data() {
+    local service
+    for service in hwservicemanager keystore2; do
+        grep -Eq "init: .*started service '$service' has pid [1-9]" normalized
+        if grep -Eq "Service '$service' .* (received|exited)" normalized; then return 1; fi
+    done
+    grep -Fq 'init: processing action (late-fs) from (/vendor/etc/init/vm-storage.rc:' normalized
+    grep -Fq 'init: Calling: /system/bin/vdc cryptfs mountFstab /dev/block/bootdevice/by-name/userdata /data false' normalized
+    grep -Fq "sid=u:r:vold:s0) Since 'android.security.maintenance' could not be found" normalized
+    grep -Fq 'Waited one second for android.security.maintenance ' normalized
+    if grep -Eq 'cryptfs encryptFstab|mountFstab .* /data true|target=/data,type=.*Success|prepareCheckpoint.*exited' normalized; then
+        return 1
+    fi
+    echo 'data: no-format mount requested, waiting for android.security.maintenance. No data mount or encryption proof.'
 }
 
 check_vm_services() {

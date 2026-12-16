@@ -8,20 +8,22 @@ mode=--blank
 development=
 bootctl_test=0
 ufs_test=0
+data_test=0
 sector=512
 case ${1:-} in
     --signed|--system|--policy|--services) mode=$1; shift;;
-    --local-services|--local-bootctl|--local-ufs)
+    --local-services|--local-bootctl|--local-ufs|--local-data)
         [[ $# == 11 ]] || exit 2
-        if [[ $1 == --local-bootctl ]]; then bootctl_test=1; fi
-        if [[ $1 == --local-ufs ]]; then bootctl_test=1; ufs_test=1; sector=4096; fi
+        if [[ $1 != --local-services ]]; then bootctl_test=1; fi
+        if [[ $1 == --local-ufs || $1 == --local-data ]]; then ufs_test=1; sector=4096; fi
+        if [[ $1 == --local-data ]]; then data_test=1; fi
         linux_source=$(realpath -e -- "$2")
         development=$(realpath -e -- "$3")
         mode=--services
         shift 3;;
 esac
 [[ $# == 8 ]] || {
-    echo "Usage: $0 [--signed|--system|--policy|--services|--local-{services,bootctl,ufs} LINUX OUTPUT] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
+    echo "Usage: $0 [--signed|--system|--policy|--services|--local-{services,bootctl,ufs,data} LINUX OUTPUT] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
     exit 2
 }
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -137,10 +139,11 @@ make_logical_disk() {
     layout+=(recovery_a super vbmeta_a vbmeta_system_a vendor_boot_a)
     if [[ $mode == --signed ]]; then super_mb=128; fi
     if [[ $mode == --system || $mode == --policy || $mode == --services ]]; then super_mb=1024; fi
-    truncate -s "$((super_mb+128))M" logical.raw
+    truncate -s "$((super_mb+128+data_test*512))M" logical.raw
     if (( ufs_test )); then
         # Reflect the Uke split between logical units 0 and 4.
         layout=(metadata misc super vbmeta_system_a)
+        if (( data_test )); then layout+=(userdata); fi
         truncate -s 64M boot.raw
         {
             echo 'label: gpt'
@@ -153,7 +156,7 @@ make_logical_disk() {
     {
         echo 'label: gpt'
         for part in "${layout[@]}"; do
-            case $part in metadata) size=64;; super) size=$super_mb;; *) size=4;; esac
+            case $part in metadata) size=64;; super) size=$super_mb;; userdata) size=512;; *) size=4;; esac
             printf 'size=%sM, name="%s"\n' "$size" "$part"
         done
     } | sfdisk -q --sector-size "$sector" --no-reread --no-tell-kernel logical.raw
@@ -247,7 +250,9 @@ CONFIG
         if grep -q 'end Kernel panic' "$log"; then break; fi
         if [[ $name == signed && $mode == --policy ]] && grep -Fq 'init: init second stage started!' "$log"; then break; fi
         if [[ $name == signed && $mode == --services ]]; then
-            if (( bootctl_test )); then
+            if (( data_test )); then
+                grep -Eq 'Waited one second for android.security.maintenance|InitFatalReboot|prepareCheckpoint.*exited with status' "$log" && break
+            elif (( bootctl_test )); then
                 grep -Eq 'prepareCheckpoint.*exited with status|InitFatalReboot|bootcontrol_init\(\)' "$log" && break
             else
                 grep -Eq 'vold:s0\) Found android.hardware.boot.IBootControl/default in device VINTF manifest|InitFatalReboot' "$log" && break

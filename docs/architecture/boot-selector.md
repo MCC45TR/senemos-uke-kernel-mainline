@@ -443,6 +443,16 @@ adapter and Android init must both refuse that handoff.
   disks, checks the checkpoint request for an unconfirmed virtual
   slot and runs the stale digest test. Neither test marks a slot
   successful or exercises physical boot-LU selection.
+* `--local-data LINUX_SOURCE SENEMOS_OUTPUT` adds a blank 512 MiB
+  userdata partition to the disposable UFS data unit. Supply the
+  matching `bin/hwservicemanager` and `etc/init/hwservicemanager.rc`
+  under `$ROM_INPUTS/hardware/system_ext/`. The guest waits for
+  the hardware service manager and invokes the vendor late mount.
+  This negative test expects a mount request without formatting and
+  an unresolved `android.security.maintenance` lookup from vold.
+  It does not supply a KeyMint implementation or test a mounted
+  encrypted filesystem. Keep the guest disconnected from real
+  userdata, secure hardware and host block devices.
 
 These tests use isolated VM signing keys. They do not qualify the
 production selector, the device bootloader or a complete ROM. Never
