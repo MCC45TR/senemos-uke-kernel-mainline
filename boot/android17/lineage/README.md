@@ -4,9 +4,11 @@ This build targets the ARM64 system, system_ext and product partitions
 of `lineage_uke_senemos-cp2a-userdebug`. It includes the LineageOS
 Wi-Fi tablet configuration and Uke overlays. The product declares
 POCO Pad X1 and leaves build identity to the Android build system.
-The upstream device makefiles reference a separate kernel repository.
-Its prebuilt and headers are inputs to the upstream build graph only.
-Keep Senemos kernel development on the development PC.
+The build also requests the DRM Composer APEX, minigbm allocator,
+Mapper5 and the ARM64 Mesa drivers. The upstream device makefiles
+reference a separate repository for kernel headers and module lists.
+The Senemos product excludes the prebuilt kernel, DTBO and module
+lists from the framework output. Keep kernel development on the PC.
 
 ## Source preparation
 
@@ -22,6 +24,7 @@ out of the tablet and kernel payloads.
 
 Use a separate, empty source directory on a case-sensitive filesystem.
 Run these commands from this directory in the Senemos checkout.
+Keep the adjacent `../msm` directory with it.
 
 ```bash
 mkdir "$HOME/android-uke"
@@ -30,7 +33,7 @@ mkdir "$HOME/android-uke"
 ./host.sh check "$HOME/android-uke"
 ```
 
-The first three commands resolve the
+These commands resolve the
 [LineageOS manifest](https://github.com/LineageOS/android/tree/8f999e214b9134cad51f34ff78ac62cb9c1db8a1),
 add the [Uke projects](https://github.com/Xiaomi-Pad-7-Pro-Resources/local_manifests/blob/39dd7cabc4b53cbf5dfb1a16821f82e8735c9245/manifest.xml),
 fetch the device and common configuration trees and stage the product.
@@ -38,6 +41,32 @@ The local manifest pins seven device dependencies, build/make and
 vendor/lineage. Other branch references resolve during the full sync.
 Keep the resulting `.repo/uke-sources.xml` and the Senemos Git revision
 with the private build results. Use a fresh checkout for a new baseline.
+
+The staging step generates product files under `device/uke/senemos`
+and a target-specific `vendor/extra/BoardConfigExtra.mk`. It preserves
+the upstream device checkouts and refuses conflicting files. It
+excludes the reference device's OTA URL and replaces the Bluetooth
+and USB names. Keep the original approved update and recovery path.
+
+## Graphics inputs
+
+Before full sync, prepare the five ARM64 libraries and their notices
+using the [Mesa input guide](../../../docs/architecture/boot-selector.md).
+On the development PC use a new output directory on each revision.
+
+```bash
+mkdir -p "$HOME/android-uke/vendor/uke"
+../msm/prepare-mesa.sh "$LINARO_TGZ" "$TURNIP_SHARE" "$HOME/android-uke/vendor/uke/mesa"
+```
+
+For a separate build host, stage only this verified directory under
+the same relative path in its Android checkout. Keep proprietary
+files and build outputs private. The host checks the Blueprint file,
+library and notice hashes, file count and file types before syncing.
+Use `tests/boot-dispatch/android17-lineage.sh ANDROID_ROOT XIAOMI_VENDOR_ROOT`
+from the Senemos repository for the PC Make check. Pass the two
+directories `uke` and `sm8635-common` under the second argument,
+each containing its original vendor makefiles.
 
 ## Framework build
 
@@ -52,7 +81,11 @@ before syncing or sharing artifacts.
 ```
 
 The output directory is `out/uke-framework/target/product/uke`.
-Inspect `framework.sha256` and the three images locally. This target
+The build checks the resolved Soong product before compilation.
+Inspect `framework.sha256` and `graphics.sha256` locally. The latter
+lists the APEX and eight ARM64 executables or libraries. It does
+not cover a complete vendor partition or its dependency closure.
+This target
 does not build a deployment archive, a boot image or a Senemos kernel.
 Do not flash these intermediate images. Hardware integration requires
 the matching Senemos vendor, ODM and module sets, a signed AVB chain,

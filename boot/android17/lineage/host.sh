@@ -7,7 +7,6 @@ umask 077
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 manifest=8f999e214b9134cad51f34ff78ac62cb9c1db8a1
 repo_rev=16f1a021f00cb62b8cc8b46e60b4a62060a37dac
-product=device/uke/senemos
 die() { echo "$*" >&2; exit 1; }
 [[ $# == 2 ]] || die "Usage: $0 {init|probe|check|sync|build} ANDROID_ROOT"
 [[ $(uname -sm) == 'Linux x86_64' && $EUID != 0 ]] || die 'Use an unprivileged x86_64 Linux build account'
@@ -46,6 +45,12 @@ repo manifest > "$resolved"
 if [[ $action == init ]]; then echo 'Uke source manifest resolved'; exit 0; fi
 if [[ $action == sync || $action == build ]]; then
     git lfs version >/dev/null
+    mesa=vendor/uke/mesa
+    [[ -d $mesa && ! -L $mesa && ! -L vendor/uke &&
+       -z $(find "$mesa" ! -type d ! -type f -print -quit) &&
+       $(find "$mesa" -type f | wc -l) == 11 ]] || die 'Stage the private Uke Mesa files before sync'
+    cmp "$here/../msm/Android.bp.in" "$mesa/Android.bp"
+    (cd "$mesa"; sha256sum --strict --quiet -c "$here/../msm/mesa.sha256")
     free_bytes=$(df -B1 --output=avail . | tail -1)
     min=200000000000
     if [[ $action == sync ]]; then min=450000000000; fi
@@ -70,13 +75,7 @@ b78456b16eca217a1082125ab9eb2861b4e3a5e14ee6816365425565f1714926  device/xiaomi/
 96ce40a1f0fa3a9fe3a503c1295d6ff9ad63d5ef27154de86ec936b695696acf  device/xiaomi/uke/BoardConfig.mk
 4278c08e44e64f56f842dc09be0dc02ad45d7966769a905e445065f58b6bb9ca  device/xiaomi/uke/device.mk
 SUM
-if [[ ! -e $product && ! -L $product ]]; then
-    mkdir -p device/uke
-    mkdir "$product"
-    install -m600 "$here/product/"*.mk "$product/"
-fi
-[[ ! -L $product ]] || die 'Unexpected product symlink'
-diff -r --no-dereference "$here/product" "$product"
+bash "$here/stage.sh"
 echo 'Uke device and common sources matched. The kernel and vendor images remain excluded.'
 if [[ $action == probe || $action == check ]]; then exit 0; fi
 sha256sum --check --strict --quiet - <<'SUM'
@@ -98,19 +97,29 @@ export OUT_DIR=$PWD/out/uke-framework
 export TARGET_PRODUCT=lineage_uke_senemos TARGET_RELEASE=cp2a TARGET_BUILD_VARIANT=userdebug
 export TARGET_BUILD_TYPE=release SKIP_KERNEL_BUILD=true
 unset INLINE_KERNEL_BUILDING TARGET_BUILD_APPS TARGET_BUILD_UNBUNDLED
-export TARGET_PREBUILT_KERNEL=device/xiaomi/uke-kernel/kernel
-[[ -s $TARGET_PREBUILT_KERNEL ]] || die 'Missing reference prebuilt'
+unset TARGET_PREBUILT_KERNEL
 soong=build/soong/soong_ui.bash
-build_var() { "$soong" --dumpvar-mode "$1"; }
-kernel_source=$(build_var TARGET_KERNEL_PLATFORM_SOURCE)
-[[ $(build_var TARGET_DEVICE) == uke && $(build_var TARGET_ARCH) == arm64 &&
-   $(build_var PLATFORM_SDK_VERSION) == 37 && $(build_var TARGET_PRODUCT) == lineage_uke_senemos &&
-   $(build_var TARGET_PREBUILT_KERNEL) == "$TARGET_PREBUILT_KERNEL" &&
-   -z $kernel_source ]] || die 'Unexpected Android product or kernel selection'
-"$soong" --make-mode -j16 systemimage systemextimage productimage
+vars=$(bash "$here/verify-product.sh" --vars)
+"$soong" --dumpvars-mode --vars="$vars" > "$resolved"
+bash "$here/verify-product.sh" "$resolved"
+"$soong" --make-mode -j16 systemimage systemextimage productimage \
+    com.android.hardware.graphics.composer.drm_hwcomposer \
+    android.hardware.graphics.allocator-service.minigbm mapper.minigbm gralloc.minigbm \
+    libgallium_dri libEGL_mesa libGLESv1_CM_mesa libGLESv2_mesa vulkan.freedreno
 cd "$OUT_DIR/target/product/uke"
-for file in system.img system_ext.img product.img; do
+graphics=(vendor/apex/com.android.hardware.graphics.composer.drm_hwcomposer.apex
+          vendor/bin/hw/android.hardware.graphics.allocator-service.minigbm
+          vendor/lib64/hw/{mapper.minigbm,gralloc.minigbm,vulkan.freedreno}.so
+          vendor/lib64/libgallium_dri.so vendor/lib64/egl/{libEGL_mesa,libGLESv1_CM_mesa,libGLESv2_mesa}.so)
+for file in system.img system_ext.img product.img "${graphics[@]}"; do
     [[ -s $file && ! -L $file ]] || die "Missing $file"
 done
+for file in "${graphics[@]:1}"; do
+    readelf -hW "$file" | grep -Eq 'Machine: +AArch64$' || die "Unexpected architecture for $file"
+done
+for image in boot init_boot vendor_boot recovery userdata vbmeta vbmeta_system super vendor odm system_dlkm vendor_dlkm; do
+    [[ ! -e $image.img && ! -L $image.img ]] || die "Unrelated $image.img in output directory"
+done
 sha256sum system.img system_ext.img product.img > framework.sha256
-echo 'Framework partitions only. Do not flash these files.'
+sha256sum "${graphics[@]}" > graphics.sha256
+echo 'Framework partitions and graphics modules only. Do not flash these files.'
