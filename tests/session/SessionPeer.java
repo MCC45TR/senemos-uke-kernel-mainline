@@ -91,6 +91,14 @@ public final class SessionPeer {
             check(System.in.read() == 'b');
             show(win, stream, 914);
             System.out.println("BOUND");
+            int[] sample = new int[84];
+            for (int phase : new int[]{1, 3}) {
+                waitFor(win.borrowed());
+                check(stream.next(sample) == FrameStream.CONTACT);
+                check(sample[0] == 1 && sample[1] == 1 && sample[5] == phase);
+                check(sample[6] == 64 * 256 && sample[7] == 80 * 256);
+            }
+            System.out.println("TAP " + win.view);
             expect(SessionLink.CLOSE, win);
             System.out.println("CLOSING");
             check(System.in.read() == 'c');

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Run as a standalone test on the host and with the Android ARM64 C library.
 #include "../../boot/session/frames.hpp"
+#include "../../boot/session/contacts.hpp"
 #include <stdio.h>
 #include <stdlib.h>
 #include <poll.h>
@@ -49,6 +50,30 @@ int main(int argc, char** argv) {
     CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) == 0);
     Fd host(pair[0]), guest(pair[1]), pixels;
     CHECK(endpoint(host.value) && endpoint(guest.value));
+    namespace touch = uke::session::contacts;
+    touch::Packet contact, received;
+    contact.view = contact.revision = contact.serial = 1;
+    contact.sample.tool = touch::finger;
+    contact.sample.count = 2;
+    contact.sample.points[0] = {37, touch::down, 0, 0, 1000};
+    contact.sample.points[1] = {24, touch::move, 10, 8, 500};
+    CHECK(sendPacket(host.value, contact));
+    CHECK(receive(guest.value, received, pixels) && received.sample.points[1].id == 24);
+    for (int i = 0; i < 11; ++i) {
+        auto bad = contact;
+        if (i == 0) bad.sample.count = 17;
+        if (i == 1) bad.sample.points[1].id = 37;
+        if (i == 2) bad.sample.points[0].pressure = 1001;
+        if (i == 3) bad.sample.points[0].x = -1;
+        if (i == 4) bad.sample.points[0].phase = 0;
+        if (i == 5) bad.sample.tool = touch::pen;
+        if (i == 6) bad.sample.tiltX = 1;
+        if (i == 7) bad.sample.points[2].y = 1;
+        if (i == 8) bad.reserved = 1;
+        if (i == 9) bad.serial = 0;
+        if (i == 10) bad.sample.tool = 99;
+        CHECK(!sendPacket(host.value, bad));
+    }
     Packet config, p;
     config.view = 1;
     config.revision = 1;

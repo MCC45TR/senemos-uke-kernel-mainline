@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "../frames.hpp"
 #include "../control.hpp"
+#include "../contacts.hpp"
 #include <jni.h>
 
 using namespace uke::session::frames;
@@ -38,18 +39,37 @@ Java_org_senemos_session_SessionLink_discard(JNIEnv*, jclass, jint fd) {
     if (fd >= 0) close(fd);
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_org_senemos_session_FrameStream_read(JNIEnv* env, jclass, jint fd, jlongArray fields) {
+extern "C" JNIEXPORT jint JNICALL
+Java_org_senemos_session_FrameStream_readPacket(JNIEnv* env, jclass, jint fd, jlongArray fields,
+                                               jintArray contacts) {
+    namespace touch = uke::session::contacts;
     Packet p;
     Fd image;
-    if (!fields || env->GetArrayLength(fields) != 7 || !endpoint(fd) ||
-        !receive(fd, p, image) || p.kind == Kind::pixels ||
-        p.view > INT64_MAX || p.revision > INT64_MAX || p.serial > INT64_MAX) return JNI_FALSE;
+    if (!fields || env->GetArrayLength(fields) != 7 || !endpoint(fd)) return 0;
+    // A single reader owns this seqpacket endpoint. Peek only the tag.
+    uint32_t tag = 0;
+    ssize_t n;
+    do { n = recv(fd, &tag, sizeof(tag), MSG_PEEK | MSG_DONTWAIT); } while (n < 0 && errno == EINTR);
+    if (n != sizeof(tag)) return 0;
+    if (tag == touch::tag) {
+        touch::Packet sample;
+        jint words[84];
+        static_assert(sizeof(words) == sizeof(sample.sample));
+        if (!contacts || env->GetArrayLength(contacts) != 84 || !receive(fd, sample, image)) return 0;
+        const jlong header[] = {jlong(sample.view), jlong(sample.revision), jlong(sample.serial)};
+        memcpy(words, &sample.sample, sizeof(words));
+        env->SetIntArrayRegion(contacts, 0, 84, words);
+        if (env->ExceptionCheck()) return 0;
+        env->SetLongArrayRegion(fields, 0, 3, header);
+        return env->ExceptionCheck() ? 0 : 3;
+    }
+    if (!receive(fd, p, image) || p.kind == Kind::pixels ||
+        p.view > INT64_MAX || p.revision > INT64_MAX || p.serial > INT64_MAX) return 0;
     // Only configure (serial zero) and consumed (positive) carry no fd.
     const jlong values[] = {jlong(p.view), jlong(p.revision), jlong(p.serial),
                             p.width, p.height, p.dpi, p.milliHz};
     env->SetLongArrayRegion(fields, 0, 7, values);
-    return !env->ExceptionCheck();
+    return env->ExceptionCheck() ? 0 : (p.kind == Kind::configure ? 1 : 2);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

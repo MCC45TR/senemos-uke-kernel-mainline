@@ -18,9 +18,36 @@ public final class FramePeer {
         } catch (IOException expected) { }
     }
 
+    private static void refusedContact(int fd, FrameStream stream, int[] sample) {
+        check(pending(fd));
+        try {
+            stream.next(sample);
+            throw new AssertionError("invalid input accepted");
+        } catch (IOException expected) { }
+    }
+
+    private static void contacts(int fd) throws IOException {
+        FrameStream stream = new FrameStream(fd, 17);
+        int[] sample = new int[84];
+        check(pending(fd) && stream.receive());
+        refusedContact(fd, stream, sample);
+        stream.send(ByteBuffer.allocateDirect(24), 12);
+        check(pending(fd) && !stream.receive());
+        for (int i = 0; i < 5; i++) refusedContact(fd, stream, sample);
+        check(pending(fd) && stream.next(sample) == FrameStream.CONTACT && sample[4] == 93);
+        refusedContact(fd, stream, sample);
+        check(pending(fd) && stream.receive());
+        refusedContact(fd, stream, sample);
+        System.out.println("ACK 0");
+    }
+
     public static void main(String[] args) throws IOException {
         int fd = Integer.parseInt(args[0]);
         int rounds = Integer.parseInt(args[1]);
+        if (rounds == 0) {
+            contacts(fd);
+            return;
+        }
         FrameStream stream = new FrameStream(fd);
         int sent = 0;
         boolean changed = false;

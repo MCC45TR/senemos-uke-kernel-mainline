@@ -88,10 +88,13 @@ class Views final : public QObject {
             if (auto* single = dynamic_cast<QSinglePointEvent*>(&e)) packet.buttons = single->buttons();
             if (auto* pen = dynamic_cast<QTabletEvent*>(&e)) packet.tilt = {pen->xTilt(), pen->yTilt()};
             if (auto* wheel = dynamic_cast<QWheelEvent*>(&e)) packet.wheel = wheel->angleDelta();
-            if (e.isBeginEvent()) active.insert(packet.tool);
+            // QTouchEvent can report a released contact while other
+            // fingers are still down. End the gesture on TouchEnd only.
+            const bool update = packet.kind == QEvent::TouchUpdate;
+            if (!update && e.isBeginEvent()) active.insert(packet.tool);
             if (!active.contains(packet.tool) &&
-                (e.isEndEvent() || e.type() == QEvent::TouchUpdate || packet.buttons)) return true;
-            if (e.isEndEvent() && !packet.buttons) active.erase(packet.tool);
+                (e.isEndEvent() || update || packet.buttons)) return true;
+            if (!update && e.isEndEvent() && !packet.buttons) active.erase(packet.tool);
             owner.input(view, packet);
             return true;
         }

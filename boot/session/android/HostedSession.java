@@ -17,6 +17,7 @@ import android.os.Process;
 import android.os.UserHandle;
 import android.os.UserManager;
 import android.view.Display;
+import android.view.MotionEvent;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -31,6 +32,10 @@ public final class HostedSession implements AutoCloseable {
         void onCloseRequested(int request, int taskId);
         void onRemoved(int request);
         void onEnded();
+    }
+
+    public interface ContactOwner extends Owner {
+        boolean deliver(int request, int taskId, int displayId, MotionEvent event);
     }
 
     private final Context context;
@@ -148,8 +153,14 @@ public final class HostedSession implements AutoCloseable {
                 w.attach(event);
             } else if (w != null) {
                 if (w.view != event.view) throw new IOException("window mismatch");
-                if (event.action == SessionLink.START) w.surface.approve();
-                else if (event.action == SessionLink.RETIRED || w.taskId == 0) w.surface.close();
+                if (event.action == SessionLink.START) {
+                    ContactRoute.Target target = null;
+                    if (owner instanceof ContactOwner input) {
+                        target = motion -> active() && windows.get(w.request) == w && w.taskId > 0 &&
+                                input.deliver(w.request, w.taskId, w.displayId, motion);
+                    }
+                    w.surface.approve(target);
+                } else if (event.action == SessionLink.RETIRED || w.taskId == 0) w.surface.close();
                 else owner.onCloseRequested(w.request, w.taskId);
             }
         } catch (IOException | RuntimeException e) {

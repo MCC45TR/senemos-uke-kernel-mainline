@@ -6,6 +6,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructPollfd;
+import android.view.MotionEvent;
 
 import java.io.FileDescriptor;
 import java.io.IOException;
@@ -29,7 +30,11 @@ public final class HostedOutputs implements AutoCloseable {
         }
     }
 
-    public enum Change { CONFIGURE, READY, RETIRE, WAKE, END }
+    public interface ContactTarget {
+        boolean deliver(Output output, int displayId, MotionEvent event);
+    }
+
+    public enum Change { CONFIGURE, READY, CONTACT, RETIRE, WAKE, END }
     public static final class Event {
         public final Change change;
         public final Output output;
@@ -53,6 +58,8 @@ public final class HostedOutputs implements AutoCloseable {
         final FrameStream stream;
         boolean bound, started;
         Output current;
+        int displayId = -1;
+        ContactRoute contacts;
 
         Route(SessionLink.Event offer) {
             view = offer.view;
@@ -62,6 +69,8 @@ public final class HostedOutputs implements AutoCloseable {
         }
 
         void release() {
+            started = false;
+            if (contacts != null) contacts.cancel();
             try { fd.close(); } catch (IOException ignored) { }
         }
 
@@ -108,10 +117,22 @@ public final class HostedOutputs implements AutoCloseable {
     // Bind only after the compositor has reserved a distinct public output.
     // Subsequent configure events replace the token but keep that binding.
     public void attach(Output output) throws IOException {
+        attach(output, -1, null);
+    }
+
+    public void attach(Output output, int displayId, ContactTarget target) throws IOException {
         checkThread();
         Route r = find(output.view);
         if (r == null || r.current != output || r.bound)
             throw new IllegalStateException("stale or attached output");
+        if (target != null) {
+            for (Route active : routes) {
+                if (active.displayId == displayId)
+                    throw new IllegalArgumentException("display already assigned");
+            }
+            r.contacts = new ContactRoute(displayId, event -> target.deliver(r.current, displayId, event));
+            r.displayId = displayId;
+        } else if (displayId != -1) throw new IllegalArgumentException("missing contact target");
         try {
             link.bind(r.view, 0);
             r.bound = true;
@@ -211,7 +232,14 @@ public final class HostedOutputs implements AutoCloseable {
                         if (e != null) return e;
                         break;
                     }
-                    if (r.stream.receive()) {
+                    int kind = r.stream.next(r.contacts == null ? null : r.contacts.sample);
+                    if (kind == FrameStream.CONTACT) {
+                        if (!r.started || r.contacts == null) throw new IOException("inactive display");
+                        r.contacts.deliver();
+                        return new Event(Change.CONTACT, r.current);
+                    }
+                    if (kind == FrameStream.CONFIGURE) {
+                        if (r.contacts != null) r.contacts.cancel();
                         r.current = new Output(r.view, r.stream);
                         return new Event(Change.CONFIGURE, r.current);
                     }

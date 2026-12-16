@@ -107,6 +107,33 @@ Queue changes outside callbacks. Call `revoke()` before a seat change,
 lock or logout and `HostedSession.close()` from the Android handler on
 loss of authorization. Do not reuse the supervisor after termination.
 
+### Android touch and stylus events
+
+Use the matching DEX and native library from one build. Call
+`Supervisor::enableContacts()` before the first session command only
+when the ROM has an authorized target. The default remains off.
+Contacts use the ordered per-view frame socket. The first accepted
+image of each revision enables new gestures. Packets carry view,
+revision, sequence and local contact data. Android assigns the target
+display. The optional host callback remains available to observe
+pointer events. Avoid forwarding an event twice.
+
+* For dedicated outputs use `attach(output, displayId, target)`.
+  Reserve a separate Android display for each view. Handle CONTACT
+  after synchronous delivery, then publish any damage when ready.
+* For application windows implement `HostedSession.ContactOwner`.
+  Check the current request, task, display, foreground user and
+  permission to deliver before passing an event to the ROM input path.
+  Return false on loss of authority. Never fall back to another display.
+* The callback borrows a MotionEvent until it returns. Queue lifetime
+  changes outside it. Cancel remaining input state at withdrawal, lock
+  and logout even if the channel ends before a cancel event arrives.
+
+The bridge accepts up to 16 fingers per view and separate pen and
+eraser streams. Android uses its own uptime for events. Screen changes
+invalidate old coordinates. Mouse and wheel samples still use the local
+callback. System input dispatch and focus policy belong to the ROM.
+
 ### Presentation without a session supervisor
 
 Use `uke::session::Presentation` from `presentation.hpp` to connect
@@ -159,7 +186,8 @@ granting cross-profile access.
 ### PC checks
 
 Use a JDK 21, an API 35 or newer Android public SDK, D8, an Android
-ARM64 C++ compiler driver targeting API 35 and GNU readelf. The following
+ARM64 C++ compiler driver targeting API 35, GNU readelf and Qt 6
+Gui and Test development files. The following
 commands build offline checks and exercise the Java/JNI endpoint with
 synthetic images under an isolated KWin compositor.
 
@@ -215,7 +243,9 @@ This loads selected framework JARs and registers the ROM's JNI methods
 in a standalone ART process. A private read-only fixture supplies the
 checked CPU ABI and Android API version fields inside a disposable user
 namespace. CanvasPeer draws software bitmaps and drives HostedOutputs
-through the frame bridge to virtual Wayland screens. This test has no
+through the frame bridge to virtual Wayland screens. Synthetic Qt
+contacts exercise Android MotionEvent delivery, redraw and pen
+cancellation on unplug. This test has no
 Android system services, hardware compositor, SystemUI or login manager.
 
 ### Low-level views
@@ -238,7 +268,7 @@ outside the callback. Call `clear()` on revocation and before logout.
 This is a CPU copy path for public frames. It cannot display protected
 content. The producer must exclude it before exporting any pixels.
 Compositor names are local to the session. Persistent connector
-identity, task export, Android input delivery and explicit GPU
+identity, task export, system input dispatch and explicit GPU
 synchronization remain separate integration work.
 
 Run `bash tests/session/wayland-live.sh` on a PC with Qt 6 development

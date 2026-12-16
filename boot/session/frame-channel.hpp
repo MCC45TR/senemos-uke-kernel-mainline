@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "frames.hpp"
+#include "contacts.hpp"
 #include "views.hpp"
 #include <QSocketNotifier>
+#include <algorithm>
+#include <cmath>
 
 namespace uke::session {
 // One instance per authorized view. All operations run on the GUI thread.
@@ -16,6 +19,9 @@ class FrameChannel final : public QObject {
     frames::Packet route{};
     uint64_t last = 0;
     uint64_t accepted = 0;
+    uint64_t contactSerial = 0;
+    bool drawn = false;
+    std::set<int> touching;
     QSocketNotifier notifier;
 
     void fail() {
@@ -48,7 +54,10 @@ class FrameChannel final : public QObject {
                                    int(p.width * 4), QImage::Format_RGB32);
                 // Views copies synchronously. A temporarily hidden window may
                 // discard the image without affecting another view's stream.
-                if (views.submit(view, image, Content::publicFrame)) accepted = p.serial;
+                if (views.submit(view, image, Content::publicFrame)) {
+                    accepted = p.serial;
+                    drawn = true;
+                }
             }
             munmap(ptr, p.bytes());
         }
@@ -83,6 +92,57 @@ public:
     }
     bool active() const { return notifier.isEnabled(); }
 
+    // Only forward gestures which began on the current, visible revision.
+    // A full channel loses its lease instead of silently dropping an UP.
+    void contactsFor(const View& target, const Pointer& input) {
+        using Tool = QPointingDevice::PointerType;
+        if (target != view || !drawn || !active()) return;
+        contacts::Packet packet;
+        auto& s = packet.sample;
+        const bool cancel = input.kind == QEvent::TouchCancel;
+        const bool finger = input.kind == QEvent::TouchBegin || input.kind == QEvent::TouchUpdate ||
+                            input.kind == QEvent::TouchEnd || (cancel && input.tool == Tool::Finger);
+        const bool tablet = input.kind == QEvent::TabletPress || input.kind == QEvent::TabletMove ||
+                            input.kind == QEvent::TabletRelease;
+        if (finger) s.tool = contacts::finger;
+        else if ((tablet || cancel) && (input.tool == Tool::Pen || input.tool == Tool::Eraser))
+            s.tool = input.tool == Tool::Pen ? contacts::pen : contacts::eraser;
+        else return;
+        const bool begin = input.kind == QEvent::TouchBegin || input.kind == QEvent::TabletPress;
+        if (!begin && !touching.contains(s.tool)) return;
+        if (begin && !touching.insert(s.tool).second) return fail();
+        if (!cancel) {
+            if (input.points.empty() || input.points.size() > 16 ||
+                !std::isfinite(input.tilt.x()) || !std::isfinite(input.tilt.y())) return fail();
+            s.tiltX = qRound(std::clamp(input.tilt.x(), -90., 90.) * 100.);
+            s.tiltY = qRound(std::clamp(input.tilt.y(), -90., 90.) * 100.);
+            for (const auto& p : input.points) {
+                if (!std::isfinite(p.pixels.x()) || !std::isfinite(p.pixels.y()) ||
+                    !std::isfinite(p.pressure)) return fail();
+                auto& q = s.points[s.count++];
+                q.id = finger ? p.id : 0;
+                if (tablet) q.phase = begin ? contacts::down :
+                        input.kind == QEvent::TabletRelease ? contacts::up : contacts::move;
+                else switch (p.state) {
+                    case QEventPoint::State::Pressed: q.phase = contacts::down; break;
+                    case QEventPoint::State::Updated: q.phase = contacts::move; break;
+                    case QEventPoint::State::Released: q.phase = contacts::up; break;
+                    case QEventPoint::State::Stationary: q.phase = contacts::stationary; break;
+                    default: return fail();
+                }
+                q.x = qRound(std::clamp(p.pixels.x() * 256., 0., route.width * 256. - 1.));
+                q.y = qRound(std::clamp(p.pixels.y() * 256., 0., route.height * 256. - 1.));
+                q.pressure = qRound(std::clamp(p.pressure, 0., 1.) * 1000.);
+            }
+        }
+        if (cancel || input.kind == QEvent::TouchEnd || input.kind == QEvent::TabletRelease)
+            touching.erase(s.tool);
+        packet.view = route.view;
+        packet.revision = route.revision;
+        packet.serial = ++contactSerial;
+        if (!frames::sendPacket(socket.value, packet)) fail();
+    }
+
     bool configure(const View& next) {
         if (socket.value < 0 || (view.id && (next.id != view.id || view.task != next.task ||
             next.revision <= view.revision))) return false;
@@ -99,6 +159,8 @@ public:
         }
         view = next;
         route = p;
+        drawn = false;
+        touching.clear();
         return true;
     }
     ~FrameChannel() override {

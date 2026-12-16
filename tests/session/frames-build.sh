@@ -20,7 +20,7 @@ work=$(mktemp -d -- "$(dirname -- "$out")/.frames.XXXXXXXX")
 trap 'find "$work" -depth -delete' EXIT
 mkdir "$work/result"
 "$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "$sdk" -d "$work/classes" \
-    "$guest/FrameStream.java" "$guest/HostedDisplay.java" \
+    "$guest/FrameStream.java" "$guest/HostedDisplay.java" "$guest/ContactRoute.java" \
     "$guest/SessionLink.java" "$guest/HostedSession.java" "$guest/HostedOutputs.java"
 "$JAVA_HOME/bin/java" -cp "$d8" com.android.tools.r8.D8 --min-api 35 --map-diagnostics warning error \
     --lib "$sdk" --output "$work/result" "$work"/classes/org/senemos/session/*.class
@@ -39,7 +39,7 @@ flags=(-O2 -Wall -Wextra -Werror -std=c++20 -fno-exceptions -fno-rtti -nostdlib+
     done
     readelf -d probe | grep -F 'Shared library: [libuke_frames.so]' >/dev/null
     readelf -W --dyn-syms libuke_frames.so > "$work/symbols"
-    for method in read write; do
+    for method in readPacket write; do
         grep -Eq "GLOBAL +DEFAULT +[0-9]+ +Java_org_senemos_session_FrameStream_${method}$" "$work/symbols"
     done
     for method in send recv discard; do

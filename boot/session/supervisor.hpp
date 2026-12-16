@@ -27,6 +27,7 @@ private:
     TaskId sequence = 0;
     ViewId highest = 0;
     bool started = false, stopping = false, stopped = false;
+    bool contacts = false;
     QSocketNotifier notifier;
     Presentation ui;
 
@@ -130,8 +131,9 @@ public:
              [this](ViewId id) { QTimer::singleShot(0, this, [this, id] { withdraw(id); }); },
              [this](const View& v, const Pointer& p) {
                  auto it = routes.find(v.id);
-                 if (!stopping && input && it != routes.end() && it->second.bound)
-                     input(v, it->second.task, p);
+                 if (stopping || it == routes.end() || !it->second.bound) return;
+                 if (contacts) ui.sendContacts(v, p);
+                 if (input) input(v, it->second.task, p);
              }, true) {
         if (!ended || !frames::endpoint(controlFd.value))
             throw std::invalid_argument("missing session owner");
@@ -143,6 +145,10 @@ public:
         stopping = true;
         notifier.setEnabled(false);
         ui.clear();
+    }
+    void enableContacts() {
+        if (started || stopping) throw std::logic_error("contact mode must precede the session");
+        contacts = true;
     }
     void revoke() {
         if (stopped) return;

@@ -14,7 +14,7 @@ flags=(-O2 -Wall -Wextra -Werror -std=c++20 -fPIC)
 jni=(-shared -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux")
 c++ "${flags[@]}" "${jni[@]}" "$guest/frame-jni.cpp" -o "$tmp/libuke_frames.so"
 c++ "${flags[@]}" "${jni[@]}" "$src/poll.cpp" -o "$tmp/libuke_test_poll.so"
-c++ "${flags[@]}" "$src/frames-live.cpp" -o "$tmp/client" $(pkg-config --cflags --libs Qt6Gui)
+c++ "${flags[@]}" "$src/frames-live.cpp" -o "$tmp/client" $(pkg-config --cflags --libs Qt6Gui Qt6Test)
 c++ "${flags[@]}" "$src/frames-native.cpp" -o "$tmp/native"
 "$tmp/native"
 run_session() {
@@ -30,6 +30,7 @@ if [[ $# == 2 && $1 == --canvas ]]; then
     run_session "UKE_SESSION_CANVAS=$2"
     grep -qF 'PASS Android 17 Canvas pixel samples' "$tmp/log"
     grep -qF 'PASS Android 17 Canvas to two Wayland outputs' "$tmp/log"
+    grep -qF 'PASS Android MotionEvent' "$tmp/log"
     exit 0
 fi
 run_session

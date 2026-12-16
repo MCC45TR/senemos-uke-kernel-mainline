@@ -78,6 +78,10 @@ public:
         auto it = channels.find(id);
         return it == channels.end() ? 0 : it->second->lastAccepted();
     }
+    void sendContacts(const View& view, const Pointer& sample) {
+        auto it = channels.find(view.id);
+        if (it != channels.end()) it->second->contactsFor(view, sample);
+    }
     void showDisplays() { views.showDisplays(); }
     ViewId showTask(TaskId task, const QString& label, QSize size) {
         return views.showTask(task, label, size);

@@ -47,6 +47,7 @@ public final class HostedDisplay implements AutoCloseable {
     private ImageReader reader;
     private boolean closed;
     private boolean approved;
+    private ContactRoute contacts;
 
     public HostedDisplay(DisplayManager manager, Handler handler,
                          ParcelFileDescriptor channel, Listener listener) {
@@ -70,8 +71,15 @@ public final class HostedDisplay implements AutoCloseable {
                     try {
                         if ((events & MessageQueue.OnFileDescriptorEventListener.EVENT_ERROR) != 0)
                             throw new IOException("display peer lost");
-                        if (stream.receive()) configure();
-                        else drain(reader);
+                        int kind = stream.next(contacts == null ? null : contacts.sample);
+                        if (kind == FrameStream.CONTACT) {
+                            if (!approved || contacts == null || !usable(display.getDisplay()))
+                                throw new IOException("inactive display");
+                            contacts.deliver();
+                        } else if (kind == FrameStream.CONFIGURE) {
+                            if (contacts != null) contacts.cancel();
+                            configure();
+                        } else drain(reader);
                     } catch (IOException | RuntimeException e) {
                         close();
                     }
@@ -144,9 +152,10 @@ public final class HostedDisplay implements AutoCloseable {
         }
     }
 
-    void approve() {
+    void approve(ContactRoute.Target target) {
         if (handler.getLooper() != Looper.myLooper() || closed || reader == null || approved)
             throw new IllegalStateException("invalid display binding");
+        if (target != null) contacts = new ContactRoute(display.getDisplay().getDisplayId(), target);
         approved = true;
         drain(reader);
     }
@@ -182,6 +191,7 @@ public final class HostedDisplay implements AutoCloseable {
             throw new IllegalStateException("wrong display thread");
         if (closed) return;
         closed = true;
+        if (contacts != null) contacts.cancel();
         queue.removeOnFileDescriptorEventListener(channel.getFileDescriptor());
         try {
             if (display != null) display.release();

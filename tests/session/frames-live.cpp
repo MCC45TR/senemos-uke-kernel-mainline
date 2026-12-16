@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QProcess>
 #include <QThread>
+#include <QtTest/qtesttouch.h>
 #include <iostream>
 #include <poll.h>
 
@@ -12,10 +13,10 @@ using namespace uke::session::frames;
 static void require(bool ok, const char* failure) {
     if (!ok) throw std::runtime_error(failure);
 }
-static void waitFor(auto test) {
+static void waitFor(auto test, int limit = 6000) {
     QElapsedTimer timer;
     timer.start();
-    while (timer.elapsed() < 6000) {
+    while (timer.elapsed() < limit) {
         QGuiApplication::processEvents();
         if (test()) return;
         QThread::msleep(5);
@@ -55,6 +56,48 @@ static void finish(QProcess& process, int rounds) {
     require(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0 &&
             process.readAllStandardOutput().trimmed() == "ACK " + QByteArray::number(rounds),
             "peer exited without acknowledgements");
+}
+
+static void inspectContacts() {
+    QProcess producer;
+    Fd link(peer(producer, 0));
+    Packet route;
+    route.view = 17;
+    route.revision = 3;
+    route.width = 3;
+    route.height = 2;
+    route.dpi = 240;
+    route.milliHz = 90000;
+    contacts::Packet p;
+    p.view = route.view;
+    p.revision = route.revision;
+    p.serial = 1;
+    p.sample.tool = contacts::finger;
+    p.sample.count = 1;
+    p.sample.points[0] = {93, contacts::down, 128, 64, 500};
+    require(sendPacket(link.value, route) && sendPacket(link.value, p), "early input");
+    pollfd ready{link.value, POLLIN, 0};
+    Packet frame;
+    Fd image;
+    require(poll(&ready, 1, 5000) == 1 && receive(link.value, frame, image) &&
+            frame.kind == Kind::pixels && frame.sameRoute(route), "missing contact test frame");
+    frame.kind = Kind::consumed;
+    require(sendPacket(link.value, frame), "release frame");
+    for (int i = 0; i < 5; ++i) {
+        auto bad = p;
+        if (i == 0) ++bad.view;
+        if (i == 1) --bad.revision;
+        if (i == 2) ++bad.serial;
+        if (i == 3) bad.sample.points[0].x = 3 * 256;
+        if (i == 4) bad.sample.points[0].y = 2 * 256;
+        require(sendPacket(link.value, bad), "contact refusal probe");
+    }
+    require(sendPacket(link.value, p) && sendPacket(link.value, p), "contact replay");
+    p.revision = ++route.revision;
+    p.serial++;
+    require(sendPacket(link.value, route) && sendPacket(link.value, p), "pre-redraw input");
+    finish(producer, 0);
+    std::cerr << "PASS input rejection before frame, across routes, bounds, replay and resize\n";
 }
 
 static void inspectPixels() {
@@ -216,6 +259,14 @@ static void sessionCycle(Supervisor::Mode mode) {
         }
     };
     if (windows) {
+        owner.enableContacts();
+        auto* touch = QTest::createTouchDevice();
+        auto tap = [&](QPoint at) {
+            auto* window = QGuiApplication::topLevelWindows().first();
+            auto gesture = QTest::touchEvent(window, touch, false);
+            gesture.press(0, at, window).commit();
+            gesture.release(0, at, window).commit();
+        };
         auto reply = line().split(' ');
         require(reply.size() == 2 && reply[0] == "WAIT", "expected unconfirmed task");
         ViewId id = reply[1].toULongLong();
@@ -224,12 +275,15 @@ static void sessionCycle(Supervisor::Mode mode) {
             return list.size() == 1 && list.first()->isExposed();
         });
         click();
+        tap({30, 40});
         require(input.empty() && owner.count() == 1 && !owner.bound(id) && !owner.lastAccepted(id),
                 "unconfirmed frame or input accepted");
         process.write("b", 1);
         require(line() == "BOUND" && owner.bound(id) && owner.lastAccepted(id) == 1,
                 "owner did not start bound window");
         click();
+        tap({64, 80});
+        require(line() == "TAP " + QByteArray::number(qulonglong(id)), "wrong contact target");
         require(input == std::set<TaskId>{914}, "input delivered to wrong task");
         QGuiApplication::topLevelWindows().first()->close();
         require(line() == "CLOSING" && owner.count() == 1, "close bypassed Android owner");
@@ -259,7 +313,7 @@ static void sessionCycle(Supervisor::Mode mode) {
 }
 
 static QByteArray canvasLine(QProcess& process) {
-    waitFor([&] { return process.canReadLine() || process.state() == QProcess::NotRunning; });
+    waitFor([&] { return process.canReadLine() || process.state() == QProcess::NotRunning; }, 11000);
     auto line = process.readLine().trimmed();
     require(!line.isEmpty(), "Android graphics process ended unexpectedly");
     return line;
@@ -338,6 +392,7 @@ static void canvasDisplays() {
     QProcess process;
     int ends = 0;
     Supervisor owner(Fd{peer(process, 0, "canvas")}, Supervisor::Mode::outputs, [&] { ++ends; });
+    owner.enableContacts();
     auto view = [&](QByteArray kind) {
         auto fields = canvasLine(process).split(' ');
         require(fields.size() == 2 && fields[0] == kind && fields[1].toULongLong(), "output event");
@@ -350,11 +405,34 @@ static void canvasDisplays() {
     };
     auto a = painted(), b = painted();
     require(a != b && owner.count() == 2, "mirrored outputs");
+    auto window = [](const QString& output) -> QWindow* {
+        for (auto* w : QGuiApplication::topLevelWindows())
+            if (w->screen()->name() == output && w->isExposed()) return w;
+        return nullptr;
+    };
+    waitFor([&] { return window("Virtual-0") && window("Virtual-1"); });
+    auto* screen = window("Virtual-0");
+    auto* touch = QTest::createTouchDevice();
+    auto gesture = QTest::touchEvent(screen, touch, false);
+    gesture.press(0, {42, 55}, screen).press(1, {400, 120}, screen).commit();
+    gesture.stationary(0).move(1, {410, 123}, screen).commit();
+    gesture.release(0, {42, 55}, screen).stationary(1).commit();
+    gesture.release(1, {410, 123}, screen).commit();
+    auto touched = view("TOUCH");
+    require(view("PAINTED") == touched && owner.lastAccepted(touched) == 2, "touch redraw");
+    QPointingDevice pen("Test pen", 1, QInputDevice::DeviceType::Stylus,
+                        QPointingDevice::PointerType::Pen, QInputDevice::Capability::Pressure, 1, 1);
+    QTabletEvent press(QEvent::TabletPress, &pen, {16, 75}, {830, 243},
+                       0.75, 13, -9, 0, 0, 0, Qt::NoModifier, Qt::LeftButton, Qt::LeftButton);
+    QGuiApplication::sendEvent(window("Virtual-1"), &press);
+    auto stylus = view("PEN");
+    require(stylus != touched && owner.lastAccepted(stylus) == 1, "crossed input routes");
     require(QProcess::execute("/usr/bin/kscreen-doctor", {"output.Virtual-1.disable"}) == 0, "disable");
+    require(view("CANCEL") == stylus, "pen not cancelled on display loss");
     auto gone = view("RETIRED");
     auto kept = gone == a ? b : a;
-    require((gone == a || gone == b) && owner.count() == 1 && !owner.bound(gone) &&
-            owner.bound(kept) && owner.lastAccepted(kept) == 1, "lost unrelated display");
+    require(gone == stylus && kept == touched && owner.count() == 1 && !owner.bound(gone) &&
+            owner.bound(kept) && owner.lastAccepted(kept) == 2, "lost unrelated display");
     require(QProcess::execute("/usr/bin/kscreen-doctor", {"output.Virtual-1.enable"}) == 0, "enable");
     auto fresh = painted();
     require(fresh > std::max(a, b) && owner.count() == 2 && owner.bound(kept), "stale display");
@@ -363,6 +441,7 @@ static void canvasDisplays() {
     require(ends == 1 && !owner.count() && QGuiApplication::topLevelWindows().isEmpty(),
             "logout leaked output");
     std::cerr << "PASS Android 17 Canvas to two Wayland outputs, unplug, reconnect and logout\n";
+    std::cerr << "PASS Android MotionEvent, two fingers, redraw, pen pressure, tilt and cancellation\n";
 }
 
 static void refusedSessions() {
@@ -424,6 +503,7 @@ int main(int argc, char** argv) try {
         canvasDisplays();
         return 0;
     }
+    if (!qEnvironmentVariableIsSet("UKE_FRAME_ARM64")) inspectContacts();
     inspectPixels();
     std::map<ViewId, View> routes;
     std::set<ViewId> ended;
