@@ -79,3 +79,26 @@ with the original tool type terminates its gesture before a resize,
 focus loss or withdrawal. Cancel any remaining guest state at retire.
 The callback does not inject events into the Linux desktop. The PC
 test uses Qt Test synthetic contacts and stylus samples.
+
+## Mediated file access
+
+`Documents` accepts an already authorized directory FD on a dedicated
+user media volume. Run as the owning user in one serialized broker.
+Authenticate the profile, require an unlocked volume, enforce space and
+transfer limits and obtain a per-directory grant before creating it.
+Use a separate grant for each approved directory. Never grant a home
+directory, Android private data or a raw block device.
+
+A read grant serves bounded ranges from one named regular file. A
+create grant additionally permits a new file published without replacing
+an existing entry. A name collision returns EEXIST. Ask the user for a
+different name or save a conflict copy. A changed source returns ESTALE.
+Discard the failed buffer. A directory sync error after publication
+requires checking the destination before retrying. Use a local filesystem
+with openat2, O_TMPFILE, hard-link publication and directory fsync.
+
+Keep all handles on the broker side. Revoke the grant on lock, unmount,
+user change or withdrawal. This closes active descriptors and abandons
+unpublished writes. Bytes already delivered cannot be recalled.
+Run `bash tests/session/documents.sh` for the PC contract. Android's
+DocumentsProvider, MediaStore and key management remain separate.
