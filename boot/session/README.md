@@ -46,6 +46,78 @@ bash tests/session/binder-vm.sh "$GEN_INIT_CPIO" build/session/binder-vm "$X86_K
 
 ## Wayland presentation
 
+Use `uke::session::Presentation` from `presentation.hpp` to connect
+the Qt views to a hosted producer. Run one instance per unlocked user.
+Call `showDisplays()` for all outputs or `showTask()` for each authorized
+task. The offer callback receives a view and a borrowed Unix seqpacket
+descriptor. Check the active user and task binding and pass a duplicate
+only to the corresponding trusted Android display owner before returning
+true. Do not retain the supervisor's copy. Returning false refuses the
+stream. A lost channel requires revocation and a new view. Queue any
+changes to the presentation outside callbacks. Call `clear()` before lock,
+user switch or logout. Retire the producer and revoke input on disconnect.
+
+Each socket carries configure, pixel and acknowledgement records. A
+resize updates the revision on that socket. One sealed memory file
+carries one tightly packed opaque RGB32 frame. The producer waits for
+an acknowledgement before acquiring the next image. Acknowledgement
+means that buffer may be released. It cannot prove display scanout.
+This CPU path supports at most 16,777,216 pixels and 8192 pixels per
+axis. Budget the source buffers, transfer file and presentation copies
+for each concurrent surface.
+
+### Android application surfaces
+
+Include `android/FrameStream.java`, `android/HostedDisplay.java` and
+`android/frame-jni.cpp` in the hosted ROM's display owner. Load the JNI
+library as `libuke_frames.so` and preserve the class and native method
+names when shrinking. Construct `HostedDisplay` on a dedicated Android
+handler thread with the authorized endpoint as a ParcelFileDescriptor.
+After construction the display owns that descriptor. Call `close()` on
+the same thread before revoking the session. The listener receives the
+private Android display and a teardown notification.
+
+The adapter uses an own-content-only virtual display. A launcher can
+pass a fresh, user-selected LauncherActivityInfo to `requestLaunch()`.
+The entry must be enabled in the current unlocked profile and Android
+must permit launch on that display. Confirm placement and task identity
+with the ROM before routing input. A true result means the request was
+dispatched. The adapter never retries on the default display. It does
+not mirror the primary display or provide the ROM's system decorations.
+Full Android login still requires the hosted primary display integration,
+SystemUI, session manager and display policy.
+
+The reader expects uncropped SDR RGBA_8888 images. Android must exclude
+secure content before composition. Protected buffers, unsupported formats
+and transport errors retire the stream. The public frame interface does
+not authorize capturing arbitrary windows, forwarding DRM buffers or
+granting cross-profile access.
+
+### PC checks
+
+Use a JDK 21, an API 35 or newer Android public SDK, D8, an Android
+ARM64 C++ compiler driver targeting API 35 and GNU readelf. The following
+commands build offline checks and exercise the Java/JNI endpoint with
+synthetic images under an isolated KWin compositor.
+
+```bash
+export JAVA_HOME
+tests/session/frames-build.sh "$ANDROID_CXX" "$ANDROID_JAR" "$D8_JAR" "$NEW_CHECK_DIR"
+tests/session/frames-live.sh
+```
+
+For the optional Bionic check, use a fresh private directory holding
+the resulting `probe` and `libuke_frames.so`, a trusted static
+`qemu-aarch64-static`, and the Android runtime APEX's `bin/linker64`
+and `lib64/bionic/` under `apex/com.android.runtime/`. Copy
+`tests/session/frames-bionic.sh` into that directory and pass its
+absolute path to `tests/session/frames-live.sh`. The wrapper runs under
+Bubblewrap with a private network and no tablet storage. This checks
+the ARM64 native sender separately from the host Java/JNI test. Neither
+test runs an Android application or supplies SurfaceFlinger.
+
+### Low-level views
+
 Use `uke::session::Views` from the Qt 6 GUI thread in a trusted session
 frontend. Set quitOnLastWindowClosed to false and handle logout in the
 supervisor. `showDisplays()` creates an independent full-screen surface
@@ -63,8 +135,8 @@ outside the callback. Call `clear()` on revocation and before logout.
 
 This is a CPU copy path for public frames. It cannot display protected
 content. The producer must exclude it before exporting any pixels.
-Compositor names are local to the session. An Android display adapter,
-persistent connector identity, task export, Android input delivery and explicit GPU
+Compositor names are local to the session. Persistent connector
+identity, task export, Android input delivery and explicit GPU
 synchronization remain separate integration work.
 
 Run `bash tests/session/wayland-live.sh` on a PC with Qt 6 development

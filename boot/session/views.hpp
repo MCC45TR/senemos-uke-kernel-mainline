@@ -115,13 +115,13 @@ class Views final : public QObject {
         }
 
         bool submit(const View& target, const QImage& image, Content content) {
-            if (target != view || !routed() || !isExposed()) return false;
+            if (target != view) return false;
             if (content != Content::publicFrame) {
                 frame = {};
                 update();
                 return false;
             }
-            if (image.isNull() || image.size() != view.pixels ||
+            if (!routed() || !isVisible() || image.isNull() || image.size() != view.pixels ||
                 image.format() != QImage::Format_RGB32) return false;
             frame = image.copy();
             update();
