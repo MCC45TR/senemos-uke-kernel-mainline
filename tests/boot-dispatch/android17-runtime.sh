@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Offline format and rejection tests only. No Android transport.
+set -Eeuo pipefail
+umask 077
+testdir=$(cd -- "$(dirname -- "$0")" && pwd)
+tool=$testdir/../../tools/boot/audit-android17-runtime.sh
+tmp=$(mktemp -d)
+trap 'find "$tmp" -depth -delete' EXIT
+cd "$tmp"
+"$tool" --observer > observer
+sh -n observer
+digest=$(printf '%064d' 1)
+release=7.3.8-38-unstable
+jq -n --arg release "$release" '{
+    schema_version:1,architecture:"aarch64",device:"uke",android_api:37,
+    evidence_class:"prelink",avb_root_flags:0,avb_system_flags:0,
+    storage_admission:"uke-separate-fedora-v1",persist_block_readonly:true,
+    metadata_encryption:"wrappedkey_v0",release_id:$release}' > receipt
+cat > properties <<VALUES
+ro.product.device uke
+ro.build.version.sdk 37
+ro.build.version.release 17
+ro.boot.slot_suffix _b
+ro.boot.vbmeta.digest $digest
+ro.boot.vbmeta.device_state unlocked
+ro.boot.flash.locked 0
+ro.boot.verifiedbootstate orange
+ro.boot.veritymode enforcing
+ro.crypto.state encrypted
+ro.crypto.type file
+ro.crypto.metadata.enabled true
+sys.boot_completed 1
+init.svc.zygote running
+init.svc.surfaceflinger running
+init.svc.vold running
+init.svc.servicemanager running
+VALUES
+(
+    uname() { if [[ $1 == -r ]]; then echo "$release"; else echo aarch64; fi; }
+    cat() { [[ $1 == /proc/sys/kernel/osrelease ]]; echo "$release"; }
+    getenforce() { echo Enforcing; }
+    ps() { printf 'PID NAME\n1 init\n2 kthreadd\n'; }
+    getprop() { awk -v key="$1" '$1==key {print $2}' properties; }
+    pidof() { [[ $1 == system_server || $1 == com.android.systemui ]]; }
+    source observer
+) > live
+audit=("$tool" receipt _b "$digest")
+"${audit[@]}" live
+refuse() { if "${audit[@]}" bad 2>error; then echo "Accepted invalid runtime: $1" >&2; exit 1; fi; }
+for pair in 'verifiedbootstate green' 'flash.locked 1' 'device_state locked' 'release 7.3.8-uke-local' \
+    'osrelease 7.3.8-39-unstable' 'slot_suffix _a' 'version.sdk 36' 'boot_completed 01' \
+    'selinux Permissive' 'systemui stopped' 'surfaceflinger stopped' 'vbmeta.digest 1'; do
+    awk -F '\t' -v key="${pair% *}" -v value="${pair#* }" 'BEGIN{OFS=FS} $1~(key "$"){$2=value} {print}' live > bad
+    refuse "$pair"
+done
+sed '$d' live > bad
+refuse missing
+cat live live > bad
+refuse duplicate
+cp live bad
+jq '.evidence_class="inspection"' receipt > temp
+mv temp receipt
+refuse inspection
+echo 'Runtime fixture and negative controls passed.'
