@@ -61,7 +61,7 @@ other=20000000-0000-4000-8000-0000000000cd
 scan=("$dispatcher" --check-android-partitions-fixture sys)
 mkdir -p sys/class/block
 n=0
-for label in linux userdata metadata super persist vbmeta_system_a vbmeta_a boot_a dtbo_a init_boot_a recovery_a vendor_boot_a boot_b; do
+for label in linux userdata metadata super persist vbmeta_system_a vbmeta_a boot_a dtbo_a init_boot_a recovery_a vendor_boot_a boot_b misc; do
     ((++n))
     dir=sys/devices/1d84000.ufshc/block/sda/sda$n
     mkdir -p "$dir"
@@ -75,7 +75,11 @@ echo "PARTUUID=$uuid" >> sys/class/block/sda8/uevent
 echo "PARTUUID=$other" >> sys/class/block/sda13/uevent
 slot=androidboot.slot_suffix=_a
 id=androidboot.boot_part_uuid
-"${scan[@]}" "$slot androidboot.boot_devices=soc/1d84000.ufshc" ''
+controller=androidboot.boot_devices=soc/1d84000.ufshc
+alias_arg=androidboot.bootdevice=1d84000.ufshc
+platform="$slot $controller $alias_arg"
+"${scan[@]}" "$platform" ''
+"${scan[@]}" "$slot $alias_arg" 'androidboot.boot_device = "soc/1d84000.ufshc"'
 "${scan[@]}" "$slot $id=$uuid" "$id = \"$uuid\""
 "${scan[@]}" "$slot" "$id = \"$uuid\""
 refuse() {
@@ -90,11 +94,26 @@ refuse "$slot $id=$uuid $id=$uuid" '' 'empty or repeated Android boot property'
 refuse "$slot $id=00000000-0000-0000-0000-000000000000" '' 'lowercase Linux PARTUUID'
 refuse "$slot $id=30000000-0000-4000-8000-0000000000ef" '' 'absent from partition events'
 refuse 'androidboot.slot_suffix=_b' '' 'required shared Android storage'
-for n in {6..12}; do
+refuse "$slot $controller" '' 'vendor bootdevice alias'
+refuse "$slot $alias_arg" '' 'Uke UFS controller'
+refuse "$slot $alias_arg androidboot.boot_devices=soc/other" '' 'Uke UFS controller'
+refuse "$platform" 'androidboot.boot_device = "other"' 'conflicting Android boot controllers'
+for n in {6..12} 14; do
     mv "sys/class/block/sda$n" detached
     refuse "$slot" '' 'required shared Android storage'
     mv detached "sys/class/block/sda$n"
 done
+# The fitted layout groups the slot images separately from super and
+# vbmeta_system. A UUID still takes precedence when both fields exist.
+mkdir -p sys/devices/1d84000.ufshc/block/sde
+for n in {7..12}; do
+    mv "sys/devices/1d84000.ufshc/block/sda/sda$n" "sys/devices/1d84000.ufshc/block/sde/sde$n"
+    unlink "sys/class/block/sda$n"
+    ln -s "$PWD/sys/devices/1d84000.ufshc/block/sde/sde$n" "sys/class/block/sde$n"
+done
+"${scan[@]}" "$platform" ''
+refuse "$slot $id=$uuid" '' 'other UFS logical units'
+refuse "$platform" "$id = \"$uuid\"" 'other UFS logical units'
 sed -i "s/$other/$uuid/" sys/class/block/sda13/uevent
 refuse "$slot $id=$uuid" '' 'ambiguous or belongs to another partition'
-echo 'Android first-stage boot partitions and exact PARTUUID checks passed'
+echo 'Android controller, split UFS, misc and exact PARTUUID checks passed'

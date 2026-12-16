@@ -15,6 +15,11 @@ prepare_local_guest() {
         grep -Fxq "$item" "$development/config"
     done
     grep -q '^CONFIG_CMDLINE="rdinit=/usr/lib/systemd/systemd ' "$development/config"
+    if (( ufs_test )); then
+        for item in CONFIG_SCSI_UFSHCD_PCI=y CONFIG_BLK_DEV_SD=y CONFIG_PCI_HOST_GENERIC=y; do
+            grep -Fxq "$item" "$development/config"
+        done
+    fi
     [[ $(< "$development/kernel.release") == "$release" ]]
     cp -- "$development/Image" guest
     check guest "$(awk '$2=="Image" {print $1}' "$development/SHA256SUMS")"

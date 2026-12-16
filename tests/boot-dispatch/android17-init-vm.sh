@@ -7,18 +7,21 @@ umask 077
 mode=--blank
 development=
 bootctl_test=0
+ufs_test=0
+sector=512
 case ${1:-} in
     --signed|--system|--policy|--services) mode=$1; shift;;
-    --local-services|--local-bootctl)
+    --local-services|--local-bootctl|--local-ufs)
         [[ $# == 11 ]] || exit 2
         if [[ $1 == --local-bootctl ]]; then bootctl_test=1; fi
+        if [[ $1 == --local-ufs ]]; then bootctl_test=1; ufs_test=1; sector=4096; fi
         linux_source=$(realpath -e -- "$2")
         development=$(realpath -e -- "$3")
         mode=--services
         shift 3;;
 esac
 [[ $# == 8 ]] || {
-    echo "Usage: $0 [--signed|--system|--policy|--services|--local-services LINUX OUTPUT|--local-bootctl LINUX OUTPUT] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
+    echo "Usage: $0 [--signed|--system|--policy|--services|--local-{services,bootctl,ufs} LINUX OUTPUT] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
     exit 2
 }
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -127,21 +130,34 @@ logical=(system system_ext system_dlkm vendor vendor_dlkm product odm)
 # Generate a fresh disk with F2FS metadata. The ROM tests import
 # the pinned system image. The other logical filesystems are fixtures.
 make_logical_disk() {
-    local part size start file super_mb=64
+    local part size start file disk_file super_mb=64
     local -a lp=() parts=(metadata super)
     local -a layout=(boot_a dtbo_a init_boot_a metadata)
     if (( bootctl_test )); then layout+=(misc); fi
+    layout+=(recovery_a super vbmeta_a vbmeta_system_a vendor_boot_a)
     if [[ $mode == --signed ]]; then super_mb=128; fi
     if [[ $mode == --system || $mode == --policy || $mode == --services ]]; then super_mb=1024; fi
     truncate -s "$((super_mb+128))M" logical.raw
+    if (( ufs_test )); then
+        # Reflect the Uke split between logical units 0 and 4.
+        layout=(metadata misc super vbmeta_system_a)
+        truncate -s 64M boot.raw
+        {
+            echo 'label: gpt'
+            for part in boot_a boot_b dtbo_a init_boot_a recovery_a vendor_boot_a vbmeta_a; do
+                printf 'size=4M, name="%s"\n' "$part"
+            done
+        } | sfdisk -q --sector-size "$sector" --no-reread --no-tell-kernel boot.raw
+        sfdisk --sector-size "$sector" -J boot.raw > boot.raw.table
+    fi
     {
         echo 'label: gpt'
-        for part in "${layout[@]}" recovery_a super vbmeta_a vbmeta_system_a vendor_boot_a; do
+        for part in "${layout[@]}"; do
             case $part in metadata) size=64;; super) size=$super_mb;; *) size=4;; esac
             printf 'size=%sM, name="%s"\n' "$size" "$part"
         done
-    } | sfdisk -q --no-reread --no-tell-kernel logical.raw
-    sfdisk -J logical.raw > table
+    } | sfdisk -q --sector-size "$sector" --no-reread --no-tell-kernel logical.raw
+    sfdisk --sector-size "$sector" -J logical.raw > logical.raw.table
     truncate -s 64M metadata.test
     mkfs.f2fs -q -f metadata.test
     if [[ $mode == --blank ]]; then
@@ -157,13 +173,16 @@ make_logical_disk() {
             super) file=super.test; size=$super_mb;;
             *) file=${part%_a}.img; size=4; truncate -s 4M "$file";;
         esac
-        start=$(jq -er --arg p "$part" --argjson n "$((size*2048))" '.partitiontable|select(.sectorsize==512)|.partitions[]|
-            select(.name==$p and .size==$n)|.start' table)
+        disk_file=logical.raw
+        if [[ $ufs_test == 1 && $part == vbmeta_a ]]; then disk_file=boot.raw; fi
+        start=$(jq -er --arg p "$part" --argjson unit "$sector" --argjson n "$((size*1048576/sector))" '.partitiontable|select(.sectorsize==$unit)|.partitions[]|
+            select(.name==$p and .size==$n)|.start' "$disk_file.table")
         [[ $(stat -c%s "$file") == "$((size*1048576))" ]]
-        dd if="$file" of=logical.raw bs=1M seek=$((start*512)) oflag=seek_bytes conv=notrunc,sparse status=none
+        dd if="$file" of="$disk_file" bs=1M seek=$((start*sector)) oflag=seek_bytes conv=notrunc,sparse status=none
         unlink "$file"
     done
     sha256sum logical.raw > disk.sha256
+    if (( ufs_test )); then sha256sum boot.raw >> disk.sha256; fi
 }
 
 guest_test() {
@@ -176,16 +195,33 @@ androidboot.hardware = "qcom"
 androidboot.slot_suffix = "_$slot"
 androidboot.fstab_suffix = "qcom"
 CONFIG
-    if [[ $name == logical || $name == signed || $name == mismatch ]]; then
-        # Capture the bus reported by the previous synthetic guest. This
-        # virtio controller has no UFS/SCSI ancestor for Android's UUID path.
+    if [[ $name == logical || $name == signed || $name == mismatch || $name == split-uuid ]]; then
         local controller
-        controller=$(sed -nE 's@^vm-init: virtual disk \.\./\.\./devices/platform/([a-f0-9]+\.virtio_mmio)/virtio[0-9]+/block/vda.*@\1@p' "$logs/missing-super.log")
-        [[ $controller =~ ^[a-f0-9]+\.virtio_mmio$ ]]
-        if [[ $name != mismatch ]]; then make_logical_disk; fi
+        if (( !ufs_test )); then
+            controller=$(sed -nE 's@^vm-init: virtual disk \.\./\.\./devices/platform/([a-f0-9]+\.virtio_mmio)/virtio[0-9]+/block/vda.*@\1@p' "$logs/missing-super.log")
+            [[ $controller =~ ^[a-f0-9]+\.virtio_mmio$ ]]
+        fi
+        if [[ $name == split-uuid || ($ufs_test == 0 && $name != mismatch) ]]; then make_logical_disk; fi
         if [[ $mode != --blank ]]; then vm_avb_args "$name"; fi
-        printf 'androidboot.boot_devices = "%s"\n' "$controller" >> args
-        disk=(-drive if=none,id=empty,format=raw,snapshot=on,file=logical.raw -device virtio-blk-device,drive=empty)
+        disk=(-drive if=none,id=empty,format=raw,snapshot=on,file=logical.raw)
+        if (( ufs_test )); then
+            if [[ $name == split-uuid ]]; then
+                local boot_uuid
+                boot_uuid=$(sfdisk --sector-size "$sector" --part-uuid boot.raw 1)
+                printf 'androidboot.boot_part_uuid = "%s"\n' "${boot_uuid,,}" >> args
+            else
+                controller=$(sed -nE 's@^.*init: Boot device ([a-f0-9]+\.pcie)/pci[^ ]+:4 found via partition UUID.*@\1@p' "$logs/split-uuid.log")
+                [[ $controller =~ ^[a-f0-9]+\.pcie$ ]]
+                printf 'androidboot.boot_devices = "%s"\n' "$controller" >> args
+            fi
+            printf 'androidboot.bootdevice = "qemu.ufshc"\n' >> args
+            disk+=(-drive if=none,id=boot,format=raw,snapshot=on,file=boot.raw
+                   -device ufs,id=ufs0,serial=vm-test -device ufs-lu,bus=ufs0,drive=empty,lun=0
+                   -device ufs-lu,bus=ufs0,drive=boot,lun=4)
+        else
+            printf 'androidboot.boot_devices = "%s"\n' "$controller" >> args
+            disk+=(-device virtio-blk-device,drive=empty)
+        fi
     elif [[ $name != diskless ]]; then
         local part uuid
         truncate -s 96M synthetic.raw
@@ -264,6 +300,7 @@ guest_test missing-super b super
 if [[ $mode == --blank ]]; then
     guest_test logical a ''
 else
+    if (( ufs_test )); then guest_test split-uuid a 'metadata, super, vbmeta_system_a'; fi
     guest_test signed a ''
     guest_test mismatch a ''
 fi

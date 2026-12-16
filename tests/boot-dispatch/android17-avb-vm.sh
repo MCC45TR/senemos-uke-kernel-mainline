@@ -8,14 +8,13 @@ system_root() {
         jq -er '[.partitions[] | select(.name=="system") | .digest] | select(length==1) | .[0]'
 }
 
-# Only the disposable virtio disk gets this translation. Preserve the
+# Only the disposable VM disk gets this translation. Preserve the
 # vendor policy and its misc type. Never supply a physical device here.
 bootctl_files() {
     local sum perm label path
-    [[ $controller =~ ^[a-f0-9]+\.virtio_mmio$ ]]
     install -d -m751 vendor.fs/bin vendor.fs/bin/hw
     printf '%s\n' 'vendor_file /bin' 'vendor_file /bin/hw' 'vendor_file /lib64' \
-        'vendor_configs_file /etc/init' 'vendor_configs_file /etc/init/virtio.rc' >> vendor.labels
+        'vendor_configs_file /etc/init' 'vendor_configs_file /etc/init/vm-storage.rc' >> vendor.labels
     while read -r sum perm label path; do
         [[ $path =~ ^vendor/(lib64|bin/hw|etc/init)/[a-zA-Z0-9_@+.-]+$ ]]
         [[ $path != */.. && $path != */. && $label =~ ^[a-z0-9_]+$ && $perm =~ ^0(644|755)$ ]]
@@ -25,8 +24,17 @@ bootctl_files() {
         echo "$label /${path#*/}" >> vendor.labels
     done < "$repo/tests/boot-dispatch/android17-vm-bootctl.tsv"
     printf '%s\n' 'on early-init' '    symlink /dev/block/platform/${ro.boot.boot_devices} /dev/block/bootdevice' \
-        > vendor.fs/etc/init/virtio.rc
-    chmod 0644 vendor.fs/etc/init/virtio.rc
+        > vendor.fs/etc/init/vm-storage.rc
+    chmod 0644 vendor.fs/etc/init/vm-storage.rc
+    if (( ufs_test )); then
+        # Only these two virtual disks exist. They use the Uke GPT type.
+        printf '\n%s\n' '/dev/block/sda u:object_r:vendor_gpt_block_device:s0' \
+            '/dev/block/sdb u:object_r:vendor_gpt_block_device:s0' \
+            '/dev/block/by-name/misc u:object_r:misc_block_device:s0' \
+            '/dev/block/by-name/boot_[ab] u:object_r:boot_block_device:s0' >> vendor.fs/etc/selinux/vendor_file_contexts
+        return
+    fi
+    [[ $controller =~ ^[a-f0-9]+\.virtio_mmio$ ]]
     printf '\n/dev/block/platform/%s\\.virtio_mmio/by-name/misc u:object_r:misc_block_device:s0\n' \
         "${controller%%.*}" >> vendor.fs/etc/selinux/vendor_file_contexts
 }
@@ -62,6 +70,13 @@ policy_files() {
         for path in /etc/vintf /etc/vintf/manifest; do
             if [[ -d $part.fs$path ]]; then echo "$etc $path" >> "$part.labels"; fi
         done
+        if [[ $part == system_ext && $bootctl_test == 1 ]]; then
+            install -d -m755 system_ext.fs/etc/init
+            printf '%s\n' 'on late-fs' '    exec - system system -- /system/bin/vdc checkpoint needsCheckpoint' \
+                > system_ext.fs/etc/init/checkpoint.rc
+            chmod 0644 system_ext.fs/etc/init/checkpoint.rc
+            printf '%s\n' 'system_file /etc/init' 'system_file /etc/init/checkpoint.rc' >> system_ext.labels
+        fi
         if [[ $part == vendor && $bootctl_test == 1 ]]; then bootctl_files; fi
     fi
 }
@@ -188,17 +203,24 @@ CONFIG
 }
 
 # AIDL registration and a zero vdc status can coexist with a failed
-# slot query. This is a negative storage test, never slot acceptance.
+# slot query. Compare the checkpoint decision before preparation.
 check_vm_bootctl() {
     grep -Eq "init: .*started service 'vendor.boot-qti' has pid [1-9]" normalized
     grep -Fq 'hal_bootctl_default:s0) Found android.hardware.boot.IBootControl/default' normalized
     grep -Fq 'android.hardware.boot-service.qti: IBootControl AIDL service running' normalized
-    grep -Fq 'gpt_get_header: Failed to open /dev/block/mmcblk0' normalized
-    grep -Fq 'vold: IsSlotMarkedSuccessful(0) failed' normalized
     grep -Eq 'vdc checkpoint prepareCheckpoint.*exited with status 0 ' normalized
     if grep -Eq "Service 'vendor.boot-qti' .* (received|exited)|avc: +denied.*hal_bootctl_default|Could not read merge status|commitChanges" normalized; then
         return 1
     fi
+    if (( ufs_test )); then
+        grep -Eq 'vdc checkpoint needsCheckpoint.*exited with status 1 ' normalized
+        if grep -Eq 'IsSlotMarkedSuccessful.*failed|gpt-utils: .*Failed' normalized; then return 1; fi
+        echo 'ufs: vold requested a checkpoint on the pending virtual slot.'
+        return
+    fi
+    grep -Fq 'gpt_get_header: Failed to open /dev/block/mmcblk0' normalized
+    grep -Fq 'vold: IsSlotMarkedSuccessful(0) failed' normalized
+    grep -Eq 'vdc checkpoint needsCheckpoint.*exited with status 0 ' normalized
     echo 'bootctl: AIDL started, virtual slot query failed as expected despite vdc status 0. No A/B acceptance.'
 }
 

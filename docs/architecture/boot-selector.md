@@ -156,10 +156,21 @@ any slot suffix supplied by both sources.
 
 Before advertising Android, the adapter requires the active slot's
 `boot`, `dtbo`, `init_boot`, `recovery`, `vendor_boot`, `vbmeta` and
-`vbmeta_system` partitions on Uke UFS. If the bootloader supplies
-`androidboot.boot_part_uuid`, it must uniquely match the active
-`boot` partition's lowercase Linux PARTUUID. The legacy platform
-device handoff remains available when no UUID was supplied.
+`vbmeta_system` partitions and the shared `misc` partition on Uke UFS.
+Use `androidboot.boot_devices=soc/1d84000.ufshc` and
+`androidboot.bootdevice=1d84000.ufshc` for the multi-LU Uke layout.
+The first property identifies the controller to Android and the second
+provides the vendor init alias. The adapter also recognizes the singular
+`androidboot.boot_device` spelling for the controller. If both spellings
+are supplied, they must agree.
+
+Android 17 gives `androidboot.boot_part_uuid` precedence over the
+controller and limits boot device discovery to one SCSI logical unit.
+For a UUID handoff, the lowercase Linux PARTUUID must uniquely match
+the active `boot` partition and all required Android partitions must
+be on that logical unit. The adapter declines Android on a split layout
+with a UUID, even when the controller is also specified. It never edits
+the bootloader's partition identity.
 
 The supported Uke layout chains one `vbmeta_system` image from the
 root `vbmeta`. Probe and preparation require `androidboot.vbmeta.hash_alg`
@@ -421,6 +432,17 @@ adapter and Android init must both refuse that handoff.
   requires AIDL registration, the failed slot query on virtio and
   the completion of `prepareCheckpoint`. Never connect real boot
   devices to this guest or infer slot health from a checkpoint exit.
+* `--local-ufs LINUX_SOURCE SENEMOS_OUTPUT` uses the same private inputs
+  and a development kernel with built-in PCI host, PCI UFS and SCSI
+  disk support. Use QEMU with `ufs` and `ufs-lu` devices and an
+  `sfdisk` supporting 4096-byte sectors. The disposable GPTs place
+  `metadata`, `misc`, `super` and `vbmeta_system_a` on LU 0 and
+  `boot_a` and its companion boot partitions on LU 4. This test
+  requires the UUID route to fail on the other unit's missing
+  partitions. It then uses the observed controller with the same
+  disks, checks the checkpoint request for an unconfirmed virtual
+  slot and runs the stale digest test. Neither test marks a slot
+  successful or exercises physical boot-LU selection.
 
 These tests use isolated VM signing keys. They do not qualify the
 production selector, the device bootloader or a complete ROM. Never

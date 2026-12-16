@@ -775,14 +775,15 @@ void check_avb_handoff(int root, int child, std::string_view cmdline, std::strin
         throw std::runtime_error("Android vbmeta differs from the running boot handoff");
 }
 
-// The Uke first-stage fstab requests all five boot partitions. If ABL
-// provided a UUID, Android 17 matches it byte-for-byte against PARTUUID.
-// Older handoffs identify the UFS platform device without a UUID.
+// Android 17 gives a boot partition UUID precedence over the controller.
+// Uke needs the controller when boot and super live on different LUs.
 struct SharedLabels {
     std::string slot;
     std::string uuid;
+    std::string controller;
+    std::string alias;
 };
-using SharedPartitions = std::array<Partition, android_partition_labels.size() + 7>;
+using SharedPartitions = std::array<Partition, android_partition_labels.size() + 8>;
 
 SharedLabels shared_labels(std::string_view cmdline, std::string_view config)
 {
@@ -797,18 +798,35 @@ SharedLabels shared_labels(std::string_view cmdline, std::string_view config)
         }
         if (!valid) throw std::runtime_error("Android boot UUID must match lowercase Linux PARTUUID format");
     }
-    return {slot, uuid};
+    auto controller = android_property(cmdline, config, "androidboot.boot_devices");
+    const auto singular = android_property(cmdline, config, "androidboot.boot_device");
+    if (controller.empty())
+        controller = singular;
+    else if (!singular.empty() && singular != controller)
+        throw std::runtime_error("conflicting Android boot controllers");
+    return {slot, uuid, controller, android_property(cmdline, config, "androidboot.bootdevice")};
 }
 
 bool find_partitions(std::string_view sysfs, const SharedLabels& request, SharedPartitions& partitions)
 {
-    const auto& [slot, uuid] = request;
+    const auto& [slot, uuid, controller, alias] = request;
     const std::array names{"vbmeta_system" + slot, "vbmeta" + slot, "boot" + slot, "dtbo" + slot,
-                           "init_boot" + slot, "recovery" + slot, "vendor_boot" + slot};
+                           "init_boot" + slot, "recovery" + slot, "vendor_boot" + slot, std::string("misc")};
     std::array<std::string_view, android_partition_labels.size() + names.size()> labels{};
     auto next = std::copy(android_partition_labels.begin(), android_partition_labels.end(), labels.begin());
     std::copy(names.begin(), names.end(), next);
-    return find_partitions(sysfs, labels, partitions, names[2], uuid);
+    if (!find_partitions(sysfs, labels, partitions, names[2], uuid))
+        return false;
+    if (!uuid.empty()) {
+        // The Fedora root is not part of Android's block device lookup.
+        const auto& boot = partitions[android_partition_labels.size() + 2];
+        for (std::size_t i = 1; i < partitions.size(); ++i)
+            if (partitions[i].disk != boot.disk)
+                throw std::runtime_error("Android boot UUID hides required partitions on other UFS logical units");
+    } else if (controller != "soc/1d84000.ufshc" || alias != "1d84000.ufshc") {
+        throw std::runtime_error("missing or incorrect Uke UFS controller or vendor bootdevice alias");
+    }
+    return true;
 }
 
 void check_shared_handoff(std::string_view cmdline)
