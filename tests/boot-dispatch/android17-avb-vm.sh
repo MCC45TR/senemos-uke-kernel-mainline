@@ -64,6 +64,26 @@ tee_vendor_files() {
     done < "$repo/tests/boot-dispatch/android17-vm-qtee.tsv"
 }
 
+graphics_files() {
+    local part=$1 sum perm label path dest
+    case $part in
+        vendor) echo 'vendor_hal_file /lib64/hw' >> vendor.labels;;
+        odm) echo 'vendor_file /lib64' >> odm.labels;;
+        *) return 0;;
+    esac
+    while read -r sum perm label path; do
+        [[ $path == "$part/"* ]] || continue
+        [[ $path =~ ^(vendor|odm)/(lib64(/hw)?|bin/hw|etc/init)/[a-zA-Z0-9_@+.-]+$ ]]
+        [[ $path != */.. && $path != */. && $label =~ ^[a-z0-9_]+$ && $perm =~ ^0(644|755)$ ]]
+        dest=$part.fs/${path#*/}
+        [[ ! -e $dest ]]
+        check "$inputs/graphics/$path" "$sum"
+        install -Dm"$perm" "$inputs/graphics/$path" "$dest"
+        check "$dest" "$sum"
+        echo "$label /${path#*/}" >> "$part.labels"
+    done < "$repo/tests/boot-dispatch/android17-vm-graphics.tsv"
+}
+
 hardware_manager_files() {
     local src=$inputs/hardware/system_ext
     local binary=bin/hwservicemanager rc=etc/init/hwservicemanager.rc
@@ -126,11 +146,19 @@ policy_files() {
             install -d -m755 system_ext.fs/etc/init
             printf '%s\n' 'on late-fs' '    exec - system system -- /system/bin/vdc checkpoint needsCheckpoint' \
                 > system_ext.fs/etc/init/checkpoint.rc
+            if (( graphics_test )); then
+                # The disposable guest has no unlocked data volume. Probe
+                # these three stock services separately from a normal boot.
+                printf '%s\n' '    start vendor.qti.hardware.display.allocator' \
+                    '    start vendor.qti.hardware.display.composer' \
+                    '    start surfaceflinger' >> system_ext.fs/etc/init/checkpoint.rc
+            fi
             chmod 0644 system_ext.fs/etc/init/checkpoint.rc
             printf '%s\n' 'system_file /etc/init' 'system_file /etc/init/checkpoint.rc' >> system_ext.labels
             if (( data_test )); then hardware_manager_files; fi
         fi
         if [[ $part == vendor && $bootctl_test == 1 ]]; then bootctl_files; fi
+        if (( graphics_test )); then graphics_files "$part"; fi
     fi
 }
 
@@ -199,6 +227,7 @@ make_vm_chain() {
             if [[ $mode == --policy || $mode == --services ]]; then policy_files "$part"; fi
             local fs_mb=12
             if [[ $part == vendor && -n $tee_overlay ]]; then fs_mb=24; fi
+            if [[ $part == vendor && $graphics_test == 1 ]]; then fs_mb=24; fi
             truncate -s "${fs_mb}M" "$part.img"
             mkfs.ext4 -qF -b 4096 -E no_copy_xattrs -d "$part.fs" "$part.img"
             if [[ $mode == --policy || $mode == --services ]]; then label_fixture "$part"; fi
@@ -280,6 +309,24 @@ check_vm_bootctl() {
     echo 'bootctl: AIDL started, virtual slot query failed as expected despite vdc status 0. No A/B acceptance.'
 }
 
+# A manifest lookup comes before registration. Check the calling domain
+# and PID without treating this early probe as a usable display.
+check_vm_graphics() {
+    local service pid allocator
+    local -A seen=()
+    for service in vendor.qti.hardware.display.allocator vendor.qti.hardware.display.composer surfaceflinger; do
+        pid=$(grep -F "started service '$service' has pid " normalized | awk '{print $NF}') || return 1
+        [[ $pid =~ ^[1-9][0-9]*$ && ! -v seen[$pid] ]] || return 1
+        seen[$pid]=1
+        if [[ $service == *.allocator ]]; then allocator=$pid; fi
+        if grep -Fq "Service '$service' (pid $pid)" normalized; then return 1; fi
+    done
+    grep -Fq "Caller(pid=$allocator,uid=1000,sid=u:r:hal_graphics_allocator_default:s0) Found android.hardware.graphics.allocator.IAllocator/default in device VINTF manifest." normalized || return 1
+    if grep -Eq 'CANNOT LINK EXECUTABLE|avc: +denied.*(hal_graphics_|surfaceflinger)|Fatal signal.*(allocator|composer|surfaceflinger)' normalized; then return 1; fi
+    [[ $(grep -Fc 'Waited one second for android.security.maintenance ' normalized) -ge 8 ]] || return 1
+    echo 'graphics: three init starts and the allocator VINTF lookup observed. No proof of registration or scanout.'
+}
+
 # Check the real late-mount request and its unresolved Binder dependency.
 # Empty virtual userdata must never become a formatting request.
 check_vm_data() {
@@ -304,6 +351,7 @@ check_vm_data() {
         return 1
     fi
     echo 'data: no-format mount requested, waiting for android.security.maintenance. No data mount or encryption proof.'
+    if (( graphics_test )); then check_vm_graphics; fi
 }
 
 check_vm_services() {

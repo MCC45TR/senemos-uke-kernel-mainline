@@ -492,6 +492,16 @@ adapter and Android init must both refuse that handoff.
   The test expects qcomtee module loading, KeyMint startup, a listener
   exit and an unresolved maintenance lookup on a guest without secure
   hardware. A pass establishes only this failure path.
+* `--local-graphics LINUX_SOURCE SENEMOS_OUTPUT` extends
+  `--local-data` with the original allocator, composer, mapper and
+  associated vendor and ODM libraries. Supply the pinned files in
+  `tests/boot-dispatch/android17-vm-graphics.tsv` under
+  `$ROM_INPUTS/graphics/<path from column 4>`. The disposable guest
+  requests the two Qualcomm services and SurfaceFlinger at late-fs
+  before the unresolved data mount. This checks their distinct init
+  process IDs and an allocator manifest lookup in the expected domain.
+  It cannot establish a successful Binder registration, normal service
+  order, a rendered frame or any physical display functionality.
 
 These tests use isolated VM signing keys. They do not qualify the
 production selector, the device bootloader or a complete ROM. Never
@@ -529,3 +539,14 @@ property. It reports selected service states and five Binder registration
 flags without exporting the service list. Missing, ambiguous or timed-out
 reads cannot qualify. Test actual key operations, first unlock and
 encrypted storage independently.
+
+For a native graphics observation on the same ROM, collect with
+`--observer-with-graphics` and pass `--require-graphics COUNT` before
+the four PC arguments. Choose the expected physical display count
+independently, from 1 to 16. This includes the slot and QTEE checks.
+The collector requires authorized access to the two Qualcomm service
+states, graphics and framework Binder entries, and
+`dumpsys SurfaceFlinger --display-id`. It counts distinct physical
+display and hardware composer ID pairs. Virtual displays do not count.
+The report omits the IDs and names. Check visible content, touch routing
+and actual scanout on each display separately.

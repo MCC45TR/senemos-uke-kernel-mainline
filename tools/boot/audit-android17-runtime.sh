@@ -4,7 +4,8 @@
 # This tool does not select a device, run ADB, or mark a slot successful.
 set -Eeuo pipefail
 export LC_ALL=C
-if [[ $# == 1 && ( $1 == --observer || $1 == --observer-with-slots || $1 == --observer-with-qtee ) ]]; then
+if [[ $# == 1 && ( $1 == --observer || $1 == --observer-with-slots ||
+        $1 == --observer-with-qtee || $1 == --observer-with-graphics ) ]]; then
     if [[ $1 != --observer ]]; then
         cat <<'SLOTS'
 set -eu
@@ -18,7 +19,7 @@ printf 'hal.slots\t%s\nhal.current\t%s\nhal.suffix\t%s\nhal.bootable\t%s\nhal.su
     "$count" "$slot" "$suffix" "$bootable" "$successful"
 SLOTS
     fi
-    if [[ $1 == --observer-with-qtee ]]; then
+    if [[ $1 == --observer-with-qtee || $1 == --observer-with-graphics ]]; then
         cat <<'QTEE'
 for key in init.svc.keystore2 init.svc.vendor.qseecomd init.svc.vendor.keymint-qti \
         vendor.sys.listeners.registered; do
@@ -26,10 +27,8 @@ for key in init.svc.keystore2 init.svc.vendor.qseecomd init.svc.vendor.keymint-q
     printf '%s\t%s\n' "$key" "$value"
 done
 services=$(timeout 5 service list)
-for entry in keymint=android.hardware.security.keymint.IKeyMintDevice/default \
-        maintenance=android.security.maintenance \
-        keystore=android.system.keystore2.IKeystoreService/default \
-        boot=android.hardware.boot.IBootControl/default vold=vold; do
+registration() {
+    entry=$1
     found=0
     while read -r number name rest; do
         case "$number" in ''|*[!0-9]*) continue;; esac
@@ -42,9 +41,56 @@ $services
 LIST
     [ "$found" = 1 ] || exit 1
     printf 'binder.%s\t1\n' "${entry%%=*}"
-done
-unset services
+}
+registration keymint=android.hardware.security.keymint.IKeyMintDevice/default
+registration maintenance=android.security.maintenance
+registration keystore=android.system.keystore2.IKeystoreService/default
+registration boot=android.hardware.boot.IBootControl/default
+registration vold=vold
 QTEE
+        if [[ $1 == --observer-with-graphics ]]; then
+            cat <<'GRAPHICS'
+registration composer=android.hardware.graphics.composer3.IComposer/default
+registration allocator=android.hardware.graphics.allocator.IAllocator/default
+registration flinger=SurfaceFlinger
+registration flinger_aidl=SurfaceFlingerAIDL
+registration display=display
+registration window=window
+registration input=input
+for key in init.svc.vendor.qti.hardware.display.allocator init.svc.vendor.qti.hardware.display.composer; do
+    value=$(getprop "$key")
+    printf '%s\t%s\n' "$key" "$value"
+done
+# Keep connector IDs, EDID names and virtual display names on the device.
+displays=$(timeout 5 dumpsys SurfaceFlinger --display-id)
+physical=0
+seen_display=' '
+seen_hwc=' '
+while read -r kind identifier type label token description; do
+    [ "$kind" = Display ] || exit 1
+    if [ "$type" = '(Virtual' ] && [ "$label" = 'display):' ]; then continue; fi
+    [ "$type" = '(HWC' ] && [ "$label" = display ] && [ -n "$description" ] || exit 1
+    hwc=${token%\):}
+    [ "$hwc" != "$token" ] || exit 1
+    for id in "$identifier" "$hwc"; do
+        case "$id" in ''|*[!0-9]*|0?*) exit 1;; esac
+        [ "${#id}" -le 20 ] || exit 1
+    done
+    case "$seen_display" in *" $identifier "*) exit 1;; esac
+    case "$seen_hwc" in *" $hwc "*) exit 1;; esac
+    seen_display="$seen_display$identifier "
+    seen_hwc="$seen_hwc$hwc "
+    physical=$((physical + 1))
+    [ "$physical" -le 16 ] || exit 1
+done <<LIST
+$displays
+LIST
+[ "$physical" -gt 0 ] || exit 1
+printf 'graphics.physical\t%s\n' "$physical"
+unset displays seen_display seen_hwc identifier description token hwc id
+GRAPHICS
+        fi
+        echo 'unset services'
     fi
     cat <<'ANDROID'
 set -eu
@@ -69,13 +115,20 @@ ANDROID
 fi
 slots=0
 qtee=0
-if [[ ${1:-} == --require-confirmed-slot || ${1:-} == --require-qtee ]]; then
+graphics=0
+if [[ ${1:-} == --require-graphics ]]; then
+    [[ ${2:-} =~ ^([1-9]|1[0-6])$ ]] || exit 2
+    graphics=$2
+    slots=1
+    qtee=1
+    shift 2
+elif [[ ${1:-} == --require-confirmed-slot || ${1:-} == --require-qtee ]]; then
     slots=1
     if [[ $1 == --require-qtee ]]; then qtee=1; fi
     shift
 fi
 [[ $# == 4 ]] || {
-    echo "Usage: $0 --observer | --observer-with-slots | --observer-with-qtee | [--require-confirmed-slot|--require-qtee] ANDROID_RAMDISK_JSON _a|_b VBMETA_DIGEST OBSERVATION" >&2
+    echo "Usage: $0 --observer[-with-{slots,qtee,graphics}] | [--require-confirmed-slot|--require-qtee|--require-graphics COUNT] ANDROID_RAMDISK_JSON _a|_b VBMETA_DIGEST OBSERVATION" >&2
     exit 2
 }
 [[ -f $1 && ! -L $1 && -f $4 && ! -L $4 && $(stat -c%s "$4") -le 4096 ]]
@@ -89,7 +142,7 @@ release=$(jq -ser '
            .storage_admission=="uke-separate-fedora-v1" and
            .persist_block_readonly==true and .metadata_encryption=="wrappedkey_v0") |
     .release_id | select(test("^7[.]3[.][0-9]+-[1-9][0-9]*-unstable$"))' "$1")
-awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" -v slots="$slots" -v qtee="$qtee" '
+awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" -v slots="$slots" -v qtee="$qtee" -v graphics="$graphics" '
     BEGIN {
         want["architecture"]="aarch64"
         want["release"]=want["osrelease"]=release
@@ -111,6 +164,14 @@ awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" -v slots="$slots" 
             want["vendor.sys.listeners.registered"]="true"
             want["binder.keymint"]=want["binder.maintenance"]=want["binder.keystore"]="1"
             want["binder.boot"]=want["binder.vold"]="1"
+        }
+        if (graphics) {
+            want["init.svc.vendor.qti.hardware.display.allocator"]="running"
+            want["init.svc.vendor.qti.hardware.display.composer"]="running"
+            want["binder.composer"]=want["binder.allocator"]="1"
+            want["binder.flinger"]=want["binder.flinger_aidl"]="1"
+            want["binder.display"]=want["binder.window"]=want["binder.input"]="1"
+            want["graphics.physical"]=graphics
         }
         want["ro.boot.vbmeta.digest"]=digest
         want["ro.boot.vbmeta.device_state"]="unlocked"
@@ -139,4 +200,7 @@ else
 fi
 if (( qtee )); then
     echo 'Listener readiness and Binder registrations observed. Hardware key operations remain untested.'
+fi
+if (( graphics )); then
+    echo "Graphics registrations and $graphics physical display mappings observed. Visible frames and input remain untested."
 fi

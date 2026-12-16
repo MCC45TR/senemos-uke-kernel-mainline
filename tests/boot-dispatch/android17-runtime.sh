@@ -44,6 +44,10 @@ observe() {
     getprop() { awk -v key="$1" '$1==key {print $2}' properties; }
     pidof() { [[ $1 == system_server || $1 == com.android.systemui ]]; }
     timeout() {
+        if [[ $* == '5 dumpsys SurfaceFlinger --display-id' ]]; then
+            command cat mappings
+            return "$display_status"
+        fi
         if [[ $* == '5 service list' ]]; then
             command cat services
             return "$binder_status"
@@ -144,6 +148,68 @@ failed_observation duplicate
 cp names services
 binder_status=124
 failed_observation timeout
+binder_status=0
+export display_status=0
+"$tool" --observer-with-graphics > graphics
+sh -n graphics
+cat >> names <<'NAMES'
+6 android.hardware.graphics.composer3.IComposer/default: [composer]
+7 android.hardware.graphics.allocator.IAllocator/default: [allocator]
+8 SurfaceFlinger: [surface]
+9 SurfaceFlingerAIDL: [aidl]
+10 display: [display]
+11 input: [input]
+12 window: [window]
+NAMES
+cat >> properties <<'VALUES'
+init.svc.vendor.qti.hardware.display.allocator running
+init.svc.vendor.qti.hardware.display.composer running
+VALUES
+cp names services
+cat > pair <<'DISPLAYS'
+Display 4611686018427387905 (HWC display 0): no display identification data
+Display 4611686018427387906 (HWC display 18): port=1 pnpId=ABC displayName="private monitor"
+Display virtual:0 (Virtual display): displayName="private origin"
+DISPLAYS
+cp pair mappings
+(observe graphics) > dual
+if grep -Eq '461168|private|HWC|pnpId' dual; then exit 1; fi
+audit=("$tool" --require-graphics 2 receipt _b "$digest")
+"${audit[@]}" dual
+head -1 pair > mappings
+(observe graphics) > bad
+refuse single_display
+"$tool" --require-graphics 1 receipt _b "$digest" bad
+for field in graphics.physical binder.composer binder.allocator binder.flinger binder.flinger_aidl \
+        binder.display binder.window binder.input binder.keymint init.svc.vendor.qti.hardware.display.allocator \
+        init.svc.vendor.qti.hardware.display.composer; do
+    awk -F '\t' -v key="$field" 'BEGIN{OFS=FS} $1==key{$2="0"} {print}' dual > bad
+    refuse "$field"
+done
+graphics_failure() {
+    if bash -c 'observe graphics' > bad; then echo "unexpected observation $1" >&2; exit 1; fi
+    refuse "$1"
+}
+tail -1 pair > mappings
+graphics_failure only_virtual
+sed 's/7906 /7905 /' pair > mappings
+graphics_failure duplicate_display
+sed 's/display 18/display 0/' pair > mappings
+graphics_failure duplicate_hwc
+sed 's/display 18/display 018/' pair > mappings
+graphics_failure padded_hwc
+sed 's/18):/18x:/' pair > mappings
+graphics_failure malformed
+cp pair mappings
+display_status=124
+graphics_failure display_timeout
+display_status=0
+sed 's/SurfaceFlingerAIDL:/SurfaceFlingerAIDLExtra:/' names > services
+graphics_failure missing_aidl
+sed 's/IComposer\/default:/IComposer\/other:/' names > services
+graphics_failure wrong_composer
+cat names <(grep 'IAllocator' names) > services
+graphics_failure duplicate_allocator
 audit=("$tool" receipt _b "$digest")
 cp live bad
 jq '.evidence_class="inspection"' receipt > temp
