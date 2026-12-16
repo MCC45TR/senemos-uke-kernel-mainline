@@ -92,6 +92,27 @@ for bad in "PRODUCT_PACKAGES:vendor.qti.hardware.display.composer-service" \
 done
 sed 's/mapper.minigbm /mapper.other /' values > rejected
 if verify rejected 2>/dev/null; then exit 1; fi
+for pass in 1 2; do bash "$here/../penguin/stage.sh"; done
+install -Dm600 /dev/null device/qcom/common/sepolicy/SEPolicy.mk
+sed -e 's/lineage_uke_senemos/aospa_uke_senemos/g' \
+    -e 's|device/uke/senemos/|device/uke/penguin/|g' \
+    -e '/^include device\/xiaomi\/uke\/BoardConfig.mk/,/^include vendor\/extra\/BoardConfigExtra.mk/c include device/uke/penguin/board.mk' \
+    -e 's/>>values/>>penguin.values/' Makefile >Penguin.mk
+cat >>Penguin.mk <<'MK'
+ifneq ($(TARGET_IS_TABLET)/$(TARGET_NO_TELEPHONY)/$(TARGET_KERNEL_VERSION)/$(TARGET_BOARD_PLATFORM),true/true/7.3/pineapple)
+$(error Unexpected PenguinOS platform)
+endif
+MK
+penguin=(bash "$here/verify-product.sh" --penguin)
+make -f Penguin.mk -s -rR VARS="$("${penguin[@]}" --vars)" > penguin.selection
+grep -Fxq 'inherit vendor/aospa/target/product/aospa-target.mk' penguin.selection
+"${penguin[@]}" penguin.values
+if verify penguin.values 2>/dev/null; then exit 1; fi
+for key in TARGET_KERNEL_SOURCE LOCAL_KERNEL BOARD_PREBUILT_DTBIMAGE_DIR BOARD_VENDOR_KERNEL_MODULES_LOAD BOARD_VENDOR_RAMDISK_KERNEL_MODULES_LOAD; do
+    sed "/^$key=/s/''/'unexpected'/" penguin.values > rejected
+    if "${penguin[@]}" rejected 2>/dev/null; then exit 1; fi
+done
+echo 'PASS PenguinOS tablet profile and kernel exclusion checks'
 echo '# local' >> vendor/extra/BoardConfigExtra.mk
 if bash "$here/stage.sh" >/dev/null 2>&1; then exit 1; fi
 grep -Fxq '# local' vendor/extra/BoardConfigExtra.mk

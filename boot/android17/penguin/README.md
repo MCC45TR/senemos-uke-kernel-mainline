@@ -1,0 +1,75 @@
+# PenguinOS on the shared Senemos kernel
+
+This development profile targets the POCO Pad X1 (Xiaomi Uke).
+It separates the ARM64 Linux build on the development PC from the
+PenguinOS Android 17 build on an x86_64 host. Use the same Senemos
+source, device tree, configuration and module signing identity for
+Fedora and Android. Keep the original Fedora boot and recovery paths.
+
+## Local kernel
+
+Use the prepared Senemos Linux 7.3.9 source and its matching ARM64
+configuration. Apply the existing `kernel/configs/features/uke-android17.config`
+fragment to a dedicated configuration copy. Use the normal PC
+`./senemos-derle.sh --image-only` workflow in a separate development
+output. Retain forced initramfs support. Do not transfer kernel signing
+keys to a build host.
+
+Run these commands from the Senemos repository on the PC with the
+Fedora dtc tools available. The optional last directory must be new.
+
+```bash
+tests/boot-dispatch/android17-penguin.sh "$LINUX_SOURCE" "$SENEMOS_OUTPUT"
+boot/android17/penguin/check-senemos.sh "$LINUX_SOURCE" "$SENEMOS_OUTPUT" "$NEW_MODULE_TREE"
+```
+
+The check covers both native and hosted profiles, the Image, DTB,
+embedded configuration, module signatures, ABI and load order.
+The output contains a first-stage module tree and a display module
+tree for vendor_dlkm. Preserve the release and SHA-256 receipt.
+A development Image with no embedded archive cannot boot this product
+by itself. The signed production composition still needs the shared
+initramfs, verified Android handoff and matching module inventory.
+
+## Android userspace
+
+Start with a dedicated clean checkout of the
+[PenguinOS manifest](https://github.com/Project-PenguinOS/manifest/tree/0f475831881a4ecf0b451ac96fd0477c1d8fd30a)
+using repo v2.75, Git LFS and its celerity upstream. Use the original
+1,113-project checkout and record the resolved sources before adding
+the device trees. The source host must retain the exact revisions
+checked in host.sh. Use a separate checkout for later baselines.
+
+```bash
+cd "$ANDROID_ROOT"
+repo manifest --no-local-manifests -r > .repo/uke-penguin-upstream.xml
+mkdir -p .repo/local_manifests
+sed '/extend-project/d' "$SENEMOS/boot/android17/lineage/uke.xml" > .repo/local_manifests/uke.xml
+```
+
+Prepare the [private Mesa inputs](../lineage/README.md#graphics-inputs)
+at vendor/uke/mesa. Keep the Senemos boot source directories together.
+The following commands add the pinned userspace projects from the
+[PenguinOS platform list](https://github.com/Project-PenguinOS/android_vendor_aospa/blob/b82a87cf6a1a0b4aa504719f333858943f7623ee/products/platforms/pineapple.xml).
+Skip the reference kernel repository and kernel platform manifests.
+Use the dedicated checkout exclusively while the build is running.
+
+```bash
+host="$SENEMOS/boot/android17/penguin/host.sh"
+"$host" device "$ANDROID_ROOT"
+"$host" check "$ANDROID_ROOT"
+"$host" build "$ANDROID_ROOT"
+```
+
+The first product uses the tablet configuration without GMS. It
+runs Android init and framework build targets after checking the
+resolved product. The build temporarily substitutes the generated
+board file in the dedicated checkout and restores the original on
+exit. After an unclean shutdown, check for a saved original under
+`.repo/uke-board.*/original`. Compare it with the pinned Xiaomi
+revision and check for local edits before recovery.
+
+The results are private development inputs. They omit the complete
+vendor and ODM images, signed boot chain, verification of encrypted
+data, rollback checks and hardware qualification. Never flash these
+files or point Android userdata at the Fedora root.
