@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Negative tests with the actual API 37 init. No host device or ROM partition.
+# API 37 init in an isolated guest. Never attach host devices.
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
+mode=--blank
+case ${1:-} in --signed|--system) mode=$1; shift;; esac
 [[ $# == 8 ]] || {
-    echo "Usage: $0 INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
+    echo "Usage: $0 [--signed|--system] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
     exit 2
 }
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -37,6 +39,7 @@ verify_kernel() {
     check "$cert" 573b6797f0ab4772de7546e32acb4c33160e5871e55e4d2186dac096f3ad5999
 }
 verify_kernel
+check "$profile" 738addf429fa5d86d20f17f867cddde241f3c4395a2f1f3d8ee14fb94059afb2
 [[ $(stat -f -c %T /dev/shm) == tmpfs && $(df --output=avail -B1 /dev/shm |tail -1) -gt 536870912 ]]
 work=$(mktemp -d /dev/shm/uke-init-vm.XXXXXXXX)
 pid=
@@ -50,6 +53,11 @@ stop() {
 cleanup() { stop; find "$work" -depth -delete; }
 trap cleanup EXIT
 cd "$work"
+export TMPDIR=$work
+if [[ $mode != --blank ]]; then
+    [[ $(df --output=avail -B1 . |tail -1) -gt 4294967296 ]]
+    source "$repo/tests/boot-dispatch/android17-avb-vm.sh"
+fi
 # Production AVB admission is not exercised in this guest. Require the
 # independent offline inspection before accepting that exact initramfs.
 bash "$android/prepare-android17-fragment.sh" --inspect "$profile" "$(digest "$profile")" "$inputs" \
@@ -97,31 +105,42 @@ cmp -i "$end" "$image" guest
 sha256sum "$payload" guest launcher > hashes
 logical=(system system_ext system_dlkm vendor vendor_dlkm product odm)
 
-# No partition content comes from a real disk. Construct F2FS metadata
-# and an empty dynamic partition layout. In particular, both AVB images
-# are blank, so a successful /system mount would be a test failure.
+# Generate a fresh disk with F2FS metadata. Only --system imports the
+# pinned ROM system image. The other logical filesystems are fixtures.
 make_logical_disk() {
-    local part size start file
-    local -a lp=()
-    truncate -s 192M logical.raw
+    local part size start file super_mb=64
+    local -a lp=() parts=(metadata super)
+    if [[ $mode == --signed ]]; then super_mb=128; fi
+    if [[ $mode == --system ]]; then super_mb=1024; fi
+    truncate -s "$((super_mb+128))M" logical.raw
     {
         echo 'label: gpt'
         for part in boot_a dtbo_a init_boot_a metadata recovery_a super vbmeta_a vbmeta_system_a vendor_boot_a; do
-            case $part in metadata|super) size=64;; *) size=4;; esac
+            case $part in metadata) size=64;; super) size=$super_mb;; *) size=4;; esac
             printf 'size=%sM, name="%s"\n' "$size" "$part"
         done
     } | sfdisk -q --no-reread --no-tell-kernel logical.raw
     sfdisk -J logical.raw > table
     truncate -s 64M metadata.test
     mkfs.f2fs -q -f metadata.test
-    for part in "${logical[@]}"; do lp+=(-p "${part}_a:readonly:4194304"); done
-    lpmake -F --virtual-ab -d 67108864 -m 65536 -s 3 "${lp[@]}" -o super.test
-    for part in metadata super; do
-        file=$part.test
-        start=$(jq -er --arg p "$part" '.partitiontable|select(.sectorsize==512)|.partitions[]|
-            select(.name==$p and .size==131072)|.start' table)
-        [[ $(stat -c%s "$file") == 67108864 ]]
-        dd if="$file" of=logical.raw bs=1M seek=$((start*512)) oflag=seek_bytes conv=notrunc status=none
+    if [[ $mode == --blank ]]; then
+        for part in "${logical[@]}"; do lp+=(-p "${part}_a:readonly:4194304"); done
+        lpmake -F --virtual-ab -d 67108864 -m 65536 -s 3 "${lp[@]}" -o super.test
+    else
+        make_vm_chain
+        parts+=(vbmeta_a vbmeta_system_a)
+    fi
+    for part in "${parts[@]}"; do
+        case $part in
+            metadata) file=metadata.test; size=64;;
+            super) file=super.test; size=$super_mb;;
+            *) file=${part%_a}.img; size=4; truncate -s 4M "$file";;
+        esac
+        start=$(jq -er --arg p "$part" --argjson n "$((size*2048))" '.partitiontable|select(.sectorsize==512)|.partitions[]|
+            select(.name==$p and .size==$n)|.start' table)
+        [[ $(stat -c%s "$file") == "$((size*1048576))" ]]
+        dd if="$file" of=logical.raw bs=1M seek=$((start*512)) oflag=seek_bytes conv=notrunc,sparse status=none
+        unlink "$file"
     done
     sha256sum logical.raw > disk.sha256
 }
@@ -136,8 +155,9 @@ androidboot.hardware = "qcom"
 androidboot.slot_suffix = "_$slot"
 androidboot.fstab_suffix = "qcom"
 CONFIG
-    if [[ $name == logical ]]; then
-        make_logical_disk
+    if [[ $name == logical || $name == signed || $name == mismatch ]]; then
+        if [[ $name != mismatch ]]; then make_logical_disk; fi
+        if [[ $mode != --blank ]]; then vm_avb_args "$name"; fi
         # Capture the bus reported by the previous synthetic guest. This
         # virtio controller has no UFS/SCSI ancestor for Android's UUID path.
         local controller
@@ -181,17 +201,29 @@ CONFIG
     grep -Fq "init: Loaded 35 modules from /lib/modules/$release" normalized
     sed -n 's@^.*init: Loaded kernel module /lib/modules/[^/]*/\(kernel/.*\.ko\)$@\1.zst@p' normalized | sort > loaded
     grep '^kernel/' "$android/uke-android17.modules" | sort | cmp - loaded
-    grep -Fq "PID: 1 Comm: init Not tainted $release" normalized
-    grep -Fq 'end Kernel panic - not syncing: Attempted to kill init! exitcode=0x00007f00' normalized
-    if [[ $name == logical ]]; then
+    if [[ $name != signed || $mode != --system ]]; then
+        grep -Fq "PID: 1 Comm: init Not tainted $release" normalized
+        grep -Fq 'end Kernel panic - not syncing: Attempted to kill init! exitcode=0x00007f00' normalized
+    fi
+    if [[ $name == logical || $name == signed || $name == mismatch ]]; then
         grep -Fq 'target=/metadata,type=f2fs)=0: Success' normalized
         for part in "${logical[@]}"; do
             grep -Fq "Created logical partition ${part}_a on device /dev/block/dm-" normalized
         done
-        grep -Fq 'avb_slot_verify failed' normalized
+        if [[ $name == signed ]]; then
+            check_vm_mounts
+            return
+        fi
         grep -Fq "Failed to setup verity for '/system'" normalized
         grep -Fq 'Failed to mount /system' normalized
-        echo 'logical: F2FS metadata mounted, seven logical devices created, blank AVB rejected'
+        if grep -Fq "Switching root to '/system'" normalized; then return 1; fi
+        if [[ $name == logical ]]; then
+            grep -Fq 'avb_slot_verify failed' normalized
+            echo 'logical: F2FS metadata mounted, seven logical devices created, blank AVB rejected'
+        else
+            grep -Fq 'vbmeta digest mismatch' normalized
+            echo 'mismatch: Android init rejected a stale boot digest on the same disk'
+        fi
     else
         [[ $(sed -n 's/^.*partition(s) not found after polling timeout: //p' normalized) == "$missing" ]]
         grep -Fq 'init: Failed to create devices required for first stage mount' normalized
@@ -200,6 +232,11 @@ CONFIG
 }
 guest_test diskless a 'boot_a, dtbo_a, init_boot_a, metadata, recovery_a, super, vbmeta_a, vbmeta_system_a, vendor_boot_a'
 guest_test missing-super b super
-guest_test logical a ''
+if [[ $mode == --blank ]]; then
+    guest_test logical a ''
+else
+    guest_test signed a ''
+    guest_test mismatch a ''
+fi
 verify_kernel
 cp hashes "$logs/guest-digests"

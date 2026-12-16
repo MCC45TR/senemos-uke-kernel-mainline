@@ -362,9 +362,30 @@ bash tests/boot-dispatch/android17-init-vm.sh "$ROM_INPUTS" "$TREE" "$CORE_ROOT"
 
 The guest launcher occupies the fixed rdinit path in a temporary test
 archive and executes Android init as PID 1. No display manager, Fedora
-root, physical storage or network is attached. The test checks module
-loading, missing partitions on slots A and B, and rejection of blank
-AVB inputs after mapping seven empty logical partitions. An intentional
-PID 1 exit ends each guest. A passing run proves those specific failures.
-The test exercises neither the production selector nor a signed ROM boot.
-Keep the test entry out of deployment inputs.
+root, physical storage or network is attached. All modes check module
+loading and missing partitions on slots A and B. With no option, the
+last guest checks rejection of blank AVB inputs after mapping seven
+empty logical partitions.
+
+For signed storage tests, add one option before `"$ROM_INPUTS"`. These
+tests require OpenSSL, AOSP avbtool on the development PC and at least
+4 GiB free in /dev/shm. They generate fresh RSA keys in tmpfs, check
+both signatures, all seven hash trees and the chained key, then discard
+the private keys before starting the guest with that disk. A second
+run uses the same disk with a different expected digest. The offline
+adapter and Android init must both refuse that handoff.
+
+* `--signed` creates seven test ext4 filesystems. Android must mount
+  all seven through dm-verity and switch root. The test root deliberately
+  omits the next init executable.
+* `--system` requires the original raw `logical/system.img` under the
+  input directory. The complete file digest must match the pinned Uke
+  profile. Its verity root must match the original signed child image.
+  Android must run the ROM's own `/system/bin/init` and enter SELinux
+  setup. The six remaining filesystems are fixtures. The vendor fixture
+  carries the paired fstab and omits policy, so the expected final
+  event is a guest request to restart into recovery.
+
+These tests end at specific PID 1 failures. They do not qualify the
+production selector, the device bootloader or a complete ROM. Never
+include the test entry or any VM disk in deployment inputs.
