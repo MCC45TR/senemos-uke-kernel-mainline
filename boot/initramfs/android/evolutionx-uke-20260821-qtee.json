@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "profile_id": "evolutionx-17-uke-12.1-20260821",
+  "archive_sha256": "e4bbd6a072cd95ba558606be4a9ef1942bdce74621a65e8ee84da061d8630069",
+  "transport": {
+    "schema_version": 1,
+    "transport_version": "0.4.0",
+    "transport_rpm_sha256": "eb91c5fa5de163b739f2caa0284914e6a89bdae10d239e9ed22edbdc64cf9ffd",
+    "vendor_files": {
+      "bin/qseecomd": "e3d5f7810a2608c9bd991f10ba14b572bd8d1ee1b97d4d271ac7e0e4eb21e9f0",
+      "etc/init/qseecomd.rc": "09a1eaa5077f1ab8833676d2fc352cd9730b763da9823caba8c882a3a1d05baa",
+      "etc/init/android.hardware.security.keymint-service-qti.rc": "b9e599d625b4fe6573c02939dbebb1b4114762e56e898254632884d9f303b48f",
+      "etc/init/android.hardware.gatekeeper-service-qti.rc": "6adc5db1c1636667d4aa4005ce0155eaea19ecc7d21fc250341ac7a4f6be8ab8",
+      "bin/hw/android.hardware.security.keymint-service-qti": "28435ee7b70c30db6b6bcc6c2726ee8430ffd09d05389bf027e061150976f8f1",
+      "bin/hw/android.hardware.gatekeeper-service-qti": "61b2d6643ede5a859d6798ffd344b1f1ee8314757f113cd518a7bd550383b6af",
+      "lib64/libkeymasterdeviceutils.so": "5e7a41ff0b6d5f81bbc6c65ac22a66a24dede61342f8e3ca19fc216b7cd1c1fa",
+      "lib64/libqtikeymint.so": "0bb2b6a3cf98a980f11e3b735b387b6d31f0561bc27a0080f0a31d455de04b60",
+      "lib64/hw/libqtigatekeeper.so": "eebf4413e68fdf7e66df0b3c8bdb71e802e405ac46722528621be659094c0658",
+      "lib64/android.hardware.keymaster@4.1.so": "10a644543c68bc5c79b23f9462da218442cf37c192e651b8c0c1ba089975de7d",
+      "lib64/libminkdescriptor.so": "afb2f9a5b5742c79ed3ff21afca071dfb83b8273d5aa7601563bd39f89948ec1",
+      "lib64/libQSEEComAPI.so": "604a84bab08798506d66c716d86e7857f3ea452225399ada4906a8d73d544d90"
+    },
+    "listener_files": {
+      "librpmb.so": "82c6f321590d18b4232112a9ef07cb99f606c16ec2eaba413c8616d82d10c77b",
+      "libssd.so": "667b6ec360b6a14538a231379966726ea6b1e4c2a209d808aa4a0d509679b253",
+      "libgpt.so": "4607116b911f7ca77be079da75e453bf786d2f165e52b97e09b6ea94f36f87a8",
+      "libdrmtime.so": "cbacdc2024f48a296be91c70e38fa207017a64767fe44d32626315838f94a424",
+      "libdrmfs.so": "bd5137ada6960540c7a0e627e3acc454da8ff93ef9c0b268f9c87801357ca997",
+      "libGPreqcancel.so": "2076547b53d049f4fe7a04bccf76bdd282911652b7263dfc90148f6225eb78b8",
+      "libGPreqcancel_svc.so": "34db75b64f513ca0c34428c0abee6d583c1c68111cfeeee0c120055d04c0817f",
+      "libops.so": "99910663d0055782338d3426dad2424518fe4b06a6136d49295c634bda0201b3",
+      "libspl.so": "929b1c1c4c2e0914c479e1a901299e5f73fda62f483ad529c1849074f4ec4875",
+      "libqisl.so": "52eed4da8f8b5c47f23b42d49b6d031d084dec22dc1858762bbe7a22f66f1122"
+    }
+  },
+  "policy": {
+    "schema_version": 1,
+    "policy_version": 30,
+    "mapping_version": "202604",
+    "stock_files": {
+      "odm/etc/selinux/odm_sepolicy.cil": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
+      "odm/etc/selinux/precompiled_sepolicy": "2c3134fafc3e0475cb7463ff101fe7ecb5f7b201399bff47ce70dfb728e4f6ca",
+      "odm/etc/selinux/precompiled_sepolicy.plat_sepolicy_and_mapping.sha256": "c58a6a32616586e78d748a9682639eed9b653e09fcdaf0412e36ec1b52408d9d",
+      "odm/etc/selinux/precompiled_sepolicy.product_sepolicy_and_mapping.sha256": "8eb0c48c5967823d42a4cf1a5d6b422ed20e0ee753b80d5bf3a65f80095e49a3",
+      "odm/etc/selinux/precompiled_sepolicy.system_ext_sepolicy_and_mapping.sha256": "9261f4290cf7947d0678a9dffecce968cf9f220547403f6f2a651fd0363035bb",
+      "product/etc/selinux/mapping/202604.cil": "96724db22a779415a441191a1a4f0eebb79f0753b21b10883cfc6d50d9a3186a",
+      "product/etc/selinux/product_sepolicy.cil": "c4bc3041192b5d14087ac26fc1eecc4219c58e91c29b982706b1e3f11cddb0ac",
+      "product/etc/selinux/product_sepolicy_and_mapping.sha256": "8eb0c48c5967823d42a4cf1a5d6b422ed20e0ee753b80d5bf3a65f80095e49a3",
+      "system/etc/selinux/mapping/202604.cil": "34f9db1571f43aab25ee785130fb2a080c99a49bd87a8a8a4f5c574969b5365e",
+      "system/etc/selinux/plat_sepolicy.cil": "88d1bfd4b719e3da997c1d5bb2a3afdfcb60c4d7fbb62cb19273adcb6b83b962",
+      "system/etc/selinux/plat_sepolicy_and_mapping.sha256": "c58a6a32616586e78d748a9682639eed9b653e09fcdaf0412e36ec1b52408d9d",
+      "system/etc/selinux/plat_sepolicy_genfs_202604.cil": "3bdfcfba699936cb12d007fee7bca2feb1a88c75cc947f98b14c55fe4932b0d3",
+      "system_ext/etc/selinux/mapping/202604.cil": "273535d57d3467c42f783005cc4143b70a25000348e4a3e2d8c1e58ca654b7c3",
+      "system_ext/etc/selinux/system_ext_sepolicy.cil": "085a891288a4e46919f3ece0937382006e24607569e03182e493ed1275d5bc04",
+      "system_ext/etc/selinux/system_ext_sepolicy_and_mapping.sha256": "9261f4290cf7947d0678a9dffecce968cf9f220547403f6f2a651fd0363035bb",
+      "vendor/etc/selinux/genfs_labels_version.txt": "9ccf1380024ff3eada859a5835f3358166aa75c36cb0b2c16dcfccad7131940a",
+      "vendor/etc/selinux/plat_pub_versioned.cil": "36146e1e2346c4252e476aad7315a69556a2db2b5c25ab6e96cda2679ab44b9d",
+      "vendor/etc/selinux/plat_sepolicy_vers.txt": "9ccf1380024ff3eada859a5835f3358166aa75c36cb0b2c16dcfccad7131940a",
+      "vendor/etc/selinux/vendor_file_contexts": "0acb1fe968580b781124e5e146b65da13bc22a9a9d0d740520e5d3c1b4e7953c",
+      "vendor/etc/selinux/vendor_property_contexts": "8155c66c7cf786a0cfeddf8d2a542d7332db9e725c3704fc948c6182bd050d0c",
+      "vendor/etc/selinux/vendor_sepolicy.cil": "8eaa540a351b92cc4fbf9beba4e57adc26d54dd8f89c02fc9142cbd631e17daf",
+      "vendor/etc/ueventd.rc": "84304f744c14bfccf8423c9661950e366529bde82412aa754e62dbf0ef3b8b0b"
+    }
+  }
+}

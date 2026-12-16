@@ -44,6 +44,10 @@ observe() {
     getprop() { awk -v key="$1" '$1==key {print $2}' properties; }
     pidof() { [[ $1 == system_server || $1 == com.android.systemui ]]; }
     timeout() {
+        if [[ $* == '5 service list' ]]; then
+            command cat services
+            return "$binder_status"
+        fi
         [[ $1 == 5 && $2 == bootctl ]] || exit 2
         case "${*:3}" in
             get-number-slots) echo 2;;
@@ -94,6 +98,52 @@ status=70
 export -f observe
 export current suffix status
 if bash -c 'observe extended' > bad || [[ -s bad ]]; then exit 1; fi
+status=0
+"$tool" --observer-with-qtee > secure
+sh -n secure
+cat >> properties <<'VALUES'
+init.svc.keystore2 running
+init.svc.vendor.qseecomd running
+init.svc.vendor.keymint-qti running
+vendor.sys.listeners.registered true
+VALUES
+cat > names <<'NAMES'
+Found 6 services:
+0 android.hardware.security.keymint.IKeyMintDevice/default: [keymint]
+1 android.security.maintenance: [maintenance]
+2 android.system.keystore2.IKeystoreService/default: [keystore]
+3 android.hardware.boot.IBootControl/default: [boot]
+4 vold: [vold]
+5 other.private.service: [other]
+NAMES
+export binder_status=0
+cp names services
+(observe secure) > ready
+if grep -Fq 'private' ready; then exit 1; fi
+audit=("$tool" --require-qtee receipt _b "$digest")
+"${audit[@]}" ready
+cp confirmed bad
+refuse missing_qtee
+sed '/^hal\./d' ready > bad
+refuse missing_slots
+for field in vendor.sys.listeners.registered init.svc.vendor.qseecomd init.svc.keystore2 \
+        init.svc.vendor.keymint-qti binder.keymint binder.maintenance binder.keystore binder.boot binder.vold; do
+    awk -F '\t' -v key="$field" 'BEGIN{OFS=FS} $1==key{$2="0"} {print}' ready > bad
+    refuse "$field"
+done
+failed_observation() {
+    if bash -c 'observe secure' > bad; then exit 1; fi
+    refuse "$1"
+}
+sed '/android.security.maintenance/d' names > services
+failed_observation missing_maintenance
+sed 's|IKeyMintDevice/default|IKeyMintDevice/default2|' names > services
+failed_observation wrong_keymint
+cat names names > services
+failed_observation duplicate
+cp names services
+binder_status=124
+failed_observation timeout
 audit=("$tool" receipt _b "$digest")
 cp live bad
 jq '.evidence_class="inspection"' receipt > temp

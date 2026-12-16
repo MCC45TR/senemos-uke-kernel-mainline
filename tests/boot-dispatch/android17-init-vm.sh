@@ -9,6 +9,13 @@ development=
 bootctl_test=0
 ufs_test=0
 data_test=0
+tee_overlay=
+if [[ ${1:-} == --local-qtee ]]; then
+    [[ $# == 12 ]] || exit 2
+    tee_overlay=$(realpath -e -- "$4")
+    [[ -d $tee_overlay ]]
+    set -- --local-data "$2" "$3" "${@:5}"
+fi
 sector=512
 case ${1:-} in
     --signed|--system|--policy|--services) mode=$1; shift;;
@@ -23,7 +30,7 @@ case ${1:-} in
         shift 3;;
 esac
 [[ $# == 8 ]] || {
-    echo "Usage: $0 [--signed|--system|--policy|--services|--local-{services,bootctl,ufs,data} LINUX OUTPUT] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
+    echo "Usage: $0 [--signed|--system|--policy|--services|--local-{services,bootctl,ufs,data} LINUX OUTPUT|--local-qtee LINUX OUTPUT OVERLAY] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
     exit 2
 }
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)

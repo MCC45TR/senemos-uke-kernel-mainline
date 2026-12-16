@@ -23,6 +23,7 @@ bootctl_files() {
         check "vendor.fs/${path#*/}" "$sum"
         echo "$label /${path#*/}" >> vendor.labels
     done < "$repo/tests/boot-dispatch/android17-vm-bootctl.tsv"
+    if [[ -n $tee_overlay ]]; then tee_vendor_files; fi
     printf '%s\n' 'on early-init' '    symlink /dev/block/platform/${ro.boot.boot_devices} /dev/block/bootdevice' \
         > vendor.fs/etc/init/vm-storage.rc
     chmod 0644 vendor.fs/etc/init/vm-storage.rc
@@ -43,6 +44,24 @@ bootctl_files() {
     [[ $controller =~ ^[a-f0-9]+\.virtio_mmio$ ]]
     printf '\n/dev/block/platform/%s\\.virtio_mmio/by-name/misc u:object_r:misc_block_device:s0\n' \
         "${controller%%.*}" >> vendor.fs/etc/selinux/vendor_file_contexts
+}
+
+tee_vendor_files() {
+    local sum perm label source path file
+    echo 'vendor_hal_file /lib64/hw' >> vendor.labels
+    while read -r sum perm label source path; do
+        [[ $path =~ ^vendor/(lib64(/hw)?|bin(/hw)?|etc(/init|/selinux)?)/[a-zA-Z0-9_@+.-]+$ ]]
+        [[ $path != */.. && $path != */. && $label =~ ^[a-z0-9_]+$ && $perm =~ ^0(644|755)$ ]]
+        case $source in
+            stock) file=$inputs/qtee/$path;;
+            overlay) file=$tee_overlay/$path;;
+            *) return 1;;
+        esac
+        check "$file" "$sum"
+        install -Dm"$perm" "$file" "vendor.fs/${path#*/}"
+        check "vendor.fs/${path#*/}" "$sum"
+        echo "$label /${path#*/}" >> vendor.labels
+    done < "$repo/tests/boot-dispatch/android17-vm-qtee.tsv"
 }
 
 hardware_manager_files() {
@@ -77,6 +96,18 @@ policy_files() {
         check "$part.fs/${path#*/}" "$sum"
         echo "$label /${path#*/}" >> "$part.labels"
     done < "$repo/tests/boot-dispatch/android17-vm-policy.tsv"
+    if [[ -n $tee_overlay && ( $part == vendor || $part == odm ) ]]; then
+        if [[ $part == vendor ]]; then
+            path=etc/selinux/vendor_file_contexts
+            sum=6fc4b08c223f4d8dfaab36d2aec83ace08cb8657ea344f8698ebed2962a674c2
+        else
+            path=etc/selinux/precompiled_sepolicy
+            sum=096dc0dc2138b3638d0b42dbaed4fd1bcfb825c43df3a2b8ebb10e6340d8fed5
+        fi
+        check "$tee_overlay/$part/$path" "$sum"
+        install -m644 "$tee_overlay/$part/$path" "$part.fs/$path"
+        check "$part.fs/$path" "$sum"
+    fi
     if [[ $mode == --services ]]; then
         local perm
         while read -r sum perm label path; do
@@ -115,7 +146,7 @@ label_fixture() {
             mode=0755
             if [[ $part == vendor ]]; then gid=2000; fi
             if [[ $path == /bin || $path == /bin/hw ]]; then mode=0751; gid=2000; fi
-        elif [[ $path == /bin/hw/android.hardware.boot-service.qti || $path == /bin/hwservicemanager ]]; then
+        elif [[ $path == /bin/hw/* || $path == /bin/hwservicemanager || $path == /bin/qseecomd ]]; then
             mode=0755
             gid=2000
         elif [[ $path == */build.prop ]]; then
@@ -166,11 +197,13 @@ make_vm_chain() {
                 install -Dm644 early/first_stage_ramdisk/fstab.qcom vendor.fs/etc/fstab.qcom
             fi
             if [[ $mode == --policy || $mode == --services ]]; then policy_files "$part"; fi
-            truncate -s 12M "$part.img"
+            local fs_mb=12
+            if [[ $part == vendor && -n $tee_overlay ]]; then fs_mb=24; fi
+            truncate -s "${fs_mb}M" "$part.img"
             mkfs.ext4 -qF -b 4096 -E no_copy_xattrs -d "$part.fs" "$part.img"
             if [[ $mode == --policy || $mode == --services ]]; then label_fixture "$part"; fi
             avbtool add_hashtree_footer --image "$part.img" --partition_name "$part" \
-                --partition_size 16777216 --hash_algorithm sha256 --do_not_generate_fec
+                --partition_size "$(((fs_mb+4)*1048576))" --hash_algorithm sha256 --do_not_generate_fec
         fi
         case $part in
             system|system_ext|product) child+=(--include_descriptors_from_image "$part.img");;
@@ -251,6 +284,14 @@ check_vm_bootctl() {
 # Empty virtual userdata must never become a formatting request.
 check_vm_data() {
     local service
+    if [[ -n $tee_overlay ]]; then
+        grep -Fq "init: Loaded kernel module /lib/modules/$release/kernel/drivers/tee/qcomtee/qcomtee.ko" normalized || return 1
+        grep -Eq "started service 'vendor[.]keymint-qti' has pid [1-9]" normalized || return 1
+        grep -Eq "started service 'vendor[.]qseecomd' has pid [1-9]" normalized || return 1
+        grep -Eq "Service 'vendor[.]qseecomd' .*exited with status 1$" normalized || return 1
+        if grep -Eq "Service 'vendor[.]keymint-qti' .* (received|exited)|CANNOT LINK EXECUTABLE|avc: +denied.*(tee:s0|vendor_hal_keymint_qti|qseecomd)|vendor[.]sys[.]listeners[.]registered.*true" normalized; then return 1; fi
+        echo 'qtee: KeyMint started and the listener exited on the guest without secure hardware. No registration proof.'
+    fi
     for service in hwservicemanager keystore2; do
         grep -Eq "init: .*started service '$service' has pid [1-9]" normalized
         if grep -Eq "Service '$service' .* (received|exited)" normalized; then return 1; fi

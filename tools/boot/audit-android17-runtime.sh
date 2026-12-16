@@ -4,8 +4,8 @@
 # This tool does not select a device, run ADB, or mark a slot successful.
 set -Eeuo pipefail
 export LC_ALL=C
-if [[ $# == 1 && ( $1 == --observer || $1 == --observer-with-slots ) ]]; then
-    if [[ $1 == --observer-with-slots ]]; then
+if [[ $# == 1 && ( $1 == --observer || $1 == --observer-with-slots || $1 == --observer-with-qtee ) ]]; then
+    if [[ $1 != --observer ]]; then
         cat <<'SLOTS'
 set -eu
 count=$(timeout 5 bootctl get-number-slots)
@@ -17,6 +17,34 @@ successful=$(timeout 5 bootctl is-slot-marked-successful "$slot")
 printf 'hal.slots\t%s\nhal.current\t%s\nhal.suffix\t%s\nhal.bootable\t%s\nhal.successful\t%s\n' \
     "$count" "$slot" "$suffix" "$bootable" "$successful"
 SLOTS
+    fi
+    if [[ $1 == --observer-with-qtee ]]; then
+        cat <<'QTEE'
+for key in init.svc.keystore2 init.svc.vendor.qseecomd init.svc.vendor.keymint-qti \
+        vendor.sys.listeners.registered; do
+    value=$(getprop "$key")
+    printf '%s\t%s\n' "$key" "$value"
+done
+services=$(timeout 5 service list)
+for entry in keymint=android.hardware.security.keymint.IKeyMintDevice/default \
+        maintenance=android.security.maintenance \
+        keystore=android.system.keystore2.IKeystoreService/default \
+        boot=android.hardware.boot.IBootControl/default vold=vold; do
+    found=0
+    while read -r number name rest; do
+        case "$number" in ''|*[!0-9]*) continue;; esac
+        if [ "$name" = "${entry#*=}:" ]; then
+            [ "$found" = 0 ] || exit 1
+            found=1
+        fi
+    done <<LIST
+$services
+LIST
+    [ "$found" = 1 ] || exit 1
+    printf 'binder.%s\t1\n' "${entry%%=*}"
+done
+unset services
+QTEE
     fi
     cat <<'ANDROID'
 set -eu
@@ -40,12 +68,14 @@ ANDROID
     exit 0
 fi
 slots=0
-if [[ ${1:-} == --require-confirmed-slot ]]; then
+qtee=0
+if [[ ${1:-} == --require-confirmed-slot || ${1:-} == --require-qtee ]]; then
     slots=1
+    if [[ $1 == --require-qtee ]]; then qtee=1; fi
     shift
 fi
 [[ $# == 4 ]] || {
-    echo "Usage: $0 --observer | --observer-with-slots | [--require-confirmed-slot] ANDROID_RAMDISK_JSON _a|_b VBMETA_DIGEST OBSERVATION" >&2
+    echo "Usage: $0 --observer | --observer-with-slots | --observer-with-qtee | [--require-confirmed-slot|--require-qtee] ANDROID_RAMDISK_JSON _a|_b VBMETA_DIGEST OBSERVATION" >&2
     exit 2
 }
 [[ -f $1 && ! -L $1 && -f $4 && ! -L $4 && $(stat -c%s "$4") -le 4096 ]]
@@ -59,7 +89,7 @@ release=$(jq -ser '
            .storage_admission=="uke-separate-fedora-v1" and
            .persist_block_readonly==true and .metadata_encryption=="wrappedkey_v0") |
     .release_id | select(test("^7[.]3[.][0-9]+-[1-9][0-9]*-unstable$"))' "$1")
-awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" -v slots="$slots" '
+awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" -v slots="$slots" -v qtee="$qtee" '
     BEGIN {
         want["architecture"]="aarch64"
         want["release"]=want["osrelease"]=release
@@ -74,6 +104,13 @@ awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" -v slots="$slots" 
             want["hal.current"]=(slot=="_a" ? "0" : "1")
             want["hal.suffix"]=slot
             want["hal.bootable"]=want["hal.successful"]="1"
+        }
+        if (qtee) {
+            want["init.svc.keystore2"]=want["init.svc.vendor.qseecomd"]="running"
+            want["init.svc.vendor.keymint-qti"]="running"
+            want["vendor.sys.listeners.registered"]="true"
+            want["binder.keymint"]=want["binder.maintenance"]=want["binder.keystore"]="1"
+            want["binder.boot"]=want["binder.vold"]="1"
         }
         want["ro.boot.vbmeta.digest"]=digest
         want["ro.boot.vbmeta.device_state"]="unlocked"
@@ -99,4 +136,7 @@ if (( slots )); then
     echo 'Boot Control reports the running slot as bootable and already successful.'
 else
     echo 'Boot Control slot status was not checked.'
+fi
+if (( qtee )); then
+    echo 'Listener readiness and Binder registrations observed. Hardware key operations remain untested.'
 fi

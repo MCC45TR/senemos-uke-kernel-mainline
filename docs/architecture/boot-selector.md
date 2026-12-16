@@ -358,6 +358,38 @@ Use `UKE_SHARED_ANDROID_FRAGMENT` and `UKE_SHARED_ANDROID_FRAGMENT_SHA256`
 boot recipe. Do not combine a prebuilt fragment with the Axion source
 producer or a different module build.
 
+### Prepare the Uke Android 17 QTEE inputs
+
+Use the August 2026 Evolution X 12.1 Uke profile only for offline
+development. On a PC, prepare a private read-only source tree with
+`vendor`, `odm`, `system`, `system_ext` and `product` at its root.
+Use the matching files in `evolutionx-uke-20260821-qtee.json`. Vendor
+files are relative to `vendor/`, listener files to `vendor/lib64/` and
+policy inputs to the tree root. Keep the original listener libraries,
+services, permissions and labels available to the product build.
+
+Supply a local Uke Fedora Builder repository containing commit
+`bc226cfffe94c0876502e95e9ac7cfaebc6c9ac0`, the signed
+`uke-gbos-qtee-android-0.4.0-1.fc46.aarch64.rpm` and its independently
+trusted RPM database. The host needs Git, Bash, jq, rpmkeys, rpm2cpio,
+cpio, readelf and secilc. Use a new output directory.
+
+```sh
+boot/initramfs/android/prepare-android17-qtee.sh \
+  "$BUILDER" "$ROM_TREE" "$TRANSPORT_RPM" "$TRUST_DB" "$TEE_OVERLAY"
+tests/boot-dispatch/android17-qtee.sh \
+  "$BUILDER" "$ROM_TREE" "$TRANSPORT_RPM" "$TRUST_DB"
+```
+
+The first command verifies inputs, extracts the transport, requires
+listener readiness for KeyMint and Gatekeeper and rebuilds the ODM
+policy using mapping 202604 with neverallow checks enabled. Preserve
+`SHA256SUMS` and `qtee-provenance.json` privately. The second command
+repeats the preparation and checks rejection of mismatched inputs.
+These files are build inputs only. A product still needs rebuilt,
+correctly labeled partitions, reviewed image digests and a signed AVB
+chain. The source ROM remains ineligible for native deployment.
+
 ### ARM64 first-stage regression
 
 Use `tests/boot-dispatch/android17-init-vm.sh` on an isolated development
@@ -453,6 +485,13 @@ adapter and Android init must both refuse that handoff.
   It does not supply a KeyMint implementation or test a mounted
   encrypted filesystem. Keep the guest disconnected from real
   userdata, secure hardware and host block devices.
+* `--local-qtee LINUX_SOURCE SENEMOS_OUTPUT TEE_OVERLAY` extends
+  `--local-data` with the prepared vendor and ODM files. For each
+  `stock` row in `tests/boot-dispatch/android17-vm-qtee.tsv`, supply
+  the original file at `$ROM_INPUTS/qtee/<path from column 5>`.
+  The test expects qcomtee module loading, KeyMint startup, a listener
+  exit and an unresolved maintenance lookup on a guest without secure
+  hardware. A pass establishes only this failure path.
 
 These tests use isolated VM signing keys. They do not qualify the
 production selector, the device bootloader or a complete ROM. Never
@@ -482,3 +521,11 @@ This checks two slots, the running index and suffix, bootability and
 the existing successful flag. Missing commands, denied reads, timeouts
 and unconfirmed slots cannot qualify. This check cannot be used to
 decide whether to mark a new slot successful.
+
+For the QTEE profile, pair `--observer-with-qtee` with `--require-qtee`.
+This includes the confirmed-slot checks. The collector also needs
+authorized read access to `service list` and the listener readiness
+property. It reports selected service states and five Binder registration
+flags without exporting the service list. Missing, ambiguous or timed-out
+reads cannot qualify. Test actual key operations, first unlock and
+encrypted storage independently.
