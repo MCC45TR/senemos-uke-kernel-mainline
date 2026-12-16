@@ -33,7 +33,7 @@ static int peer(QProcess& process, int rounds, const QString& mode = {}) {
     const QString dir = QCoreApplication::applicationDirPath();
     process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     QStringList args{QString::number(remote.value), QString::number(rounds)};
-    if (mode == "canvas") {
+    if (mode == "canvas" || mode == "tasks") {
         process.start(qEnvironmentVariable("UKE_SESSION_CANVAS"), {QString::number(remote.value)});
     } else if (!mode.isEmpty() && qEnvironmentVariableIsSet("UKE_SESSION_ART")) {
         process.start(qEnvironmentVariable("UKE_SESSION_ART"), {QString::number(remote.value), mode});
@@ -49,6 +49,10 @@ static int peer(QProcess& process, int rounds, const QString& mode = {}) {
                                   "org.senemos.session.FramePeer"} + args);
     }
     require(process.waitForStarted(3000), "start Java peer");
+    if (mode == "canvas" || mode == "tasks") {
+        require(process.write(mode == "tasks" ? "t" : "o", 1) == 1 && process.waitForBytesWritten(3000),
+                "select Android framework fixture");
+    }
     return fds[0];
 }
 static void finish(QProcess& process, int rounds) {
@@ -326,6 +330,33 @@ static void finishCanvas(QProcess& process) {
             "framework shutdown failed");
 }
 
+static void taskWindows() {
+    QProcess process;
+    int ends = 0;
+    Supervisor owner(Fd{peer(process, 0, "tasks")}, Supervisor::Mode::windows, [&] { ++ends; });
+    owner.enableContacts();
+    auto pair = canvasLine(process).split(' ');
+    require(pair.size() == 3 && pair[0] == "PAIR" && owner.count() == 2, "task pair");
+    auto a = pair[1].toULongLong(), b = pair[2].toULongLong();
+    require(a != b && owner.lastAccepted(a) && owner.lastAccepted(b), "missing task pixels");
+    process.write("m", 1);
+    require(canvasLine(process) == "MOVED" && owner.count() == 1 && owner.bound(a) && !owner.bound(b),
+            "unexpected route after display change");
+    waitFor([] {
+        auto windows = QGuiApplication::topLevelWindows();
+        return windows.size() == 1 && windows.first()->isExposed();
+    });
+    auto* window = QGuiApplication::topLevelWindows().first();
+    auto tap = QTest::touchEvent(window, QTest::createTouchDevice(), false);
+    tap.press(0, {42, 55}, window).commit();
+    tap.release(0, {42, 55}, window).commit();
+    require(canvasLine(process) == "GONE" && !owner.count() && !owner.bound(a), "task exit");
+    owner.revoke();
+    finishCanvas(process);
+    require(ends == 1, "task session leak");
+    std::cerr << "PASS Android 17 task windows, simulated display move, touch and removal\n";
+}
+
 static void canvasPixels() {
     using namespace uke::session::control;
     QProcess process;
@@ -499,6 +530,7 @@ int main(int argc, char** argv) try {
             qEnvironmentVariable("UKE_SESSION_TEST") == "virtual" &&
             QGuiApplication::screens().size() == 2, "isolated KWin required");
     if (qEnvironmentVariableIsSet("UKE_SESSION_CANVAS")) {
+        taskWindows();
         canvasPixels();
         canvasDisplays();
         return 0;

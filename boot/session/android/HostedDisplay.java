@@ -33,6 +33,8 @@ import java.io.IOException;
 // content to this private display. No mirroring, secure output or input grants.
 public final class HostedDisplay implements AutoCloseable {
     public interface Listener {
+        default void configureLaunch(ActivityOptions options) {}
+        default boolean mayPresent() { return true; }
         void onDisplay(Display display);
         void onClosed();
     }
@@ -144,8 +146,10 @@ public final class HostedDisplay implements AutoCloseable {
         try {
             if (!launcher.isActivityEnabled(selected.getComponentName(), selected.getUser()) ||
                     !activities.isActivityStartAllowedOnDisplay(context, id, main)) return false;
+            ActivityOptions options = ActivityOptions.makeBasic();
+            listener.configureLaunch(options);
             launcher.startMainActivity(selected.getComponentName(), selected.getUser(), null,
-                    ActivityOptions.makeBasic().setLaunchDisplayId(id).toBundle());
+                    options.setLaunchDisplayId(id).toBundle());
             return true;
         } catch (SecurityException | ActivityNotFoundException | IllegalArgumentException e) {
             return false;
@@ -164,6 +168,7 @@ public final class HostedDisplay implements AutoCloseable {
         if (closed || !approved || source != reader || !stream.ready()) return;
         try (Image image = source.acquireLatestImage()) {
             if (image == null) return;
+            if (!listener.mayPresent()) throw new IOException("display owner withdrawn");
             int w = stream.width(), h = stream.height();
             if (image.getFormat() != PixelFormat.RGBA_8888 ||
                     image.getWidth() != w || image.getHeight() != h ||

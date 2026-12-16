@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MIT
+package org.senemos.session;
+
+import android.app.ActivityOptions;
+import android.content.ComponentName;
+import android.content.Context;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.ParcelFileDescriptor;
+import android.os.Process;
+import android.os.UserHandle;
+import android.view.MotionEvent;
+
+import com.android.wm.shell.ShellTaskOrganizer;
+
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.Executor;
+
+// Platform-only adapter for the existing per-user WM Shell process.
+public final class ShellWindows implements HostedSession.ObservedOwner {
+    public interface Policy {
+        boolean deliver(int request, int task, int display, MotionEvent event);
+        void onCloseRequested(int request, int task);
+        void onRemoved(int request);
+        void onEnded();
+    }
+
+    private final ShellTaskOrganizer organizer;
+    private final Executor shell;
+    private final Executor session;
+    private final Policy policy;
+    private final UserHandle user;
+    private final Map<Integer, IBinder> pending = new HashMap<>();
+    private final Map<Integer, TaskWatch> watches = new HashMap<>();
+    private HostedSession windows;
+
+    private ShellWindows(ShellTaskOrganizer organizer, Executor shell, Handler handler, Policy policy) {
+        if (organizer == null || shell == null || policy == null)
+            throw new IllegalArgumentException("missing Shell integration");
+        this.organizer = organizer;
+        this.shell = shell;
+        this.policy = policy;
+        user = Process.myUserHandle();
+        session = callback -> handler.post(callback);
+    }
+
+    public static HostedSession open(Context context, Handler handler, ParcelFileDescriptor control,
+                                     ShellTaskOrganizer organizer, Executor shellMain, Policy policy)
+            throws IOException {
+        ShellWindows owner = new ShellWindows(organizer, shellMain, handler, policy);
+        owner.windows = new HostedSession(context, handler, control, owner);
+        return owner.windows;
+    }
+
+    @Override public void configureLaunch(int request, ActivityOptions options) {
+        if (pending.putIfAbsent(request, TaskWatch.mark(options)) != null)
+            throw new IllegalStateException("duplicate launch");
+    }
+
+    @Override public void onLaunchRequested(int request, int display, ComponentName component) {
+        TaskWatch watch = new TaskWatch(organizer, shell, session, pending.remove(request),
+                user, component, display, new TaskWatch.Target() {
+                    @Override public void placed(int task) {
+                        if (!windows.placed(request, task, display, user, component)) revoke();
+                    }
+                    @Override public void revoke() { windows.removed(request); }
+                });
+        if (watches.putIfAbsent(request, watch) != null)
+            throw new IllegalStateException("duplicate watch");
+        watch.start();
+    }
+
+    @Override public boolean mayPresent(int request, int task, int display) {
+        TaskWatch watch = watches.get(request);
+        return watch != null && watch.current(task, display, false);
+    }
+
+    @Override public boolean deliver(int request, int task, int display, MotionEvent event) {
+        TaskWatch watch = watches.get(request);
+        return watch != null && watch.current(task, display, true) &&
+                policy.deliver(request, task, display, event);
+    }
+
+    @Override public void onCloseRequested(int request, int task) {
+        policy.onCloseRequested(request, task);
+    }
+
+    @Override public void onRemoved(int request) {
+        pending.remove(request);
+        TaskWatch watch = watches.remove(request);
+        if (watch != null) watch.stop();
+        policy.onRemoved(request);
+    }
+
+    @Override public void onEnded() {
+        pending.clear();
+        for (TaskWatch watch : watches.values()) watch.stop();
+        watches.clear();
+        policy.onEnded();
+    }
+}

@@ -107,6 +107,38 @@ Queue changes outside callbacks. Call `revoke()` before a seat change,
 lock or logout and `HostedSession.close()` from the Android handler on
 loss of authorization. Do not reuse the supervisor after termination.
 
+### Hosted Android 17 WM Shell
+
+Use the optional `Android.bp` inputs only in the hosted product. Add
+`:uke_hosted_shell_sources` to the existing `WindowManager-Shell`
+sources and `libuke_frames` to the 64-bit SystemUI JNI libraries.
+Keep the native method names on `org.senemos.session.FrameStream` and
+`SessionLink` through optimization. Compile against the ROM's platform
+APIs and check its Shell listener signatures. The standalone public SDK
+build excludes this adapter. Never include the PC test source tree.
+
+On the dedicated display handler call `ShellWindows.open(context, handler,
+control, organizer, shellMain, policy)` with the current user's existing
+ShellTaskOrganizer and its main executor. Use the resulting HostedSession
+for launcher selections. Keep both threads alive through session close
+and listener removal. No second organizer or task leash is needed.
+
+The adapter assigns a fresh Binder cookie to each launch. It checks the
+initial display contents and listens for task appearance, changes and
+removal. Each private display supports a single visible running task with
+the selected base component, user, launch cookie and same-package top
+activity. A transfer to another display, competing task, missing cookie
+on a visible task or identity change retires the view. Launchers using
+aliases or trampolines that change the base component need separate
+qualification. Input additionally requires focus.
+
+Shell notifications are asynchronous. The ROM must independently enforce
+display isolation, protected content and input authorization. Implement
+`ShellWindows.Policy` on the display handler. Validate the current input
+target at delivery, request local confirmation before closing a task and
+release outstanding gestures on removal or session end. The adapter
+neither injects events nor finishes activities.
+
 ### Android touch and stylus events
 
 Use the matching DEX and native library from one build. Call
@@ -245,7 +277,10 @@ checked CPU ABI and Android API version fields inside a disposable user
 namespace. CanvasPeer draws software bitmaps and drives HostedOutputs
 through the frame bridge to virtual Wayland screens. Synthetic Qt
 contacts exercise Android MotionEvent delivery, redraw and pen
-cancellation on unplug. This test has no
+cancellation on unplug. TaskWindows uses the ROM's launch options and
+running task objects with a simulated Shell event source. It exercises
+two concurrent windows, display migration, input and teardown. The
+compile-only headers stay outside both DEX files. This test has no live
 Android system services, hardware compositor, SystemUI or login manager.
 
 ### Low-level views

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 package org.senemos.session;
 
+import android.app.ActivityOptions;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -36,6 +37,11 @@ public final class HostedSession implements AutoCloseable {
 
     public interface ContactOwner extends Owner {
         boolean deliver(int request, int taskId, int displayId, MotionEvent event);
+    }
+
+    public interface ObservedOwner extends ContactOwner {
+        void configureLaunch(int request, ActivityOptions options);
+        boolean mayPresent(int request, int taskId, int displayId);
     }
 
     private final Context context;
@@ -80,6 +86,16 @@ public final class HostedSession implements AutoCloseable {
             } finally {
                 if (surface == null) fd.close();
             }
+        }
+
+        @Override public void configureLaunch(ActivityOptions options) {
+            if (owner instanceof ObservedOwner observer) observer.configureLaunch(request, options);
+        }
+
+        @Override public boolean mayPresent() {
+            return windows.get(request) == this && taskId > 0 &&
+                    (!(owner instanceof ObservedOwner observer) ||
+                            observer.mayPresent(request, taskId, displayId));
         }
 
         @Override public void onDisplay(Display target) {
@@ -153,15 +169,16 @@ public final class HostedSession implements AutoCloseable {
                 w.attach(event);
             } else if (w != null) {
                 if (w.view != event.view) throw new IOException("window mismatch");
-                if (event.action == SessionLink.START) {
+                if (event.action == SessionLink.RETIRED || !w.mayPresent()) {
+                    w.surface.close();
+                } else if (event.action == SessionLink.START) {
                     ContactRoute.Target target = null;
                     if (owner instanceof ContactOwner input) {
                         target = motion -> active() && windows.get(w.request) == w && w.taskId > 0 &&
                                 input.deliver(w.request, w.taskId, w.displayId, motion);
                     }
                     w.surface.approve(target);
-                } else if (event.action == SessionLink.RETIRED || w.taskId == 0) w.surface.close();
-                else owner.onCloseRequested(w.request, w.taskId);
+                } else owner.onCloseRequested(w.request, w.taskId);
             }
         } catch (IOException | RuntimeException e) {
             close();

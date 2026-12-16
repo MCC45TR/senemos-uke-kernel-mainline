@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MIT
+// Optional inputs for the hosted Android 17 product. No test fixtures.
+filegroup {
+    name: "uke_hosted_shell_sources",
+    srcs: [
+        "android/ContactRoute.java",
+        "android/FrameStream.java",
+        "android/HostedDisplay.java",
+        "android/HostedSession.java",
+        "android/SessionLink.java",
+        "platform/ShellWindows.java",
+        "platform/TaskWatch.java",
+    ],
+    visibility: ["//frameworks/base/libs/WindowManager/Shell:__pkg__"],
+}
+
+cc_library_shared {
+    name: "libuke_frames",
+    srcs: ["android/frame-jni.cpp"],
+    cpp_std: "c++20",
+    stl: "none",
+    header_libs: ["jni_headers"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fvisibility=hidden",
+    ],
+    compile_multilib: "64",
+    system_ext_specific: true,
+    visibility: ["//frameworks/base/packages/SystemUI:__pkg__"],
+}

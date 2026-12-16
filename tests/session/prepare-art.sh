@@ -36,10 +36,19 @@ install -m700 "$src"/frames-{art,bionic}.sh root/
 # Keep test-only code in a separate DEX and native library.
 "$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "$sdk" -d classes "$guest"/*.java
 peers=("$src"/{FramePeer,SessionPeer}.java)
-if $canvas; then peers+=("$src/CanvasPeer.java"); fi
-"$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "classes:$sdk" -d tests "${peers[@]}"
+mkdir headers
+shell_classes=()
+if $canvas; then
+    # Compile-only declarations for ROM fields absent from the public SDK.
+    # ART resolves them against the system image. Never load these headers.
+    "$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "$sdk" -d headers \
+        "$src"/platform/headers/*.java
+    peers+=("$src/CanvasPeer.java" "$src"/platform/*.java "$guest"/../platform/*.java)
+fi
+"$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "headers:classes:$sdk" -d tests "${peers[@]}"
+if $canvas; then shell_classes=(tests/com/android/wm/shell/*.class); fi
 "$JAVA_HOME/bin/java" -cp "$d8" com.android.tools.r8.D8 --min-api 35 --map-diagnostics warning error \
-    --lib "$sdk" --classpath classes --output fixture tests/org/senemos/session/*.class
+    --lib "$sdk" --classpath classes --output fixture tests/org/senemos/session/*.class "${shell_classes[@]}"
 mv fixture/classes.dex root/app/tests.dex
 chmod 400 root/app/*.dex
 "$cxx" -std=c++20 -Wall -Wextra -Werror -O2 -fPIC -shared -nostdlib++ -fno-exceptions -fno-rtti \

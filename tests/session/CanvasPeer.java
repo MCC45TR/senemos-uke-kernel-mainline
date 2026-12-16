@@ -108,6 +108,13 @@ public final class CanvasPeer {
     public static void run(int fd) throws IOException {
         check(Build.VERSION.SDK_INT == 37 && Build.VERSION.RELEASE.equals("17") &&
                 Build.SUPPORTED_ABIS[0].equals("arm64-v8a"));
+        int mode = System.in.read();
+        if (mode == 't') {
+            TaskPeer.run();
+            TaskWindows.run(fd);
+            return;
+        }
+        check(mode == 'o');
         Map<Long, HostedOutputs.Output> current = new HashMap<>(), sent = new HashMap<>();
         Map<Long, Contacts> targets = new HashMap<>();
         try (ParcelFileDescriptor control = ParcelFileDescriptor.adoptFd(fd);
