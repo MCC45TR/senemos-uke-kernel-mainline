@@ -88,12 +88,13 @@ a1626bfb4449224e39b53c2331f2b14df5cfe3459d7436f760c249ae684246ad  hardware/qcom/
 bce61ccf90f950df87ddceac520365ffa7a08fdc4727152822c8cc7fdc3ede6b  vendor/qcom/opensource/core-utils/build/AndroidBoardCommon.mk
 8387fae1cd8d8db52c8ef65fea0e33b8508391142df1959680cb9733b53fb622  device/xiaomi/uke/Android.mk
 13fd84933c2c5f52c4bda899b88f1ba2a0f1ef9b1793fab9ec80b037d6a2e702  hardware/qcom/gps/etc/Android.bp
+e3fbd284bd2dcf65f94d5933d52c2b7f94d314226da06ecd98e2c27fbe6f9700  system/fs/fs_mgr/libfs_avb/avb_util.cpp
 SUM
 targets=("$board" "$base" vendor/xiaomi/{uke,sm8635-common}/Android.bp vendor/xiaomi/sm8635-common/sm8635-common-vendor.mk
          hardware/qcom/wlan/qcwcn/wpa_supplicant_8_lib/Android.mk
          device/qcom/kernelscripts/kernel_definitions.mk
          vendor/qcom/opensource/core-utils/build/AndroidBoardCommon.mk device/xiaomi/uke/Android.mk
-         hardware/qcom/gps/etc/Android.bp)
+         hardware/qcom/gps/etc/Android.bp system/fs/fs_mgr/libfs_avb/avb_util.cpp)
 save=$(mktemp -d .repo/uke-board.XXXXXXXX)
 restore(){
     local failed=0 n path
@@ -176,6 +177,10 @@ awk '/^prebuilt_etc [{]/ {block=""}
      {block=block $0 ORS}
      /^}$/ && block ~ /name: "gnss_antenna_info[.]conf"/ {printf "%s",block}' \
      "${targets[9]}" > "$save/9.next"
+# Verify each block on every read. Normal first-stage init requires
+# the stronger policy even when the underlying medium is removable.
+sed '/^    \/\/ Always check only once$/,+1d' "${targets[10]}" > "$save/10.next"
+if grep -Fq 'CheckAtMostOnce' "$save/10.next"; then die "Unexpected verity policy";fi
 cache=.repo/uke-penguin-overlay
 [[ ! -L $cache ]]
 mkdir -p "$cache"
@@ -201,6 +206,12 @@ if [[ $1 == check ]]; then exit 0; fi
 # First isolate early Android userspace. Never call the distro's kernel,
 # signing, packaging, OTA or fastboot entry points.
 "$soong" --make-mode -j48 init_first_stage init_second_stage
+(cd "$OUT_DIR/target/product/uke"
+for stage in ramdisk/init system/bin/init;do
+    [[ -s $stage && ! -L $stage ]]
+    readelf -hW "$stage" | grep -Eq 'Machine: +AArch64$'
+done
+sha256sum ramdisk/init system/bin/init > init.sha256)
 "$soong" --make-mode -j48 systemimage systemextimage productimage \
     com.android.hardware.graphics.composer.drm_hwcomposer \
     android.hardware.graphics.allocator-service.minigbm mapper.minigbm gralloc.minigbm \

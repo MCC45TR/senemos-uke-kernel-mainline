@@ -99,3 +99,28 @@ The results are private development inputs. They omit the complete
 vendor and ODM images, signed boot chain, verification of encrypted
 data, rollback checks and hardware qualification. Never flash these
 files or point Android userdata at the Fedora root.
+
+## ARM64 first-stage guest
+
+Use an isolated PC guest to check the actual ramdisk init against
+the generated tablet fstab and matching signed kernel modules. The
+test needs the host dispatch inspector, the static ARM64 launcher
+built from tests/boot-dispatch/android17-vm-init.cpp and the same host
+AVB, bootconfig, partition and filesystem tools as android17-init-vm.sh.
+Provide the full firmware-free development directory, a fresh logs
+directory and the privately verified product output.
+
+```bash
+(cd "$PRODUCT_OUT" && sha256sum -c init.sha256)
+tests/boot-dispatch/android17-penguin-init.sh "$SENEMOS_OUTPUT" \
+    "$NEW_MODULE_TREE" "$PRODUCT_OUT/ramdisk/init" \
+    "$ANDROID_ROOT/device/uke/senemos-storage/first_stage_ramdisk/fstab.qcom" \
+    "$INSPECTOR" "$VM_LAUNCHER" "$NEW_LOGS"
+```
+
+The guest uses a disposable Linux root and hands PID 1 to Android.
+The first stage must load all 35 modules, mount F2FS metadata, verify
+seven logical partitions and switch root. The guest uses temporary
+keys and empty test filesystems. A mismatched boot digest must prevent
+the root switch. The signed case stops at the missing second-stage
+executable. Neither case qualifies a complete ROM or physical device.
