@@ -6,6 +6,8 @@ export LC_ALL=C
 umask 077
 
 release=$(uname -r)
+[ ! -L /.uke-boot-selection ] && [ -f /.uke-boot-selection ] || exit 1
+[ "$(stat -c '%u:%g:%a:%h' -- /.uke-boot-selection)" = 0:0:600:1 ]
 cmp -s /.uke-boot-selection - <<EOF_SELECTION
 schema_version=1
 target_os=linux
@@ -15,14 +17,18 @@ release_id=$release
 EOF_SELECTION
 
 partition=/dev/disk/by-partlabel/linux
-device_id=$(stat -Lc '%t:%T' -- "$partition")
+device_id=$(stat -Lc '%F:%t:%T' -- "$partition")
+case "$device_id" in
+    'block special file:'*) device_id=${device_id#*:};;
+    *) exit 1;;
+esac
 major=${device_id%:*}
 minor=${device_id#*:}
 case "$major:$minor" in
     :*|*:|*[!0-9a-f:]*) exit 1;;
 esac
 device=$(printf '%d:%d' "0x$major" "0x$minor")
-[ "$device" != 0:0 ]
+case "$device" in 0:*) exit 1;; esac
 mounted=$(findmnt --kernel --mountpoint /sysroot --noheadings --raw --output MAJ:MIN,FSROOT,FSTYPE)
 [ "$mounted" = "$device / ext4" ]
 
@@ -43,10 +49,15 @@ if [ -r /proc/bootconfig ]; then
     ' /proc/bootconfig)
 fi
 [ -z "$cmdline_slot" ] || [ -z "$bootconfig_slot" ] || [ "$cmdline_slot" = "$bootconfig_slot" ]
+slot=${cmdline_slot:-$bootconfig_slot}
+case "$slot" in _a|_b) ;; *) exit 1;; esac
 
+destination=/run/initramfs/uke-fedora-root
+[ ! -e "$destination" ] && [ ! -L "$destination" ] || exit 1
 report=$(mktemp /run/initramfs/.uke-fedora-root.XXXXXXXX)
 trap 'if [ -f "$report" ]; then rm -- "$report"; fi' EXIT
 cat /.uke-boot-selection > "$report"
 printf 'root_filesystem=ext4\nroot_device=%s\nslot_suffix=%s\n' \
-    "$device" "${cmdline_slot:-$bootconfig_slot}" >> "$report"
-mv -T -- "$report" /run/initramfs/uke-fedora-root
+    "$device" "$slot" >> "$report"
+mv -nT -- "$report" "$destination"
+[ ! -e "$report" ]

@@ -2,10 +2,12 @@
 [Unit]
 Description=Record the mounted unified Fedora root
 DefaultDependencies=no
+Requires=uke-root-guard.service sysroot.mount
 After=uke-root-guard.service sysroot.mount
-Before=initrd-switch-root.target
+Before=initrd-root-fs.target initrd-switch-root.target
 ConditionPathExists=/.uke-boot-selection
 
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/uke-observe-fedora-root
+RemainAfterExit=yes

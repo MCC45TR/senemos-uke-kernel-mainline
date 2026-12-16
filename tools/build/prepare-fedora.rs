@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 const ROOT_GUARD: &str = "usr/libexec/uke-root-guard";
+const OBSERVER: &str = "usr/libexec/uke-observe-fedora-root";
+const OBSERVER_UNIT: &str = "uke-unified-fedora-root.service";
+const ROOT_WANTS: &str = "usr/lib/systemd/system/initrd-root-fs.target.wants";
 const UNITS: &str = "usr/lib/systemd/system";
 const ROOT_DROPIN: &str = "usr/lib/systemd/system/uke-root-guard.service.d";
 const GENERATORS: &str = "etc/systemd/system-generators";
@@ -87,6 +90,7 @@ fn verify_inputs(root: &Path) -> Result<()> {
         "usr/libexec",
         UNITS,
         "usr/lib/systemd/system/sysroot.mount.requires",
+        ROOT_WANTS,
         ROOT_DROPIN,
     ] {
         let resolved = path_output(command("realpath", root).args(["-m", "--", directory]))?;
@@ -130,7 +134,12 @@ fn verify_inputs(root: &Path) -> Result<()> {
             return Err(format!("Unexpected files in {dir}").into());
         }
     }
+    let unit = format!("{UNITS}/{OBSERVER_UNIT}");
+    let link = format!("{ROOT_WANTS}/{OBSERVER_UNIT}");
     for absent in [
+        OBSERVER,
+        &unit,
+        &link,
         "etc/cmdline",
         "etc/fstab",
         "etc/crypttab",
@@ -182,6 +191,11 @@ fn prepare(root: &Path, assets: &Path) -> Result<()> {
         return Err("Expected a staged Fedora root directory".into());
     }
     verify_inputs(&root)?;
+    check(
+        command("sh", &root)
+            .arg("-n")
+            .arg(assets.join("observe-fedora-root.sh")),
+    )?;
     patch_guard(&root, &assets)?;
     fs::remove_file(root.join(ROOT_DROPIN).join("60-uke-super.conf"))?;
     fs::remove_file(
@@ -194,6 +208,23 @@ fn prepare(root: &Path, assets: &Path) -> Result<()> {
             .arg("-Dm644")
             .arg(assets.join("40-uke-root-admission.conf"))
             .arg(root.join(FSCK_ORDER).join("40-uke-root-admission.conf")),
+    )?;
+    check(
+        command("install", &root)
+            .arg("-m755")
+            .arg(assets.join("observe-fedora-root.sh"))
+            .arg(root.join(OBSERVER)),
+    )?;
+    check(
+        command("install", &root)
+            .arg("-m644")
+            .arg(assets.join(OBSERVER_UNIT))
+            .arg(root.join(UNITS).join(OBSERVER_UNIT)),
+    )?;
+    fs::create_dir_all(root.join(ROOT_WANTS))?;
+    symlink(
+        Path::new("..").join(OBSERVER_UNIT),
+        root.join(ROOT_WANTS).join(OBSERVER_UNIT),
     )?;
     fs::create_dir(root.join(GENERATORS))?;
     for generator in [

@@ -139,6 +139,21 @@ the running root classifier or establish backup recoverability.
 Verify an independent restore and the separate Android storage,
 boot state, signed boot chain and recovery before any device change.
 
+### Fedora root observation
+
+In the unified Fedora layer, `initrd-root-fs.target` starts
+`uke-unified-fedora-root.service` after the root guard and sysroot
+mount. With a matching selection, physical block device, ext4 root
+and boot slot, it creates `/run/initramfs/uke-fedora-root` as a
+root-owned file with mode 0600. It never replaces a previous report.
+The report carries the selection fields and `root_filesystem`,
+`root_device` (decimal major and minor) and `slot_suffix`.
+
+Consumers must verify the running release, slot, root mount and UFS
+partition independently. A missing or inconsistent report must not
+authorize an update. Existing consumers that require a kernel
+`root=PARTLABEL=linux` argument need separate unified boot support.
+
 The boot builder enables the shared profile when supplied with both
 `UKE_SHARED_ANDROID_FRAGMENT` and `UKE_SHARED_ANDROID_FRAGMENT_SHA256`.
 The latter pins the fragment's `SHA256SUMS` file. The fragment carries the

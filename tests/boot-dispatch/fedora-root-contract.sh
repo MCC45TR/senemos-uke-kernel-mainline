@@ -29,8 +29,18 @@ if bash "$prepare" "$work/drifted" > "$work/drifted.log" 2>&1; then
 fi
 test -L "$work/drifted/usr/lib/systemd/system/sysroot.mount.requires/uke-userdata-grow.service"
 
+cp -a -- "$tree" "$work/conflict"
+ln -s /dev/null "$work/conflict/usr/libexec/uke-observe-fedora-root"
+if bash "$prepare" "$work/conflict" > "$work/conflict.log" 2>&1; then exit 1; fi
+grep -Fq 'Unexpected existing path usr/libexec/uke-observe-fedora-root' "$work/conflict.log"
+cmp "$work/conflict/usr/libexec/uke-root-guard" "$tree/usr/libexec/uke-root-guard"
 bash "$prepare" "$tree"
 units=$tree/usr/lib/systemd/system
+observer=uke-unified-fedora-root.service
+[[ $(readlink "$units/initrd-root-fs.target.wants/$observer") == "../$observer" ]]
+grep -Fxq 'Requires=uke-root-guard.service sysroot.mount' "$units/$observer"
+grep -Fxq 'Before=initrd-root-fs.target initrd-switch-root.target' "$units/$observer"
+test -x "$tree/usr/libexec/uke-observe-fedora-root"
 orders=$units/systemd-fsck@.service.d/40-uke-root-admission.conf
 grep -Fxq 'Requires=uke-root-guard.service' "$orders"
 grep -Fxq 'After=uke-root-guard.service' "$orders"
@@ -115,4 +125,65 @@ ln -sfn -- "$work/good-record" "$record"
 reject symlink-record 'invalid handoff file ownership or mode'
 chmod 0644 "$record"
 reject loose-record 'invalid handoff file ownership or mode'
+
+# Reproduce the initramfs paths without accessing a physical block device.
+mkdir "$work/report" "$work/observation-bin"
+sed -e "s|/proc/cmdline|$tree/proc/cmdline|g" -e "s|/proc/bootconfig|$tree/proc/bootconfig|g" \
+    -e "s|/\.uke-boot-selection|$record|g" -e "s|/run/initramfs|$work/report|g" \
+    "$tree/usr/libexec/uke-observe-fedora-root" > "$work/observe.sh"
+cat > "$work/observation-bin/stat" <<'SH'
+#!/bin/sh
+if [ "$*" = '-Lc %F:%t:%T -- /dev/disk/by-partlabel/linux' ]; then
+    printf '%s\n' "$TEST_DEVICE"
+else
+    exec /usr/bin/stat "$@"
+fi
+SH
+cat > "$work/observation-bin/findmnt" <<'SH'
+#!/bin/sh
+[ "$*" = '--kernel --mountpoint /sysroot --noheadings --raw --output MAJ:MIN,FSROOT,FSTYPE' ] || exit 1
+printf '%s\n' "$TEST_MOUNT"
+SH
+chmod 755 "$work/observation-bin/"*
+export TEST_DEVICE='block special file:8:21' TEST_MOUNT='8:33 / ext4'
+report=$work/report/uke-fedora-root
+observe() {
+    PATH="$work/observation-bin:$PATH" unshare --user --map-root-user sh -eu "$work/observe.sh"
+}
+expect_report() {
+    observe
+    [[ $(stat -c '%a:%h' "$report") == 600:1 ]]
+    { cat "$work/good-record"; printf 'root_filesystem=ext4\nroot_device=8:33\nslot_suffix=%s\n' "$1"; } > "$work/expected"
+    cmp "$work/expected" "$report"
+    if observe; then echo 'Replaced an existing boot record' >&2; exit 1; fi
+    cmp "$work/expected" "$report"
+    rm "$report"
+}
+refuse_report() {
+    if observe; then echo "Accepted invalid observation $1" >&2; exit 1; fi
+    [[ -z $(ls -A "$work/report") ]]
+}
+expect_report _a
+printf 'androidboot.slot_suffix = "_a"\n' > "$tree/proc/bootconfig"
+expect_report _a
+TEST_DEVICE='regular file:8:21' refuse_report type
+TEST_DEVICE='block special file:0:21' refuse_report major
+TEST_MOUNT='8:32 / ext4' refuse_report identity
+TEST_MOUNT='8:33 /home ext4' refuse_report subdirectory
+TEST_MOUNT='8:33 / f2fs' refuse_report filesystem
+printf 'androidboot.slot_suffix = "_b"\n' > "$tree/proc/bootconfig"
+refuse_report conflict
+printf 'rdinit=/init senemos.boot=unified-v1\n' > "$tree/proc/cmdline"
+expect_report _b
+printf 'androidboot.slot_suffix = "_b"\n' >> "$tree/proc/bootconfig"
+refuse_report duplicate
+rm "$tree/proc/bootconfig"
+refuse_report missing
+cp "$work/good-cmdline" "$tree/proc/cmdline"
+chmod 644 "$record"
+refuse_report mode
+rm "$record"
+ln -s "$work/good-record" "$record"
+refuse_report symlink
+echo 'Verified the Fedora root report and slot selection.'
 printf 'Fedora generator and dedicated-root admission passed.\n'
