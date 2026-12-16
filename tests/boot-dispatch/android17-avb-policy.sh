@@ -36,3 +36,49 @@ for target in root child; do
     if "${test_policy[@]}" 2>error; then exit 1; fi
 done
 echo 'Root and child AVB header policy checks passed.'
+
+# Lengths cover the header and two aligned blocks, excluding partition
+# padding. Use distinct structures to test root-before-child ordering.
+write_word header 19 '\100'
+write_word header 27 '\100'
+truncate -s 384 header
+cp header child
+write_word child 350 'C'
+sum=$(cat header child | sha256sum | cut -d' ' -f1)
+cp header root
+truncate -s 8192 root
+truncate -s 4096 child
+cp root original
+handoff=("$inspector" --check-android-avb-handoff root child cmdline config)
+printf 'androidboot.vbmeta.hash_alg=sha256 androidboot.vbmeta.size=768\n' > cmdline
+printf 'androidboot.vbmeta.digest = "%s"\n' "$sum" > config
+"${handoff[@]}"
+refuse() {
+    if "${handoff[@]}" 2>error; then echo "Unexpected handoff accepted: $1" >&2; exit 1; fi
+}
+write_word child 400 'P'
+"${handoff[@]}"
+write_word child 350 'D'
+refuse 'changed child'
+write_word child 350 'C'
+for pos in 12 19 20 27 123 350; do
+    write_word root "$pos" '\1'
+    refuse "bad root byte $pos"
+    cp original root
+done
+truncate -s 383 root
+refuse truncated
+cp original root
+for field in size=8192 hash_alg=sha512 digest=0; do
+    sed -i "s/\$/ androidboot.vbmeta.$field/" cmdline
+    refuse "$field"
+    sed -i 's/ [^ ]*$//' cmdline
+done
+sed -i 's/768/8192/' cmdline
+refuse 'padding included'
+sed -i 's/8192/768/' cmdline
+: >config
+refuse 'missing digest'
+sed -i "s/\$/ androidboot.vbmeta.digest=$sum/" cmdline
+"${handoff[@]}"
+echo 'Uke AVB handoff length and digest checks passed.'

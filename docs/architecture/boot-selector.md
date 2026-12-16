@@ -161,6 +161,17 @@ Before advertising Android, the adapter requires the active slot's
 `boot` partition's lowercase Linux PARTUUID. The legacy platform
 device handoff remains available when no UUID was supplied.
 
+The supported Uke layout chains one `vbmeta_system` image from the
+root `vbmeta`. Probe and preparation require `androidboot.vbmeta.hash_alg`
+to be `sha256`. They compare `androidboot.vbmeta.size` and
+`androidboot.vbmeta.digest` against the concatenated root and child
+structures, excluding partition padding. Each structure is limited to
+8192 bytes. Missing, conflicting or stale values prevent Android
+selection. This consistency check complements the separate signature
+and child image checks. For offline diagnosis use
+`--check-android-avb-handoff ROOT CHILD CMDLINE BOOTCONFIG` with regular
+image files and text copies of the two kernel interfaces.
+
 ## Shared kernel updates
 
 Registration assigns an installation epoch. Two additional 4096-byte records at offsets 2 MiB and 3 MiB in the same partition store the update journal for that epoch. The journal binds each cohort to its physical slot, exact kernel release, full boot image SHA-256 and signed cohort receipt SHA-256.

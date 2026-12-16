@@ -644,7 +644,7 @@ SystemdAndroid systemd_manifest(std::string_view input)
 
 // AVB header integers are big-endian. This is an extra refusal gate on
 // the actual slot, independent of the child pin and bootloader verification.
-void check_avb_policy(int fd)
+std::array<unsigned char, 256> check_avb_policy(int fd)
 {
     const auto header = read_at<256>(fd, 0);
     const auto word = [&](unsigned pos) {
@@ -655,6 +655,7 @@ void check_avb_policy(int fd)
         throw std::runtime_error("missing or unsupported Android AVB signing algorithm");
     if (word(120) != 0)
         throw std::runtime_error("Android AVB verification flags must be zero");
+    return header;
 }
 
 void verify_vbmeta(int fd, const SystemdAndroid& manifest)
@@ -734,6 +735,44 @@ std::string android_slot(std::string_view cmdline, std::string_view bootconfig)
     if (slot != "_a" && slot != "_b")
         throw std::runtime_error("cannot identify the running Android boot slot");
     return slot;
+}
+
+// The Uke product has one chained vbmeta_system. Android's first stage
+// hashes the two unpadded structures in this order. Catch a stale boot
+// handoff while returning to the Fedora selector is still possible.
+void check_avb_handoff(int root, int child, std::string_view cmdline, std::string_view config)
+{
+    if (android_property(cmdline, config, "androidboot.vbmeta.hash_alg") != "sha256")
+        throw std::runtime_error("missing or unsupported Android vbmeta hash algorithm");
+    constexpr std::size_t limit = 8192;
+    std::array<unsigned char, 2 * limit> chain{};
+    std::size_t used = 0;
+    for (int fd : {root, child}) {
+        const auto header = check_avb_policy(fd);
+        const auto length = [&](unsigned position) {
+            std::uint64_t bytes = 0;
+            for (unsigned i = 0; i < 8; ++i)
+                bytes = (bytes << 8) | header[position + i];
+            if (!bytes || bytes > limit || bytes % 64)
+                throw std::runtime_error("invalid Android vbmeta block length");
+            return static_cast<std::size_t>(bytes);
+        };
+        const auto size = header.size() + length(12) + length(20);
+        if (size > limit)
+            throw std::runtime_error("Android vbmeta exceeds the Uke size limit");
+        auto* target = chain.data() + used;
+        ssize_t count;
+        do {
+            count = pread(fd, target, size, 0);
+        } while (count < 0 && errno == EINTR);
+        if (count != static_cast<ssize_t>(size) || !std::equal(header.begin(), header.end(), target))
+            throw std::runtime_error("short or inconsistent Android vbmeta");
+        used += size;
+    }
+    if (android_property(cmdline, config, "androidboot.vbmeta.size") != std::to_string(used) ||
+        android_property(cmdline, config, "androidboot.vbmeta.digest") !=
+            uke::boot::payload_sha256(std::span(chain).first(used)))
+        throw std::runtime_error("Android vbmeta differs from the running boot handoff");
 }
 
 // The Uke first-stage fstab requests all five boot partitions. If ABL
@@ -973,7 +1012,8 @@ void systemd_android(int argc, char** argv)
     }
     const auto cmdline = read_boot_parameter_file("/proc/cmdline");
     check_shared_handoff(cmdline);
-    const auto labels = shared_labels(cmdline, read_boot_parameter_file("/proc/bootconfig", true));
+    const auto config = read_boot_parameter_file("/proc/bootconfig", true);
+    const auto labels = shared_labels(cmdline, config);
     SharedPartitions partitions;
     if (!find_partitions("/sys", labels, partitions))
         throw std::runtime_error("required shared Android storage is unavailable");
@@ -988,8 +1028,7 @@ void systemd_android(int argc, char** argv)
         const File super{open_partition(partitions[3], "/dev")};
         const File avb{open_partition(partitions[5], "/dev")};
         const File root_avb{open_partition(partitions[6], "/dev")};
-        check_avb_policy(root_avb.fd);
-        check_avb_policy(avb.fd);
+        check_avb_handoff(root_avb.fd, avb.fd, cmdline, config);
         check_android_filesystems(linux.fd, userdata.fd, metadata.fd);
         constexpr std::array<unsigned char, 4> lp_geometry{0x67, 0x44, 0x6c, 0x61};
         if (read_at<4>(super.fd, 4096) != lp_geometry && read_at<4>(super.fd, 8192) != lp_geometry)
@@ -1087,14 +1126,20 @@ int main(int argc, char** argv)
             systemd_android(argc, argv);
             return 0;
         }
-        if (argc == 4 && command == "--check-android-avb-policy") {
-            for (int i : {2, 3}) {
-                const File file{open(argv[i], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+        if ((argc == 4 && command == "--check-android-avb-policy") ||
+            (argc == 6 && command == "--check-android-avb-handoff")) {
+            constexpr int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+            const File root{open(argv[2], flags)};
+            const File child{open(argv[3], flags)};
+            for (int fd : {root.fd, child.fd}) {
                 struct stat info {};
-                require(file.fd >= 0 && fstat(file.fd, &info) == 0, "open Android AVB input");
+                require(fd >= 0 && fstat(fd, &info) == 0, "open Android AVB input");
                 if (!S_ISREG(info.st_mode)) throw std::runtime_error("expected a regular AVB image");
-                check_avb_policy(file.fd);
+                if (argc == 4) check_avb_policy(fd);
             }
+            if (argc == 6)
+                check_avb_handoff(root.fd, child.fd, read_boot_parameter_file(argv[4]),
+                                  read_boot_parameter_file(argv[5]));
             return 0;
         }
         if (argc == 5 && (command == "--verify-systemd-android" || command == "--verify-dualboot-android")) {
