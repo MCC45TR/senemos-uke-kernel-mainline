@@ -225,3 +225,19 @@ The manifest binds the compressed archive and child vbmeta digest. The
 offline command does not authenticate the manifest itself, inspect the
 second-stage vendor filesystem or qualify the device layout. Those checks
 remain part of provisioning and signed release verification.
+
+## Check a local Senemos kernel
+
+Run `tools/boot/audit-android-kernel.sh LINUX_SOURCE SENEMOS_OUTPUT both`
+on a PC after a local 7.3.x development build. Use `native` for the early
+boot path or `hosted` for the Fedora namespace, network and input features.
+The checker needs fdtget, modinfo, OpenSSL and the matching Linux source
+tools. Set `FDTGET` to select an alternate fdtget executable.
+
+The checker compares the embedded configuration with the build output,
+reads the Uke DT compatible strings, checks the selected features, then
+verifies the module release and signatures against the local certificate.
+Use trusted local build outputs. These checks do not authenticate an RPM
+or confirm availability of a module inside the initramfs. The hosted
+check covers kernel support for both login sessions and application
+windows. It does not install a session or start Android.
