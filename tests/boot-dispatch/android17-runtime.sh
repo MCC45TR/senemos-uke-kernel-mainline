@@ -36,15 +36,27 @@ init.svc.surfaceflinger running
 init.svc.vold running
 init.svc.servicemanager running
 VALUES
-(
+observe() {
     uname() { if [[ $1 == -r ]]; then echo "$release"; else echo aarch64; fi; }
     cat() { [[ $1 == /proc/sys/kernel/osrelease ]]; echo "$release"; }
     getenforce() { echo Enforcing; }
     ps() { printf 'PID NAME\n1 init\n2 kthreadd\n'; }
     getprop() { awk -v key="$1" '$1==key {print $2}' properties; }
     pidof() { [[ $1 == system_server || $1 == com.android.systemui ]]; }
-    source observer
-) > live
+    timeout() {
+        [[ $1 == 5 && $2 == bootctl ]] || exit 2
+        case "${*:3}" in
+            get-number-slots) echo 2;;
+            get-current-slot) echo "$current";;
+            "get-suffix $current") echo "$suffix";;
+            "is-slot-bootable $current") echo 1;;
+            "is-slot-marked-successful $current") echo 1; return "$status";;
+            *) exit 2;;
+        esac
+    }
+    source "$1"
+}
+(observe observer) > live
 audit=("$tool" receipt _b "$digest")
 "${audit[@]}" live
 refuse() { if "${audit[@]}" bad 2>error; then echo "Accepted invalid runtime: $1" >&2; exit 1; fi; }
@@ -58,6 +70,31 @@ sed '$d' live > bad
 refuse missing
 cat live live > bad
 refuse duplicate
+"$tool" --observer-with-slots > extended
+sh -n extended
+status=0
+for current in 0 1; do
+    if [[ $current == 0 ]]; then suffix=_a; else suffix=_b; fi
+    sed -i "s/slot_suffix _[ab]/slot_suffix $suffix/" properties
+    (observe extended) > confirmed
+    audit=("$tool" --require-confirmed-slot receipt "$suffix" "$digest")
+    "${audit[@]}" confirmed
+    for key in slots current suffix bootable successful; do
+        sed "/^hal\.$key\s/s/\t.*/\tinvalid/" confirmed > bad
+        refuse "$key"
+    done
+    sed '/^hal\./d' confirmed > bad
+    refuse absent
+done
+sed 's/^hal\.current\s.*/hal.current\t0/' confirmed > bad
+refuse wrong_slot
+sed 's/^hal\.successful\s.*/hal.successful\t0/' confirmed > bad
+refuse unsuccessful
+status=70
+export -f observe
+export current suffix status
+if bash -c 'observe extended' > bad || [[ -s bad ]]; then exit 1; fi
+audit=("$tool" receipt _b "$digest")
 cp live bad
 jq '.evidence_class="inspection"' receipt > temp
 mv temp receipt

@@ -412,6 +412,15 @@ adapter and Android init must both refuse that handoff.
   pinned core and ROM inputs. It loads a separate archive with 35
   modules from the local build, checks their signatures against its
   build certificate and rejects task profile failures.
+* `--local-bootctl LINUX_SOURCE SENEMOS_OUTPUT` extends the local test
+  with the private inputs in `android17-vm-bootctl.tsv` under
+  `$ROM_INPUTS/bootctl/<path from column 4>`. It adds a blank `misc`
+  partition to the disposable GPT. A guest-only init rule points
+  `bootdevice` at the observed virtio bus. Its `misc` partition uses
+  the vendor policy's `misc_block_device` type. This negative test
+  requires AIDL registration, the failed slot query on virtio and
+  the completion of `prepareCheckpoint`. Never connect real boot
+  devices to this guest or infer slot health from a checkpoint exit.
 
 These tests use isolated VM signing keys. They do not qualify the
 production selector, the device bootloader or a complete ROM. Never
@@ -432,3 +441,12 @@ properties, and requires boot completion and selected live processes.
 The observation cannot establish transport authenticity, validate a
 displayed About screen or acknowledge an A/B slot. Keep separate
 physical display, input, power, multi-display and recovery tests.
+
+For a separate post-confirmation check, use `--observer-with-slots`
+instead of `--observer` in an authorized Android environment with
+the AOSP `bootctl` and `timeout` commands. Require a successful collector
+exit. Pass `--require-confirmed-slot` before the four PC arguments.
+This checks two slots, the running index and suffix, bootability and
+the existing successful flag. Missing commands, denied reads, timeouts
+and unconfirmed slots cannot qualify. This check cannot be used to
+decide whether to mark a new slot successful.

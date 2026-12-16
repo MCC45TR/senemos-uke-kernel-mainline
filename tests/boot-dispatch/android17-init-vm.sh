@@ -6,17 +6,19 @@ export LC_ALL=C
 umask 077
 mode=--blank
 development=
+bootctl_test=0
 case ${1:-} in
     --signed|--system|--policy|--services) mode=$1; shift;;
-    --local-services)
+    --local-services|--local-bootctl)
         [[ $# == 11 ]] || exit 2
+        if [[ $1 == --local-bootctl ]]; then bootctl_test=1; fi
         linux_source=$(realpath -e -- "$2")
         development=$(realpath -e -- "$3")
         mode=--services
         shift 3;;
 esac
 [[ $# == 8 ]] || {
-    echo "Usage: $0 [--signed|--system|--policy|--services|--local-services LINUX OUTPUT] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
+    echo "Usage: $0 [--signed|--system|--policy|--services|--local-services LINUX OUTPUT|--local-bootctl LINUX OUTPUT] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
     exit 2
 }
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -127,12 +129,14 @@ logical=(system system_ext system_dlkm vendor vendor_dlkm product odm)
 make_logical_disk() {
     local part size start file super_mb=64
     local -a lp=() parts=(metadata super)
+    local -a layout=(boot_a dtbo_a init_boot_a metadata)
+    if (( bootctl_test )); then layout+=(misc); fi
     if [[ $mode == --signed ]]; then super_mb=128; fi
     if [[ $mode == --system || $mode == --policy || $mode == --services ]]; then super_mb=1024; fi
     truncate -s "$((super_mb+128))M" logical.raw
     {
         echo 'label: gpt'
-        for part in boot_a dtbo_a init_boot_a metadata recovery_a super vbmeta_a vbmeta_system_a vendor_boot_a; do
+        for part in "${layout[@]}" recovery_a super vbmeta_a vbmeta_system_a vendor_boot_a; do
             case $part in metadata) size=64;; super) size=$super_mb;; *) size=4;; esac
             printf 'size=%sM, name="%s"\n' "$size" "$part"
         done
@@ -173,13 +177,13 @@ androidboot.slot_suffix = "_$slot"
 androidboot.fstab_suffix = "qcom"
 CONFIG
     if [[ $name == logical || $name == signed || $name == mismatch ]]; then
-        if [[ $name != mismatch ]]; then make_logical_disk; fi
-        if [[ $mode != --blank ]]; then vm_avb_args "$name"; fi
         # Capture the bus reported by the previous synthetic guest. This
         # virtio controller has no UFS/SCSI ancestor for Android's UUID path.
         local controller
         controller=$(sed -nE 's@^vm-init: virtual disk \.\./\.\./devices/platform/([a-f0-9]+\.virtio_mmio)/virtio[0-9]+/block/vda.*@\1@p' "$logs/missing-super.log")
         [[ $controller =~ ^[a-f0-9]+\.virtio_mmio$ ]]
+        if [[ $name != mismatch ]]; then make_logical_disk; fi
+        if [[ $mode != --blank ]]; then vm_avb_args "$name"; fi
         printf 'androidboot.boot_devices = "%s"\n' "$controller" >> args
         disk=(-drive if=none,id=empty,format=raw,snapshot=on,file=logical.raw -device virtio-blk-device,drive=empty)
     elif [[ $name != diskless ]]; then
@@ -206,8 +210,13 @@ CONFIG
     for ((n=0; n<600; n++)); do
         if grep -q 'end Kernel panic' "$log"; then break; fi
         if [[ $name == signed && $mode == --policy ]] && grep -Fq 'init: init second stage started!' "$log"; then break; fi
-        if [[ $name == signed && $mode == --services ]] &&
-            grep -Eq 'vold:s0\) Found android.hardware.boot.IBootControl/default in device VINTF manifest|InitFatalReboot' "$log"; then break; fi
+        if [[ $name == signed && $mode == --services ]]; then
+            if (( bootctl_test )); then
+                grep -Eq 'prepareCheckpoint.*exited with status|InitFatalReboot|bootcontrol_init\(\)' "$log" && break
+            else
+                grep -Eq 'vold:s0\) Found android.hardware.boot.IBootControl/default in device VINTF manifest|InitFatalReboot' "$log" && break
+            fi
+        fi
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.1
     done

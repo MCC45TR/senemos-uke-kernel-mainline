@@ -4,7 +4,20 @@
 # This tool does not select a device, run ADB, or mark a slot successful.
 set -Eeuo pipefail
 export LC_ALL=C
-if [[ $# == 1 && $1 == --observer ]]; then
+if [[ $# == 1 && ( $1 == --observer || $1 == --observer-with-slots ) ]]; then
+    if [[ $1 == --observer-with-slots ]]; then
+        cat <<'SLOTS'
+set -eu
+count=$(timeout 5 bootctl get-number-slots)
+slot=$(timeout 5 bootctl get-current-slot)
+case "$slot" in 0|1) ;; *) exit 1;; esac
+suffix=$(timeout 5 bootctl get-suffix "$slot")
+bootable=$(timeout 5 bootctl is-slot-bootable "$slot")
+successful=$(timeout 5 bootctl is-slot-marked-successful "$slot")
+printf 'hal.slots\t%s\nhal.current\t%s\nhal.suffix\t%s\nhal.bootable\t%s\nhal.successful\t%s\n' \
+    "$count" "$slot" "$suffix" "$bootable" "$successful"
+SLOTS
+    fi
     cat <<'ANDROID'
 set -eu
 printf 'architecture\t%s\nrelease\t%s\nosrelease\t%s\nselinux\t%s\n' \
@@ -26,8 +39,13 @@ done
 ANDROID
     exit 0
 fi
+slots=0
+if [[ ${1:-} == --require-confirmed-slot ]]; then
+    slots=1
+    shift
+fi
 [[ $# == 4 ]] || {
-    echo "Usage: $0 --observer | ANDROID_RAMDISK_JSON _a|_b VBMETA_DIGEST OBSERVATION" >&2
+    echo "Usage: $0 --observer | --observer-with-slots | [--require-confirmed-slot] ANDROID_RAMDISK_JSON _a|_b VBMETA_DIGEST OBSERVATION" >&2
     exit 2
 }
 [[ -f $1 && ! -L $1 && -f $4 && ! -L $4 && $(stat -c%s "$4") -le 4096 ]]
@@ -41,7 +59,7 @@ release=$(jq -ser '
            .storage_admission=="uke-separate-fedora-v1" and
            .persist_block_readonly==true and .metadata_encryption=="wrappedkey_v0") |
     .release_id | select(test("^7[.]3[.][0-9]+-[1-9][0-9]*-unstable$"))' "$1")
-awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" '
+awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" -v slots="$slots" '
     BEGIN {
         want["architecture"]="aarch64"
         want["release"]=want["osrelease"]=release
@@ -51,6 +69,12 @@ awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" '
         want["ro.build.version.sdk"]="37"
         want["ro.build.version.release"]="17"
         want["ro.boot.slot_suffix"]=slot
+        if (slots) {
+            want["hal.slots"]="2"
+            want["hal.current"]=(slot=="_a" ? "0" : "1")
+            want["hal.suffix"]=slot
+            want["hal.bootable"]=want["hal.successful"]="1"
+        }
         want["ro.boot.vbmeta.digest"]=digest
         want["ro.boot.vbmeta.device_state"]="unlocked"
         want["ro.boot.flash.locked"]="0"
@@ -70,4 +94,9 @@ awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" '
         for (key in want) if (!seen[key]) {print "Missing observation: " key > "/dev/stderr"; bad=1}
         exit bad
     }' "$4"
-printf 'Android 17 runtime fields match Uke %s, slot %s. Display and hardware still need separate qualification.\n' "$release" "$2"
+printf 'Android 17 runtime fields match Uke %s, suffix %s. Display and hardware still need separate qualification.\n' "$release" "$2"
+if (( slots )); then
+    echo 'Boot Control reports the running slot as bootable and already successful.'
+else
+    echo 'Boot Control slot status was not checked.'
+fi

@@ -8,6 +8,29 @@ system_root() {
         jq -er '[.partitions[] | select(.name=="system") | .digest] | select(length==1) | .[0]'
 }
 
+# Only the disposable virtio disk gets this translation. Preserve the
+# vendor policy and its misc type. Never supply a physical device here.
+bootctl_files() {
+    local sum perm label path
+    [[ $controller =~ ^[a-f0-9]+\.virtio_mmio$ ]]
+    install -d -m751 vendor.fs/bin vendor.fs/bin/hw
+    printf '%s\n' 'vendor_file /bin' 'vendor_file /bin/hw' 'vendor_file /lib64' \
+        'vendor_configs_file /etc/init' 'vendor_configs_file /etc/init/virtio.rc' >> vendor.labels
+    while read -r sum perm label path; do
+        [[ $path =~ ^vendor/(lib64|bin/hw|etc/init)/[a-zA-Z0-9_@+.-]+$ ]]
+        [[ $path != */.. && $path != */. && $label =~ ^[a-z0-9_]+$ && $perm =~ ^0(644|755)$ ]]
+        check "$inputs/bootctl/$path" "$sum"
+        install -Dm"$perm" "$inputs/bootctl/$path" "vendor.fs/${path#*/}"
+        check "vendor.fs/${path#*/}" "$sum"
+        echo "$label /${path#*/}" >> vendor.labels
+    done < "$repo/tests/boot-dispatch/android17-vm-bootctl.tsv"
+    printf '%s\n' 'on early-init' '    symlink /dev/block/platform/${ro.boot.boot_devices} /dev/block/bootdevice' \
+        > vendor.fs/etc/init/virtio.rc
+    chmod 0644 vendor.fs/etc/init/virtio.rc
+    printf '\n/dev/block/platform/%s\\.virtio_mmio/by-name/misc u:object_r:misc_block_device:s0\n' \
+        "${controller%%.*}" >> vendor.fs/etc/selinux/vendor_file_contexts
+}
+
 policy_files() {
     local part=$1 sum label path root=system_file etc=system_file
     case $part in
@@ -39,6 +62,7 @@ policy_files() {
         for path in /etc/vintf /etc/vintf/manifest; do
             if [[ -d $part.fs$path ]]; then echo "$etc $path" >> "$part.labels"; fi
         done
+        if [[ $part == vendor && $bootctl_test == 1 ]]; then bootctl_files; fi
     fi
 }
 
@@ -53,6 +77,10 @@ label_fixture() {
         if [[ -d $part.fs$path ]]; then
             mode=0755
             if [[ $part == vendor ]]; then gid=2000; fi
+            if [[ $path == /bin || $path == /bin/hw ]]; then mode=0751; fi
+        elif [[ $path == /bin/hw/android.hardware.boot-service.qti ]]; then
+            mode=0755
+            gid=2000
         elif [[ $path == */build.prop ]]; then
             mode=0600
         fi
@@ -159,6 +187,21 @@ CONFIG
     fi
 }
 
+# AIDL registration and a zero vdc status can coexist with a failed
+# slot query. This is a negative storage test, never slot acceptance.
+check_vm_bootctl() {
+    grep -Eq "init: .*started service 'vendor.boot-qti' has pid [1-9]" normalized
+    grep -Fq 'hal_bootctl_default:s0) Found android.hardware.boot.IBootControl/default' normalized
+    grep -Fq 'android.hardware.boot-service.qti: IBootControl AIDL service running' normalized
+    grep -Fq 'gpt_get_header: Failed to open /dev/block/mmcblk0' normalized
+    grep -Fq 'vold: IsSlotMarkedSuccessful(0) failed' normalized
+    grep -Eq 'vdc checkpoint prepareCheckpoint.*exited with status 0 ' normalized
+    if grep -Eq "Service 'vendor.boot-qti' .* (received|exited)|avc: +denied.*hal_bootctl_default|Could not read merge status|commitChanges" normalized; then
+        return 1
+    fi
+    echo 'bootctl: AIDL started, virtual slot query failed as expected despite vdc status 0. No A/B acceptance.'
+}
+
 check_vm_services() {
     local service
     grep -Fq "Setting product property ro.product.device to 'uke' (from ro.product.odm.device)" normalized
@@ -183,6 +226,7 @@ check_vm_services() {
         [[ $release == 7.3.8-38-unstable ]] || return 1
     fi
     echo 'services: Android APEX bootstrap, device and framework VINTF, vold checkpoint and Binder lookup observed'
+    if (( bootctl_test )); then check_vm_bootctl; fi
 }
 
 check_vm_mounts() {
