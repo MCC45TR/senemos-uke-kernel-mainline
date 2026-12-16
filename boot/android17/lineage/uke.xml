@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Uke device set from Xiaomi-Pad-7-Pro-Resources/local_manifests
+     39dd7cabc4b53cbf5dfb1a16821f82e8735c9245. Keep the prebuilt kernel
+     repository for build headers and makefile inputs only. -->
+<manifest>
+  <extend-project name="LineageOS/android_build" path="build/make" revision="90d006387398ae6899145e6531a304500cfa0f70" upstream="refs/heads/lineage-24.0" />
+  <extend-project name="LineageOS/android_vendor_lineage" path="vendor/lineage" revision="be774b63454706df377dffaeaa2f55a06a4ecb72" upstream="refs/heads/lineage-24.0" />
+  <project path="device/xiaomi/sm8635-common" name="Xiaomi-Pad-7-Pro-Resources/android_device_xiaomi_sm8635-common" remote="github" revision="8bd8e52a0245178256b70d5f8f093a0620ca8ce7" upstream="refs/heads/lineage-24.0" />
+  <project path="device/xiaomi/uke" name="Xiaomi-Pad-7-Pro-Resources/android_device_xiaomi_uke" remote="github" revision="f00e869c183191a35462e61aefda7f6867b37efe" upstream="refs/heads/lineage-24.0" />
+  <project path="device/xiaomi/uke-kernel" name="Xiaomi-Pad-7-Pro-Resources/android_device_xiaomi_uke-kernel" remote="github" revision="0d2b9c42b8e1873e6c7b61326b35c94c991ab713" upstream="refs/heads/lineage-24.0" />
+  <project path="hardware/xiaomi" name="LineageOS/android_hardware_xiaomi" remote="github" revision="65f137e5ce63470fbb9371a03c220e2ade543077" upstream="refs/heads/lineage-24.0" />
+  <project path="packages/apps/DolbyAtmos" name="roms-experimental/android_packages_apps_DolbyAtmos" remote="github" revision="dffb8eeee9ca495e2f5bcff3c06a7008a0a17aef" upstream="refs/heads/lineage-24.0" />
+  <project path="vendor/xiaomi/sm8635-common" name="Xiaomi-Pad-7-Pro-Resources/android_vendor_xiaomi_sm8635-common" remote="github" revision="d4bf71b32fc8e82fbe6ee2dcbbdd4272f1036154" upstream="refs/heads/lineage-24.0" />
+  <project path="vendor/xiaomi/uke" name="Xiaomi-Pad-7-Pro-Resources/android_vendor_xiaomi_uke" remote="github" revision="6a411afd5b39f7a61a44cc64f0f16d1fdf3fdb95" upstream="refs/heads/lineage-24.0" />
+</manifest>
