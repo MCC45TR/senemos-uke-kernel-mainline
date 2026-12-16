@@ -53,3 +53,48 @@ unshare -Ur -m --propagation private bash -Eeuo pipefail -c '
     [[ ! -e writable-root ]]
 ' bash "$dispatcher"
 printf '%s\n' 'Systemd Android tmpfs staging, init mode, hardlinks, cleanup and slot disagreement passed'
+
+# Check the exact set of partition names Android init requests before
+# switching PID 1. A legacy UFS path handoff has no boot partition UUID.
+uuid=10000000-0000-4000-8000-0000000000ab
+other=20000000-0000-4000-8000-0000000000cd
+scan=("$dispatcher" --check-android-partitions-fixture sys)
+mkdir -p sys/class/block
+n=0
+for label in linux userdata metadata super persist vbmeta_system_a vbmeta_a boot_a dtbo_a init_boot_a recovery_a vendor_boot_a boot_b; do
+    ((++n))
+    dir=sys/devices/1d84000.ufshc/block/sda/sda$n
+    mkdir -p "$dir"
+    ln -s "$PWD/$dir" "sys/class/block/sda$n"
+    echo "$n" > "$dir/partition"
+    echo $((n*2048)) > "$dir/start"
+    echo 2048 > "$dir/size"
+    printf 'PARTNAME=%s\nMAJOR=8\nMINOR=%d\n' "$label" "$n" > "$dir/uevent"
+done
+echo "PARTUUID=$uuid" >> sys/class/block/sda8/uevent
+echo "PARTUUID=$other" >> sys/class/block/sda13/uevent
+slot=androidboot.slot_suffix=_a
+id=androidboot.boot_part_uuid
+"${scan[@]}" "$slot androidboot.boot_devices=soc/1d84000.ufshc" ''
+"${scan[@]}" "$slot $id=$uuid" "$id = \"$uuid\""
+"${scan[@]}" "$slot" "$id = \"$uuid\""
+refuse() {
+    if "${scan[@]}" "$1" "$2" >err 2>&1; then echo 'Incorrect first-stage admission' >&2; exit 1; fi
+    grep -Fq "$3" err
+}
+refuse "$slot $id=${uuid^^}" '' 'lowercase Linux PARTUUID'
+refuse "$slot $id=$other" '' 'another partition'
+refuse "$slot $id=$uuid" "$id = \"$other\"" 'conflicting Android boot properties'
+refuse "$slot" "$id = \"\"" 'empty or repeated Android boot property'
+refuse "$slot $id=$uuid $id=$uuid" '' 'empty or repeated Android boot property'
+refuse "$slot $id=00000000-0000-0000-0000-000000000000" '' 'lowercase Linux PARTUUID'
+refuse "$slot $id=30000000-0000-4000-8000-0000000000ef" '' 'absent from partition events'
+refuse 'androidboot.slot_suffix=_b' '' 'required shared Android storage'
+for n in {6..12}; do
+    mv "sys/class/block/sda$n" detached
+    refuse "$slot" '' 'required shared Android storage'
+    mv detached "sys/class/block/sda$n"
+done
+sed -i "s/$other/$uuid/" sys/class/block/sda13/uevent
+refuse "$slot $id=$uuid" '' 'ambiguous or belongs to another partition'
+echo 'Android first-stage boot partitions and exact PARTUUID checks passed'

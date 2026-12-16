@@ -326,8 +326,10 @@ unsigned long long read_sysfs_number(const std::string& path)
 // Linux uses the same fitted controller path in its root guard.
 template<std::size_t N>
 bool find_partitions(std::string_view sysfs, const std::array<std::string_view, N>& labels,
-                     std::array<Partition, N>& partitions)
+                     std::array<Partition, N>& partitions, std::string_view boot_label = {},
+                     std::string_view boot_uuid = {})
 {
+    bool found_boot = boot_uuid.empty();
     const std::string blocks = std::string(sysfs) + "/class/block/";
     const auto close_directory = [](DIR* dir) { closedir(dir); };
     std::unique_ptr<DIR, decltype(close_directory)> directory(opendir(blocks.c_str()), close_directory);
@@ -341,14 +343,22 @@ bool find_partitions(std::string_view sysfs, const std::array<std::string_view, 
         unsigned int major_number = 0, minor_number = 0;
         std::array<char, 4096> line{};
         auto label = labels.end();
+        std::string uuid;
         while (fgets(line.data(), static_cast<int>(line.size()), event.get())) {
             const std::string_view field(line.data());
             if (field.starts_with("PARTNAME=") && field.ends_with('\n'))
                 label = std::find(labels.begin(), labels.end(), field.substr(9, field.size() - 10));
+            else if (field.starts_with("PARTUUID=") && field.ends_with('\n'))
+                uuid = field.substr(9, field.size() - 10);
             else if (field.starts_with("MAJOR="))
                 require(sscanf(line.data() + 6, "%u", &major_number) == 1, "read partition major");
             else if (field.starts_with("MINOR="))
                 require(sscanf(line.data() + 6, "%u", &minor_number) == 1, "read partition minor");
+        }
+        if (!boot_uuid.empty() && uuid == boot_uuid) {
+            if (found_boot || label == labels.end() || *label != boot_label)
+                throw std::runtime_error("Android boot UUID is ambiguous or belongs to another partition");
+            found_boot = true;
         }
         if (label == labels.end())
             continue;
@@ -367,6 +377,7 @@ bool find_partitions(std::string_view sysfs, const std::array<std::string_view, 
         partition = {entry->d_name, std::string(resolved.substr(0, resolved.rfind('/'))),
                      makedev(major_number, minor_number), start, size};
     }
+    if (!found_boot) throw std::runtime_error("Android boot UUID absent from partition events");
     return std::all_of(partitions.begin(), partitions.end(), [](const auto& partition) {
         return !partition.name.empty();
     });
@@ -689,10 +700,9 @@ std::string_view trim_parameter(std::string_view value)
     return value.substr(first, value.find_last_not_of(whitespace) - first + 1);
 }
 
-std::string android_slot(std::string_view cmdline, std::string_view bootconfig)
+std::string android_property(std::string_view cmdline, std::string_view bootconfig, std::string_view key)
 {
-    const auto parse = [](std::string_view text, char delimiter) {
-        constexpr std::string_view key = "androidboot.slot_suffix";
+    const auto parse = [key](std::string_view text, char delimiter) {
         std::string result;
         for (text = trim_parameter(text); !text.empty(); text = trim_parameter(text)) {
             const auto token = text.find(delimiter) == text.npos ? std::exchange(text, {}) :
@@ -703,8 +713,8 @@ std::string android_slot(std::string_view cmdline, std::string_view bootconfig)
             auto value = trim_parameter(token.substr(equal + 1));
             if (delimiter == '\n' && value.size() > 1 && value.front() == '"' && value.back() == '"')
                 value = value.substr(1, value.size() - 2);
-            if (!result.empty() || (value != "_a" && value != "_b"))
-                throw std::runtime_error("ambiguous Android boot slot");
+            if (!result.empty() || value.empty())
+                throw std::runtime_error("empty or repeated Android boot property");
             result = value;
         }
         return result;
@@ -713,9 +723,45 @@ std::string android_slot(std::string_view cmdline, std::string_view bootconfig)
     const auto config = parse(bootconfig, '\n');
     if (command.empty())
         command = config;
-    if (command.empty() || (!config.empty() && config != command))
-        throw std::runtime_error("cannot identify the running Android boot slot");
+    if (!config.empty() && config != command)
+        throw std::runtime_error("conflicting Android boot properties");
     return command;
+}
+
+std::string android_slot(std::string_view cmdline, std::string_view bootconfig)
+{
+    const auto slot = android_property(cmdline, bootconfig, "androidboot.slot_suffix");
+    if (slot != "_a" && slot != "_b")
+        throw std::runtime_error("cannot identify the running Android boot slot");
+    return slot;
+}
+
+// The Uke first-stage fstab requests all five boot partitions. If ABL
+// provided a UUID, Android 17 matches it byte-for-byte against PARTUUID.
+// Older handoffs identify the UFS platform device without a UUID.
+std::array<Partition, 12> shared_partitions(std::string_view sysfs, std::string_view cmdline,
+                                            std::string_view config)
+{
+    const auto slot = android_slot(cmdline, config);
+    const auto uuid = android_property(cmdline, config, "androidboot.boot_part_uuid");
+    if (!uuid.empty()) {
+        bool valid = uuid.size() == 36 && uuid != "00000000-0000-0000-0000-000000000000";
+        for (std::size_t n = 0; valid && n < uuid.size(); ++n) {
+            bool dash = n == 8 || n == 13 || n == 18 || n == 23;
+            valid = dash ? uuid[n] == '-' : std::string_view("0123456789abcdef").find(uuid[n]) != std::string_view::npos;
+        }
+        if (!valid) throw std::runtime_error("Android boot UUID must match lowercase Linux PARTUUID format");
+    }
+    const std::array names{"vbmeta_system" + slot, "vbmeta" + slot, "boot" + slot, "dtbo" + slot,
+                           "init_boot" + slot, "recovery" + slot, "vendor_boot" + slot};
+    std::array<std::string_view, 12> labels{};
+    auto next = std::copy(android_partition_labels.begin(), android_partition_labels.end(), labels.begin());
+    std::copy(names.begin(), names.end(), next);
+    std::array<Partition, 12> partitions;
+    if (!find_partitions(sysfs, labels, partitions, names[2], uuid))
+        throw std::runtime_error("required shared Android storage is unavailable");
+    check_partition_ranges(partitions);
+    return partitions;
 }
 
 void check_shared_handoff(std::string_view cmdline)
@@ -919,15 +965,7 @@ void systemd_android(int argc, char** argv)
     }
     const auto cmdline = read_boot_parameter_file("/proc/cmdline");
     check_shared_handoff(cmdline);
-    const auto slot = android_slot(cmdline, read_boot_parameter_file("/proc/bootconfig", true));
-    const auto avb_label = "vbmeta_system" + slot;
-    const auto root_label = "vbmeta" + slot;
-    const std::array<std::string_view, 7> labels{
-        "linux", "userdata", "metadata", "super", "persist", avb_label, root_label};
-    std::array<Partition, labels.size()> partitions;
-    if (!find_partitions("/sys", labels, partitions))
-        throw std::runtime_error("required shared Android storage is unavailable");
-    check_partition_ranges(partitions);
+    const auto partitions = shared_partitions("/sys", cmdline, read_boot_parameter_file("/proc/bootconfig", true));
     const std::string dev = "/dev/";
     if (argv[2] != dev + partitions[1].name || argv[3] != dev + partitions[3].name)
         throw std::runtime_error("Android data and super differ from the registered UFS devices");
@@ -1070,6 +1108,10 @@ int main(int argc, char** argv)
         }
         if (argc == 4 && command == "--check-android-slot-fixture") {
             std::puts(android_slot(argv[2], argv[3]).c_str());
+            return 0;
+        }
+        if (argc == 5 && command == "--check-android-partitions-fixture") {
+            shared_partitions(argv[2], argv[3], argv[4]);
             return 0;
         }
         if (argc == 3 && command == "--check-shared-handoff-fixture") {
