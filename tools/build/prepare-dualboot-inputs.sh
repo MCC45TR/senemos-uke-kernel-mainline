@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Rebuild the three boot inputs of the existing 7.3.8-38 Dev recipe on a PC.
+# Rebuild the dual-boot inputs of the existing 7.3.8-38 Dev recipe on a PC.
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
@@ -13,6 +13,8 @@ repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 rev=$(git -C "$repo" rev-parse --verify HEAD)
 recipe=senemos-uke-boot-recipe.tar.xz
 producer=uke-shared-senemos-producer.tar.xz
+layer=uke-axion-memory-738
+old_layer=f95f4a735112526a05b53997923acf977aa1a9a3a30af9c736ec72eb4fb93142
 spec=senemos-uke-linux-kernel-mainline-dev.spec
 old_pin=5605fcd8b4571ade5c9408a1639418adfea809dfc9699cb1386d3909cb2a31de
 old_commit=f2cde1f158d431343243f58ab30f36e652771dca
@@ -20,12 +22,13 @@ tmp=$(mktemp -d -- "$parent/.dualboot.XXXXXXXX")
 trap 'find "$tmp" -depth -delete' EXIT
 cd "$tmp"
 mkdir inputs branch shared proof result
-cp -- "$base/SOURCES/"{"$recipe","$producer",boot-payload.json,uke-unified-boot-proof.tar.xz,uke-shared-proof-order-738.patch} inputs/
+cp -- "$base/SOURCES/"{"$recipe","$producer","$layer.tar.xz",boot-payload.json,uke-unified-boot-proof.tar.xz,uke-shared-proof-order-738.patch} inputs/
 cp -- "$base/SPECS/$spec" inputs/
 (cd inputs; sha256sum --strict --quiet -c - <<PINS
 8c88bc8c2a02c8aeffb92ca4c55f4172519a4408643c227642fb21e00eb0ca44  $recipe
 f90fe6430cbfc4dc5cb0a2ac0bd23fe4902dbdc142f6f7cee62e4bd6c25bca0a  boot-payload.json
 $old_pin  $producer
+$old_layer  $layer.tar.xz
 7cb3ec3dc6a45e29079bad888eb35cb3eed039a8d40f39170b73d3919611d0f2  uke-unified-boot-proof.tar.xz
 8a10c778cb488609e6d912330f8e2a1e5baf23b858f17948265bcbc5e60d4611  uke-shared-proof-order-738.patch
 PINS
@@ -33,7 +36,7 @@ PINS
 git -C "$repo" archive "$rev" boot/image/boot-selector \
     boot/initramfs/{uke-boot-dispatch.cpp,unified-payload.cpp,unified-payload.h} \
     tests/boot/{boot-selector.cpp,boot-selector.sh,shared-boot-trial.cpp,shared-boot-routing.sh} \
-    kernel/patches/boot/uke-axion-memory-738 | tar -xf - -C branch
+    kernel/patches/boot/uke-axion-memory-738 kernel/configs/features/uke-android17.config | tar -xf - -C branch
 tar -xJpf "inputs/$recipe"
 tar -xJpf "inputs/$producer" -C shared
 [[ $(<shared/source-commit) == "$old_commit" ]]
@@ -80,25 +83,43 @@ pack() {
 }
 pack . "$recipe" boot-recipe
 pack shared "$producer" .
+# Only the dual-boot recipe needs the cpuset v1 mount used by API 37.
+# The layer also projects the exact prior config for historical checks.
+tar -xJpf "inputs/$layer.tar.xz"
+diff -qr "$layer" "branch/kernel/patches/boot/$layer"
+fragment=branch/kernel/configs/features/uke-android17.config
+printf 'CONFIG_CPUSETS_V1=y\n' | cmp - "$fragment"
+cat "$fragment" >> "$layer/axion.config"
+(
+    cd "$layer"
+    sed -i "s/^.*  axion\.config\$/$(sha256sum axion.config)/" SHA256SUMS
+    sha256sum --strict --quiet -c SHA256SUMS
+)
+pack . "$layer.tar.xz" "$layer"
 # Exercise the release overlays in isolation, even when output is in a Git worktree.
 export GIT_CEILING_DIRECTORIES=$tmp
 tar -xJpf inputs/uke-unified-boot-proof.tar.xz -C proof
 mkdir check
 tar -xJpf "result/$producer" -C check
 diff -qr shared check
-bash branch/kernel/patches/boot/uke-axion-memory-738/stage.sh proof check
+mkdir overlay
+tar -xJpf "result/$layer.tar.xz" -C overlay
+diff -qr "$layer" "overlay/$layer"
+bash "overlay/$layer/stage.sh" proof check
+grep -Fxq CONFIG_CPUSETS_V1=y proof/boot/image/axion.config
 git -C proof apply --check --whitespace=error-all "$tmp/inputs/uke-shared-proof-order-738.patch"
 grep -q 'Android storage contains a LUKS header' check/boot/initramfs/uke-boot-dispatch.cpp
 
 # Emit the source identity changes separately. Leave the caller's spec untouched.
 pin=$(sha256sum < "result/$producer" | cut -d' ' -f1)
-for value in "$old_pin" "$old_commit"; do
+layer_pin=$(sha256sum < "result/$layer.tar.xz" | cut -d' ' -f1)
+for value in "$old_pin" "$old_commit" "$old_layer"; do
     [[ $(grep -Fc "$value" "inputs/$spec") == 1 ]]
 done
-sed -e "s/$old_pin/$pin/" -e "s/$old_commit/$rev/" "inputs/$spec" > updated.spec
+sed -e "s/$old_pin/$pin/" -e "s/$old_commit/$rev/" -e "s/$old_layer/$layer_pin/" "inputs/$spec" > updated.spec
 diff -u --label "a/SPECS/$spec" --label "b/SPECS/$spec" "inputs/$spec" updated.spec \
     > result/dualboot-inputs.patch || [[ $? == 1 ]]
 git -C inputs apply -p2 --check "$tmp/result/dualboot-inputs.patch"
-(cd result; sha256sum "$recipe" boot-payload.json "$producer" dualboot-inputs.patch > SHA256SUMS)
+(cd result; sha256sum "$recipe" boot-payload.json "$producer" "$layer.tar.xz" dualboot-inputs.patch > SHA256SUMS)
 mv -nT -- result "$dest"
 [[ ! -d result ]]

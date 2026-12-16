@@ -202,9 +202,11 @@ tools/build/prepare-dualboot-inputs.sh RPM_TOPDIR NEW_OUTPUT
 The tool reads committed selector and dispatcher sources from HEAD. It
 checks the original lock, remaps the selector tests to the recipe layout,
 checks the updated lock and rehearses the shared Android compatibility
-patches. It emits replacement inputs for Source5, Source6 and Source643
-and a separate patch to update the producer digest and commit in the
-existing spec. Use the three files and the patch together. The original
+patches. It emits replacement inputs for Source5, Source6, Source643
+and Source647, plus a patch for the existing spec. Use all four files
+and the patch together. Source647 adds `CONFIG_CPUSETS_V1=y` for
+Android 17's `/dev/cpuset` mount and task profiles. Fedora can still
+use the unified cgroup v2 hierarchy. The original
 RPM tree is unchanged. This is source preparation only. It does not
 enable a boot target, change the kernel release or sign an Android image.
 The pinned Axion inputs remain an Android 16 compatibility profile.
