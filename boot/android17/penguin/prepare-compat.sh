@@ -38,6 +38,7 @@ for kind in display audio;do
 done
 rev=f94b92825fe40b51ad03cc000abea3405ed148f4
 git -C "$compat" archive "$rev" libinput | tar xf - -C export/input-compat
+git -C "$compat" show "$rev:libaudioclient/AudioTrack.cpp" >export/input-compat/AudioTrack.cpp
 git -C "$compat" show "$rev:Android.bp" | sed -n '1,6p;404,420p' >export/input-compat/Android.bp
 (cd export/input-compat; sha256sum --strict --quiet -c "$here/input.sha256")
 mv -Tn export "$dest"

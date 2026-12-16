@@ -58,7 +58,7 @@ at vendor/uke/mesa. Keep the Senemos boot source directories together.
 For Qualcomm userspace declarations use only the header directories from
 [the Pineapple module sources](https://github.com/caihong-clo/android_kernel_oneplus_sm8650-modules/tree/ab7f2bf99a6fd0c33a675924088935018c8492d5).
 Use [Lineage compatibility sources](https://github.com/LineageOS/android_hardware_lineage_compat/tree/f94b92825fe40b51ad03cc000abea3405ed148f4)
-for the Wi-Fi Display input ABI. On the PC run the following with
+for the Wi-Fi Display input and AudioTrack ABIs. On the PC run the following with
 both git repositories at those revisions. Copy the three resulting
 directories into vendor/uke next to mesa on the private builder.
 
