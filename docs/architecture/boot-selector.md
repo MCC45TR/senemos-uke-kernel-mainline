@@ -111,6 +111,34 @@ and checks both copies at the end. An explicit resume can continue from
 an exact checkpoint of the same transaction. The host fixture tool
 rehearses the transaction on a regular file.
 
+### Rehearse migration from a Fedora-only root
+
+Use a private x86_64 Linux PC with e2fsprogs, fuse2fs, fusermount3,
+util-linux and jq. Keep an independent, clean and unmounted raw ext4
+backup of the entire Fedora root. Pin its SHA-256 and the separate
+URE setup plan before processing. Select a compact image size in MiB
+that holds the files and filesystem metadata within the planned
+`linux` partition. Allow space for the used blocks, the compact copy
+and at least 8 GiB of additional free space.
+
+```sh
+tools/boot/prepare-fedora-dualboot.sh "$BACKUP" "$BACKUP_SHA256" \
+  "$PLAN" "$PLAN_SHA256" "$COMPACT_MIB" "$NEW_OUTPUT"
+```
+
+The tool reads regular files as an unprivileged account. It prepares
+`linux.ext4` and `copy.json` in a new directory. The copy retains the
+Fedora filesystem UUID, root growth policy, private persist mount and
+existing SELinux labels. It selects the Linux installation profile
+and masks the two userdata-only services. Keep both copies private
+and never attach both to a system resolving this UUID.
+
+This command checks the size of the planned partition. It cannot
+authorize a GPT change, alter the signed installer payload, validate
+the running root classifier or establish backup recoverability.
+Verify an independent restore and the separate Android storage,
+boot state, signed boot chain and recovery before any device change.
+
 The boot builder enables the shared profile when supplied with both
 `UKE_SHARED_ANDROID_FRAGMENT` and `UKE_SHARED_ANDROID_FRAGMENT_SHA256`.
 The latter pins the fragment's `SHA256SUMS` file. The fragment carries the

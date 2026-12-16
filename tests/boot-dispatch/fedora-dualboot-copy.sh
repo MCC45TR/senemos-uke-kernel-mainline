@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Disposable regular files only. No elevated privileges or hardware.
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+here=$(cd -- "$(dirname "$0")" && pwd)
+tool=$here/../../tools/boot/prepare-fedora-dualboot.sh
+[[ $# == 1 ]] || { echo "Usage: $0 PC_DISPATCHER" >&2; exit 2; }
+dispatcher=$(realpath -e "$1")
+tmp=$(mktemp -d)
+trap 'if ! findmnt -rn -o TARGET | grep -F "$tmp/" >/dev/null; then find "$tmp" -depth -delete; fi' EXIT
+cd "$tmp"
+(( $(df -B1 --output=avail . | tail -1) > 12884901888 ))
+digest() { sha256sum < "$1" | cut -d' ' -f1; }
+profile=/var/lib/senemos/installation/profile
+units=/etc/systemd/system
+mkdir -p "root$units" "root/var/lib/senemos/installation" root/home/test
+for unit in uke-install-profile.service uke-root-grow.service; do
+    ln -s /dev/null "root$units/$unit"
+done
+printf 'format=1\nroot=userdata\n' > "root$profile"
+printf '%s\n' 'PARTLABEL=userdata / ext4 defaults,noatime,x-systemd.growfs 0 0' \
+    '# Retain calibration settings.' \
+    'PARTLABEL=persist /mnt/vendor/persist ext4 ro,noload,nodev,nosuid,noexec,context=system_u:object_r:var_lib_t:s0,nofail,x-systemd.device-timeout=10s 0 0' > root/etc/fstab
+chmod 644 root/etc/fstab
+dd if=/dev/urandom of=root/home/test/data bs=1M count=4 status=none
+ln root/home/test/data root/home/test/other
+truncate -s 320M source
+mkfs.ext4 -q -b 4096 -F -L UKE_LINUX -d root source
+{
+    for file in /etc /etc/fstab "$profile" "$units/uke-install-profile.service"; do
+        printf 'sif %s uid 0\nsif %s gid 0\n' "$file" "$file"
+    done
+    printf 'ea_set /etc/fstab security.selinux system_u:object_r:etc_t:s0\n'
+    printf 'ea_set %s security.selinux system_u:object_r:var_lib_t:s0\n' "$profile"
+    printf 'ea_set %s security.selinux system_u:object_r:systemd_unit_file_t:s0\n' "$units/uke-install-profile.service"
+    printf 'ea_set /home/test/data user.test retained\n'
+} > setup
+debugfs -w -f setup source > setup-log 2>&1
+cat > plan <<'JSON'
+{"format":"ure-multiboot-plan","request":{"action":"setup","userdata_filesystem":"f2fs"},
+ "new_rows":[
+  {"role":"userdata","label":"userdata","bytes":68719476736},
+  {"role":"uke_boot_state","label":"uke_boot_state","bytes":4194304},
+  {"role":"linux","label":"linux","bytes":42949672960}]}
+JSON
+pin=$(digest source)
+layout=$(digest plan)
+"$tool" source "$pin" plan "$layout" 192 output
+image=output/linux.ext4
+uuid=$(blkid -p -s UUID -o value source)
+jq -e --arg h "$(digest "$image")" --arg p "$pin" --arg s "$layout" '
+    .scope=="offline-fedora-copy" and .backup_sha256==$p and .image_sha256==$h and
+    .plan_sha256==$s and .linux_partition_bytes==42949672960 and .image_bytes==201326592
+' output/copy.json >/dev/null
+sed "s/^PARTLABEL=userdata/UUID=$uuid/" root/etc/fstab > expected
+verify() {
+    local path=$1
+    debugfs -R 'cat /etc/fstab' "$path" 2>/dev/null | cmp - expected
+    debugfs -R "cat $profile" "$path" 2>/dev/null | cmp - <(printf 'format=1\nroot=linux\n')
+    for name in data other; do
+        debugfs -R "cat /home/test/$name" "$path" 2>/dev/null | cmp - root/home/test/data
+        debugfs -R "stat /home/test/$name" "$path" 2>/dev/null > inode
+        grep -q '^Links: 2 ' inode
+        grep -Fq 'user.test (8) = "retained"' inode
+    done
+}
+verify "$image"
+cp --sparse=always "$image" restored
+# Match the actual minimum Linux partition on a sparse file. Keep the
+# original and restored copies separate throughout the replay.
+truncate -s "$(jq -r .linux_partition_bytes output/copy.json)" restored
+e2fsck -pf restored >/dev/null
+resize2fs restored >/dev/null
+e2fsck -fn restored >/dev/null
+[[ $(dumpe2fs -h restored 2>/dev/null | awk '/^Block count:/ {print $3}') == 10485760 ]]
+verify restored
+bash "$here/android-storage-contract.sh" "$dispatcher" storage
+"$dispatcher" --check-android-storage storage/sys restored storage/userdata storage/metadata
+if "$dispatcher" --check-android-storage storage/sys restored source storage/metadata > failure 2>&1; then exit 1; fi
+grep -Fq 'userdata has an existing Linux filesystem signature' failure
+reject() {
+    if "$tool" "$@" > rejected 2>&1; then echo 'Accepted invalid input' >&2; exit 1; fi
+    [[ ! -e denied && -z $(find . -name 'denied.work.*' -print -quit) ]]
+}
+reject source "$layout" plan "$layout" 192 denied
+reject source "$pin" plan "$pin" 192 denied
+reject source "$pin" plan "$layout" 192 output
+reject source "$pin" plan "$layout" 49152 denied
+ln -s source alias
+reject alias "$pin" plan "$layout" 192 denied
+jq '.new_rows+= [.new_rows[-1]]' plan > duplicate
+reject source "$pin" duplicate "$(digest duplicate)" 192 denied
+jq '.request.action="restore-default"' plan > restore
+reject source "$pin" restore "$(digest restore)" 192 denied
+cp --sparse=always source changed
+debugfs -w -R 'symlink /etc/systemd/system/uke-userdata-accept.service /dev/null' changed >/dev/null 2>&1
+reject changed "$(digest changed)" plan "$layout" 192 denied
+grep -q 'Existing unit override' rejected
+cp --sparse=always source changed
+debugfs -w -R "sif $profile mode 0100666" changed >/dev/null 2>&1
+reject changed "$(digest changed)" plan "$layout" 192 denied
+grep -q 'Unexpected inode' rejected
+cp --sparse=always source changed
+debugfs -w -R 'ea_rm /etc/fstab security.selinux' changed >/dev/null 2>&1
+reject changed "$(digest changed)" plan "$layout" 192 denied
+grep -q 'Missing SELinux label' rejected
+cp --sparse=always source changed
+debugfs -w -R 'ea_set /etc/fstab security.selinux system_u:object_r:unlabeled_t:s0' changed >/dev/null 2>&1
+reject changed "$(digest changed)" plan "$layout" 192 denied
+grep -q 'Unexpected SELinux label' rejected
+cp --sparse=always source changed
+debugfs -w -R 'sif /etc/fstab size 64' changed >/dev/null 2>&1
+reject changed "$(digest changed)" plan "$layout" 192 denied
+grep -q 'Unexpected Fedora mount policy' rejected
+[[ $(digest source) == "$pin" && $(digest "$image") == "$(jq -r .image_sha256 output/copy.json)" ]]
+echo 'PASS Fedora ext4 copy, profile, 40 GiB growth, hardlinks, xattrs, storage dispatch and refusals'
