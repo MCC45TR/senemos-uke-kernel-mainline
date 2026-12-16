@@ -5,9 +5,9 @@ set -Eeuo pipefail
 export LC_ALL=C
 umask 077
 mode=--blank
-case ${1:-} in --signed|--system) mode=$1; shift;; esac
+case ${1:-} in --signed|--system|--policy) mode=$1; shift;; esac
 [[ $# == 8 ]] || {
-    echo "Usage: $0 [--signed|--system] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
+    echo "Usage: $0 [--signed|--system|--policy] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
     exit 2
 }
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -105,13 +105,13 @@ cmp -i "$end" "$image" guest
 sha256sum "$payload" guest launcher > hashes
 logical=(system system_ext system_dlkm vendor vendor_dlkm product odm)
 
-# Generate a fresh disk with F2FS metadata. Only --system imports the
-# pinned ROM system image. The other logical filesystems are fixtures.
+# Generate a fresh disk with F2FS metadata. The two ROM tests import
+# the pinned system image. The other logical filesystems are fixtures.
 make_logical_disk() {
     local part size start file super_mb=64
     local -a lp=() parts=(metadata super)
     if [[ $mode == --signed ]]; then super_mb=128; fi
-    if [[ $mode == --system ]]; then super_mb=1024; fi
+    if [[ $mode == --system || $mode == --policy ]]; then super_mb=1024; fi
     truncate -s "$((super_mb+128))M" logical.raw
     {
         echo 'label: gpt'
@@ -188,6 +188,7 @@ CONFIG
     pid=$!
     for ((n=0; n<600; n++)); do
         if grep -q 'end Kernel panic' "$log"; then break; fi
+        if [[ $name == signed && $mode == --policy ]] && grep -Fq 'init: init second stage started!' "$log"; then break; fi
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.1
     done
@@ -201,7 +202,7 @@ CONFIG
     grep -Fq "init: Loaded 35 modules from /lib/modules/$release" normalized
     sed -n 's@^.*init: Loaded kernel module /lib/modules/[^/]*/\(kernel/.*\.ko\)$@\1.zst@p' normalized | sort > loaded
     grep '^kernel/' "$android/uke-android17.modules" | sort | cmp - loaded
-    if [[ $name != signed || $mode != --system ]]; then
+    if [[ $name != signed || $mode == --signed ]]; then
         grep -Fq "PID: 1 Comm: init Not tainted $release" normalized
         grep -Fq 'end Kernel panic - not syncing: Attempted to kill init! exitcode=0x00007f00' normalized
     fi

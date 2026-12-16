@@ -385,7 +385,14 @@ adapter and Android init must both refuse that handoff.
   setup. The six remaining filesystems are fixtures. The vendor fixture
   carries the paired fstab and omits policy, so the expected final
   event is a guest request to restart into recovery.
+* `--policy` also needs the twelve original files listed in
+  `tests/boot-dispatch/android17-vm-policy.tsv`. Place each file at
+  `$ROM_INPUTS/policy/<path from column 3>`, including empty files.
+  The test checks each digest and the three mapping digests for the
+  precompiled policy. It builds labeled ext4 fixtures and stops when
+  the Android init process enters its second stage with SELinux
+  enforcing. No graphic session or Android services are tested.
 
-These tests end at specific PID 1 failures. They do not qualify the
+These tests use isolated VM signing keys. They do not qualify the
 production selector, the device bootloader or a complete ROM. Never
 include the test entry or any VM disk in deployment inputs.
