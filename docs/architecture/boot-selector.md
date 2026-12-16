@@ -476,9 +476,40 @@ the mapper dependencies and the system DMA heap. Preserve the ROM's
 display density, orientation, taskbar and system decorations.
 
 The product must provide ARM64 Mesa EGL, GLES and Turnip modules
-compatible with minigbm and the installed MSM kernel ABI. Include
-their runtime dependencies in the same build. The AOSP Mesa chip table
-alone does not supply these modules. Run
+compatible with minigbm and the installed MSM kernel ABI. To use the
+optional pinned provider for an arm64-only build, obtain the Linaro
+[vendor archive pinned by Android 17 r2](https://android.googlesource.com/device/linaro/dragonboard/+/refs/tags/android-17.0.0_r2/vendor-package-ver.sh)
+and the extracted `usr/share` directory of the verified
+`uke-gbos-turnip-android-26.3.1-2.fc46` build. Keep these inputs private.
+From the Android source root, prepare an unused destination on the PC.
+
+```sh
+mkdir -p vendor/uke
+device/xiaomi/uke/msm/prepare-mesa.sh "$LINARO_TGZ" "$TURNIP_SHARE" vendor/uke/mesa
+```
+
+Set `UKE_USE_STAGED_MESA := true` before inheriting the fragment. Add
+`device/xiaomi/uke/msm/mesa-sepolicy` to `BOARD_VENDOR_SEPOLICY_DIRS`
+in BoardConfig.mk and reconcile any existing labels for those paths.
+Keep the four Mesa EGL/GLES and Gallium files together. Build the CrOS
+gralloc metadata helper, allocator and mapper from the same minigbm
+source. Exclude other providers of the selected module names. Preserve
+the staged notices and check redistribution terms before distribution.
+
+On the PC, compile `tests/boot-dispatch/android17-mesa.cpp` as an
+arm64 Bionic executable with Android 17 hardware and Vulkan headers,
+`libdl` and `libdl_android`. Run the following with a private system
+and APEX test layout, generated linker configuration and pinned
+graphics and bootctl references.
+
+```sh
+tests/boot-dispatch/android17-mesa.sh "$LINARO_TGZ" "$TURNIP_SHARE" \
+    "$RUNTIME_ROOT" "$ROM_REFS" "$BIONIC_PROBE"
+```
+
+This exercises driver loading in the Android sphal namespace and a
+Vulkan instance without a GPU. Check native buffer import and presentation
+on the target separately. Run
 `tests/boot-dispatch/android17-msm.sh "$ANDROID_SOURCE_ROOT"` on the PC
 against the Android 17 r2 source interfaces. This compares the Make
 selection, HAL declarations, labels and GPU ID. Complete the actual

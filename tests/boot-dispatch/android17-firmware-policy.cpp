@@ -47,4 +47,14 @@ int main(int argc, char** argv) {
     for (auto who : {"u:r:init:s0", "u:r:vendor_init:s0", "u:r:vendor_modprobe:s0"})
         if (!expect(who, display, "system", "firmware_load", false)) return 1;
     std::puts("PASS Android kernel display firmware access and isolation");
+    constexpr auto hal = "u:object_r:same_process_hal_file:s0";
+    for (auto domain : {"u:r:surfaceflinger:s0", "u:r:untrusted_app:s0", "u:r:system_server:s0",
+                        "u:r:platform_app:s0", "u:r:system_app:s0", "u:r:hal_graphics_composer_default:s0",
+                        "u:r:hal_graphics_allocator_default:s0"}) {
+        for (auto op : {"getattr", "open", "read", "map", "execute"})
+            if (!expect(domain, hal, "file", op, true)) return 1;
+        for (auto op : {"create", "write", "unlink", "append", "execute_no_trans"})
+            if (!expect(domain, hal, "file", op, false)) return 1;
+    }
+    std::puts("PASS Android same-process HAL loading and write restrictions");
 }

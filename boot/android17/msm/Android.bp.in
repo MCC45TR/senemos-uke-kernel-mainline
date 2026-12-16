@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT
+// Stage under vendor/uke/mesa only for the opt-in arm64 product.
+soong_namespace {}
+
+license {
+    name: "uke_mesa_notices",
+    license_kinds: [
+        "SPDX-license-identifier-MIT",
+        "SPDX-license-identifier-Apache-2.0",
+        "SPDX-license-identifier-Zlib",
+    ],
+    license_text: [
+        "LICENSE",
+        "turnip/LICENSE",
+        "turnip/NOTICE",
+        "turnip/LIBDRM-LICENSE",
+        "turnip/license.rst",
+    ],
+}
+
+cc_defaults {
+    name: "uke_mesa_base",
+    vendor: true,
+    compile_multilib: "64",
+    stl: "none",
+    strip: { none: true },
+}
+
+cc_prebuilt_library_shared {
+    name: "libgallium_dri",
+    licenses: ["uke_mesa_notices"],
+    defaults: ["uke_mesa_base"],
+    arch: { arm64: { srcs: ["lib64/libgallium_dri.so"] } },
+    shared_libs: ["libdrm", "liblog", "libcutils", "libz", "libc++", "libsync"],
+}
+
+// Android discovers these drivers by filename. Their upstream SONAMEs
+// differ from those names. prepare-mesa.sh checks the exact input hashes,
+// SONAMEs, dependencies, architecture and segment alignment before staging.
+cc_defaults {
+    name: "uke_mesa_driver",
+    defaults: ["uke_mesa_base"],
+    check_elf_files: false,
+}
+
+cc_prebuilt_library_shared {
+    name: "libEGL_mesa",
+    licenses: ["uke_mesa_notices"],
+    defaults: ["uke_mesa_driver"],
+    relative_install_path: "egl",
+    arch: { arm64: { srcs: ["lib64/egl/libEGL_mesa.so"] } },
+    shared_libs: [
+        "libdrm", "liblog", "libcutils", "libc++", "libnativewindow",
+        "libsync", "libhardware", "libui", "libgallium_dri",
+    ],
+}
+
+cc_prebuilt_library_shared {
+    name: "libGLESv1_CM_mesa",
+    licenses: ["uke_mesa_notices"],
+    defaults: ["uke_mesa_driver"],
+    relative_install_path: "egl",
+    arch: { arm64: { srcs: ["lib64/egl/libGLESv1_CM_mesa.so"] } },
+    shared_libs: ["libgallium_dri"],
+    system_shared_libs: ["libc"],
+}
+
+cc_prebuilt_library_shared {
+    name: "libGLESv2_mesa",
+    licenses: ["uke_mesa_notices"],
+    defaults: ["uke_mesa_driver"],
+    relative_install_path: "egl",
+    arch: { arm64: { srcs: ["lib64/egl/libGLESv2_mesa.so"] } },
+    shared_libs: ["libgallium_dri"],
+    system_shared_libs: ["libc"],
+}
+
+cc_prebuilt_library_shared {
+    name: "vulkan.freedreno",
+    licenses: ["uke_mesa_notices"],
+    defaults: ["uke_mesa_driver"],
+    relative_install_path: "hw",
+    arch: { arm64: { srcs: ["lib64/hw/vulkan.freedreno.so"] } },
+    shared_libs: ["libhardware", "liblog", "libnativewindow", "libsync"],
+}
