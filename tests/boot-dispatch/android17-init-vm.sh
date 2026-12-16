@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Negative tests with the actual API 37 init. No host device or ROM partition.
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+[[ $# == 8 ]] || {
+    echo "Usage: $0 INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
+    exit 2
+}
+repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
+android=$repo/boot/initramfs/android
+profile=$android/evolutionx-uke-20260821.json
+inputs=$(realpath -e -- "$1")
+tree=$(realpath -e -- "$2")
+core=$(realpath -e -- "$3")
+gen=$(realpath -e -- "$4")
+inspector=$(realpath -e -- "$5")
+adapter=$(realpath -e -- "$6")
+launcher=$(realpath -e -- "$7")
+qemu=$(command -v "${QEMU_SYSTEM_AARCH64:-qemu-system-aarch64}")
+mkdir -- "$8"
+logs=$(realpath -e -- "$8")
+release=7.3.8-38-unstable
+modules=$core/usr/lib/modules/$release
+map=$modules/System.map
+image=$modules/vmlinuz
+inventory=$core/usr/lib/senemos/kernel-updates/$release/modules.sha256
+cert=$core/usr/share/senemos/uke/$release/module-signing.x509
+digest() { sha256sum < "$1" |cut -d' ' -f1; }
+check() { [[ -f $1 && ! -L $1 && $(digest "$1") == "$2" ]] || { echo "Wrong input: $1" >&2; exit 1; }; }
+verify_kernel() {
+    check "$image" 349d93cdf7b6dfcbfd8b47648582fc7b25c4677078362a6bfbe6006e568aa5e2
+    check "$map" ec891a760642210fe2dc805ed0d9e02b5cdf0cf044ece319713cc65804ec2038
+    check "$modules/config" 15167b6c54f421c4a3a625d044e44e96a047e9d7fb4e2e49fdca8ee5f7f12ae4
+    check "$inventory" d897214586bcab971314a8b42ced5d7df17db4544bc02cf165d299d46a4d700e
+    check "$cert" 573b6797f0ab4772de7546e32acb4c33160e5871e55e4d2186dac096f3ad5999
+}
+verify_kernel
+[[ $(stat -f -c %T /dev/shm) == tmpfs && $(df --output=avail -B1 /dev/shm |tail -1) -gt 536870912 ]]
+work=$(mktemp -d /dev/shm/uke-init-vm.XXXXXXXX)
+pid=
+stop() {
+    if [[ -n $pid ]]; then
+        kill "$pid" 2>/dev/null || :
+        wait "$pid" 2>/dev/null || :
+        pid=
+    fi
+}
+cleanup() { stop; find "$work" -depth -delete; }
+trap cleanup EXIT
+cd "$work"
+# Production AVB admission is not exercised in this guest. Require the
+# independent offline inspection before accepting that exact initramfs.
+bash "$android/prepare-android17-fragment.sh" --inspect "$profile" "$(digest "$profile")" "$inputs" \
+    "$tree" "$core" "$release" "$gen" "$inspector" "$adapter" "$work/receipt"
+receipt=$work/receipt/android-ramdisk.json
+jq -e '.android_api==37 and .evidence_class=="inspection" and .avb_root_flags==3 and
+    .avb_system_flags==0 and (.first_stage_module_names|length==35)' "$receipt" >/dev/null
+bash "$android/prepare-first-stage.sh" generic-init-boot "$inspector" "$inputs/init_boot.img" \
+    "$(jq -er .init_boot_sha256 "$receipt")" "$work/generic"
+bash "$android/android17-storage.sh" first-stage "$profile" "$(digest "$profile")" "$inputs" "$work/early"
+bash "$android/prepare-first-stage-modules.sh" "$tree" "$tree/native-profile/tests/kernel-module-signatures-contract.sh" \
+    "$modules" "$inventory" "$cert" "$receipt" "$android/uke-android17.modules" "$work/modules"
+bash "$android/assemble-first-stage.sh" "$gen" "$inspector" "$work/generic/first-stage.cpio.gz" \
+    "$(jq -er .payload_sha256 generic/android-ramdisk.json)" "$work/early/first_stage_ramdisk/fstab.qcom" \
+    "$(jq -er .fstab_sha256 "$receipt")" "$work/modules" "$release" "$work/android"
+payload=android/first-stage.cpio.gz
+check "$payload" "$(jq -er .payload_sha256 "$receipt")"
+check "$payload" 168bce59e523530fb55724cacfde1cc74aaa894f7c97033921aab8a4b2c6737d
+# Only the VM's in-memory copy receives the test archive. The release
+# kernel has a fixed rdinit path and ignores external ramdisk contents.
+cp -- "$launcher" launcher
+cat > list <<'LIST'
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+dir /usr 0755 0 0
+dir /usr/lib 0755 0 0
+dir /usr/lib/systemd 0755 0 0
+file /usr/lib/systemd/systemd launcher 0755 0 0
+LIST
+"$gen" -t 0 list | gzip -n -9 > bootstrap.gz
+cat "$payload" bootstrap.gz > ramdisk
+symbol() { awk -v sym="$1" '$3==sym {print "0x"$1}' "$map"; }
+base=$(symbol _text)
+start=$(symbol __initramfs_start)
+size_at=$(symbol __initramfs_size)
+offset=$((start-base))
+length=$(od -An -tu8 -j "$((size_at-base))" -N8 "$image" |tr -d ' ')
+end=$((offset+length))
+(( offset > 0 && length > $(stat -c%s ramdisk) && end <= size_at-base && size_at-base-end < 8 ))
+truncate -s "$length" ramdisk
+cp -- "$image" guest
+dd if=ramdisk of=guest bs=1M seek="$offset" oflag=seek_bytes conv=notrunc status=none
+cmp -n "$offset" "$image" guest
+cmp -i "$end" "$image" guest
+sha256sum "$payload" guest launcher > hashes
+logical=(system system_ext system_dlkm vendor vendor_dlkm product odm)
+
+# No partition content comes from a real disk. Construct F2FS metadata
+# and an empty dynamic partition layout. In particular, both AVB images
+# are blank, so a successful /system mount would be a test failure.
+make_logical_disk() {
+    local part size start file
+    local -a lp=()
+    truncate -s 192M logical.raw
+    {
+        echo 'label: gpt'
+        for part in boot_a dtbo_a init_boot_a metadata recovery_a super vbmeta_a vbmeta_system_a vendor_boot_a; do
+            case $part in metadata|super) size=64;; *) size=4;; esac
+            printf 'size=%sM, name="%s"\n' "$size" "$part"
+        done
+    } | sfdisk -q --no-reread --no-tell-kernel logical.raw
+    sfdisk -J logical.raw > table
+    truncate -s 64M metadata.test
+    mkfs.f2fs -q -f metadata.test
+    for part in "${logical[@]}"; do lp+=(-p "${part}_a:readonly:4194304"); done
+    lpmake -F --virtual-ab -d 67108864 -m 65536 -s 3 "${lp[@]}" -o super.test
+    for part in metadata super; do
+        file=$part.test
+        start=$(jq -er --arg p "$part" '.partitiontable|select(.sectorsize==512)|.partitions[]|
+            select(.name==$p and .size==131072)|.start' table)
+        [[ $(stat -c%s "$file") == 67108864 ]]
+        dd if="$file" of=logical.raw bs=1M seek=$((start*512)) oflag=seek_bytes conv=notrunc status=none
+    done
+    sha256sum logical.raw > disk.sha256
+}
+
+guest_test() {
+    local name=$1 slot=$2 missing=$3 log=$logs/$1.log
+    local -a disk=()
+    cat > args <<CONFIG
+uke.vm_test = "isolated-android17"
+kernel.printk.devkmsg = "on"
+androidboot.hardware = "qcom"
+androidboot.slot_suffix = "_$slot"
+androidboot.fstab_suffix = "qcom"
+CONFIG
+    if [[ $name == logical ]]; then
+        make_logical_disk
+        # Capture the bus reported by the previous synthetic guest. This
+        # virtio controller has no UFS/SCSI ancestor for Android's UUID path.
+        local controller
+        controller=$(sed -nE 's@^vm-init: virtual disk \.\./\.\./devices/platform/([a-f0-9]+\.virtio_mmio)/virtio[0-9]+/block/vda.*@\1@p' "$logs/missing-super.log")
+        [[ $controller =~ ^[a-f0-9]+\.virtio_mmio$ ]]
+        printf 'androidboot.boot_devices = "%s"\n' "$controller" >> args
+        disk=(-drive if=none,id=empty,format=raw,snapshot=on,file=logical.raw -device virtio-blk-device,drive=empty)
+    elif [[ $name != diskless ]]; then
+        local part uuid
+        truncate -s 96M synthetic.raw
+        {
+            echo 'label: gpt'
+            for part in boot dtbo init_boot metadata recovery vbmeta vbmeta_system vendor_boot; do
+                if [[ $part != metadata ]]; then part+=_$slot; fi
+                printf 'size=4M, name="%s"\n' "$part"
+            done
+        } | sfdisk -q --no-reread --no-tell-kernel synthetic.raw
+        uuid=$(sfdisk --part-uuid synthetic.raw 1)
+        printf 'androidboot.boot_part_uuid = "%s"\n' "${uuid,,}" >> args
+        sha256sum synthetic.raw > disk.sha256
+        disk=(-drive if=none,id=empty,format=raw,readonly=on,file=synthetic.raw -device virtio-blk-device,drive=empty)
+    fi
+    : > config
+    bootconfig -a args config >/dev/null
+    (ulimit -f 4096; export TMPDIR="$work"; exec timeout -k 3 65 "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1536M -accel tcg \
+        -nodefaults -nic none -no-reboot -display none -monitor none -serial stdio \
+        -kernel guest -initrd config "${disk[@]}") > "$log" 2>&1 &
+    pid=$!
+    for ((n=0; n<600; n++)); do
+        if grep -q 'end Kernel panic' "$log"; then break; fi
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    stop
+    if [[ $name != diskless ]]; then sha256sum -c disk.sha256; fi
+    sha256sum --quiet -c hashes
+    tr -d '\r' < "$log" > normalized
+    grep -Fxq "vm-init: kernel $release, executing /init as PID 1" normalized
+    grep -Fq 'init: init first stage started!' normalized
+    grep -Fq "init: Release specific kernel module dir $release found" normalized
+    grep -Fq "init: Loaded 35 modules from /lib/modules/$release" normalized
+    sed -n 's@^.*init: Loaded kernel module /lib/modules/[^/]*/\(kernel/.*\.ko\)$@\1.zst@p' normalized | sort > loaded
+    grep '^kernel/' "$android/uke-android17.modules" | sort | cmp - loaded
+    grep -Fq "PID: 1 Comm: init Not tainted $release" normalized
+    grep -Fq 'end Kernel panic - not syncing: Attempted to kill init! exitcode=0x00007f00' normalized
+    if [[ $name == logical ]]; then
+        grep -Fq 'target=/metadata,type=f2fs)=0: Success' normalized
+        for part in "${logical[@]}"; do
+            grep -Fq "Created logical partition ${part}_a on device /dev/block/dm-" normalized
+        done
+        grep -Fq 'avb_slot_verify failed' normalized
+        grep -Fq "Failed to setup verity for '/system'" normalized
+        grep -Fq 'Failed to mount /system' normalized
+        echo 'logical: F2FS metadata mounted, seven logical devices created, blank AVB rejected'
+    else
+        [[ $(sed -n 's/^.*partition(s) not found after polling timeout: //p' normalized) == "$missing" ]]
+        grep -Fq 'init: Failed to create devices required for first stage mount' normalized
+        printf '%s: Android init PID 1 stopped as expected, missing %s\n' "$name" "$missing"
+    fi
+}
+guest_test diskless a 'boot_a, dtbo_a, init_boot_a, metadata, recovery_a, super, vbmeta_a, vbmeta_system_a, vendor_boot_a'
+guest_test missing-super b super
+guest_test logical a ''
+verify_kernel
+cp hashes "$logs/guest-digests"

@@ -154,6 +154,13 @@ while Fedora retains the same root selection. Bootconfig remains
 available through its normal kernel interface, and the adapter compares
 any slot suffix supplied by both sources.
 
+Before advertising Android, the adapter requires the active slot's
+`boot`, `dtbo`, `init_boot`, `recovery`, `vendor_boot`, `vbmeta` and
+`vbmeta_system` partitions on Uke UFS. If the bootloader supplies
+`androidboot.boot_part_uuid`, it must uniquely match the active
+`boot` partition's lowercase Linux PARTUUID. The legacy platform
+device handoff remains available when no UUID was supplied.
+
 ## Shared kernel updates
 
 Registration assigns an installation epoch. Two additional 4096-byte records at offsets 2 MiB and 3 MiB in the same partition store the update journal for that epoch. The journal binds each cohort to its physical slot, exact kernel release, full boot image SHA-256 and signed cohort receipt SHA-256.
@@ -326,3 +333,27 @@ Use `UKE_SHARED_ANDROID_FRAGMENT` and `UKE_SHARED_ANDROID_FRAGMENT_SHA256`
 (the digest of `fragment/SHA256SUMS`) together in the matching existing
 boot recipe. Do not combine a prebuilt fragment with the Axion source
 producer or a different module build.
+
+### ARM64 first-stage regression
+
+Use `tests/boot-dispatch/android17-init-vm.sh` on an isolated development
+PC. This test accepts the pinned 7.3.8-38 core tree and the original Uke
+API 37 inputs described above. It also needs the unmodified vmlinuz,
+System.map and config from that core, bootconfig, e2fsprogs, f2fs-tools,
+lpmake, sfdisk, QEMU system emulation for ARM64 and a private tmpfs.
+Build the test entry with a static AArch64 C++ toolchain.
+
+```sh
+"$ARM64_CXX" -std=c++20 -O2 -static -s tests/boot-dispatch/android17-vm-init.cpp -o "$VM_INIT"
+bash tests/boot-dispatch/android17-init-vm.sh "$ROM_INPUTS" "$TREE" "$CORE_ROOT" \
+  "$GEN_INIT_CPIO" "$INSPECTOR" "$ARM64_ADAPTER" "$VM_INIT" "$NEW_LOGS"
+```
+
+The guest launcher occupies the fixed rdinit path in a temporary test
+archive and executes Android init as PID 1. No display manager, Fedora
+root, physical storage or network is attached. The test checks module
+loading, missing partitions on slots A and B, and rejection of blank
+AVB inputs after mapping seven empty logical partitions. An intentional
+PID 1 exit ends each guest. A passing run proves those specific failures.
+The test exercises neither the production selector nor a signed ROM boot.
+Keep the test entry out of deployment inputs.
