@@ -4,6 +4,7 @@ ConditionFirmware=device-tree-compatible(xiaomi,uke)
 ConditionPathExists=!/run/uke-offline-charge
 ConditionKernelCommandLine=|root=PARTLABEL=userdata
 ConditionKernelCommandLine=|root=PARTLABEL=linux
+ConditionKernelCommandLine=|senemos.boot=unified-v1
 After=local-fs.target
 
 [Service]

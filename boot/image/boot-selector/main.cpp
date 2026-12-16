@@ -176,6 +176,9 @@ std::string fedora_root_partuuid() {
         throw std::runtime_error("Fedora root is outside the Uke physical UFS partitions");
     const auto label = partition_property(read_bounded(node / "uevent"), "PARTNAME");
     if (label != "userdata" && label != "linux") throw std::runtime_error("Unexpected Fedora root partition label");
+    if (!fedora_observation_matches(read_bounded("/proc/cmdline"), label,
+                                    "/usr/libexec/senemos-uke/uke-install-profile"))
+        throw std::runtime_error("Cannot confirm the running Fedora root selection");
     const auto uuid = partition_property(read_bounded("/run/udev/data/b" + number), "E:ID_PART_ENTRY_UUID");
     parse_id(uuid);
     struct stat info{};

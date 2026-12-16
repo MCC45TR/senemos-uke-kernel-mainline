@@ -149,10 +149,13 @@ root-owned file with mode 0600. It never replaces a previous report.
 The report carries the selection fields and `root_filesystem`,
 `root_device` (decimal major and minor) and `slot_suffix`.
 
-Consumers must verify the running release, slot, root mount and UFS
-partition independently. A missing or inconsistent report must not
-authorize an update. Existing consumers that require a kernel
-`root=PARTLABEL=linux` argument need separate unified boot support.
+On unified boots the installed Fedora observation service calls
+`uke-install-profile check` from Uke Control 3.83.0 or later.
+It requires a successful Linux result and verifies the mounted
+partition identity before recording a successful Fedora boot.
+Legacy boots still use their explicit PARTLABEL selector.
+The report alone never authorizes a slot write or replaces the
+shared boot registration.
 
 The boot builder enables the shared profile when supplied with both
 `UKE_SHARED_ANDROID_FRAGMENT` and `UKE_SHARED_ANDROID_FRAGMENT_SHA256`.

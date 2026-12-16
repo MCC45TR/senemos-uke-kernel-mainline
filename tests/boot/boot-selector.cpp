@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <cstdlib>
+#include <fstream>
 #include <string>
 
 using namespace uke::boot_selector;
@@ -54,8 +55,34 @@ void touch_test() {
     assert(menu_keys("pmic_resin") && menu_keys("gpio-keys") && !menu_keys("USB Keyboard"));
 }
 
+void observation_test(const std::string &directory) {
+    const auto helper = directory + "/check-profile";
+    const auto file = helper.c_str();
+    const std::string unified = "rdinit=/init senemos.boot=unified-v1 androidboot.slot_suffix=_b";
+    assert(fedora_observation_matches("root=PARTLABEL=linux rw", "linux", file));
+    assert(fedora_observation_matches("root=PARTLABEL=userdata", "userdata", file));
+    assert(!fedora_observation_matches("root=PARTLABEL=userdata", "linux", file));
+    assert(!fedora_observation_matches("root=PARTLABEL=linux root=PARTLABEL=linux", "linux", file));
+    assert(!fedora_observation_matches(unified, "linux", file));
+    const auto response = [&](const char *output) {
+        std::ofstream(helper) << "#!/bin/sh\n[ \"$#:$1\" = 1:check ] || exit 1\n" << output << '\n';
+        assert(chmod(file, 0700) == 0);
+    };
+    response("echo linux");
+    assert(fedora_observation_matches(unified, "linux", file));
+    assert(!fedora_observation_matches(unified, "userdata", file));
+    assert(!fedora_observation_matches(unified + " root=PARTLABEL=linux", "linux", file));
+    assert(!fedora_observation_matches(unified + " senemos.boot=shared-v1", "linux", file));
+    for (const auto result : {"echo userdata", "echo linux; exit 1", "echo linux; echo linux", "printf linux",
+                              "exec yes linux"}) {
+        response(result);
+        assert(!fedora_observation_matches(unified, "linux", file));
+    }
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
+    observation_test(argv[1]);
     touch_test();
     State state;
     state.installation[0] = 5;
