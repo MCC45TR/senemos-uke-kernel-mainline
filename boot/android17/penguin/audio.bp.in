@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: MIT
+cc_library_headers {
+    name: "qti_audio_kernel_uapi",
+    export_include_dirs: ["include"],
+    vendor: true,
+    recovery_available: true,
+}

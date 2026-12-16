@@ -31,7 +31,7 @@ fi
 cmp "$extra" "$here/pineapple.xml"
 [[ $(find .repo/local_manifests -maxdepth 1 -name '*.xml' |wc -l) == 2 ]]
 mapfile -t projects < <(sed -n 's/.*path="\([^"]*\)".*revision="\([a-f0-9]\{40\}\)".*/\1 \2/p' .repo/local_manifests/{uke,pineapple}.xml |grep -v '^device/xiaomi/uke-kernel ')
-[[ ${#projects[@]} == 13 ]]
+[[ ${#projects[@]} == 14 ]]
 if [[ $1 == device ]];then
     repo sync --no-manifest-update --no-tags -c --no-clone-bundle --retry-fetches=4 --optimized-fetch -j3 "${projects[@]%% *}"
 elif [[ $1 != check && $1 != build ]];then exit 2;fi
@@ -42,6 +42,11 @@ for project in "${projects[@]}";do
 done
 [[ ! -e device/xiaomi/uke-kernel && ! -L device/xiaomi/uke-kernel ]]
 bash "$here/stage.sh"
+cmp "$here/display.bp.in" vendor/uke/display-uapi/Android.bp
+(cd vendor/uke/display-uapi/include;sha256sum --strict --quiet -c "$here/display.sha256")
+cmp "$here/audio.bp.in" vendor/uke/audio-uapi/Android.bp
+(cd vendor/uke/audio-uapi/include;sha256sum --strict --quiet -c "$here/audio.sha256")
+(cd vendor/uke/input-compat;sha256sum --strict --quiet -c "$here/input.sha256")
 bash "$lineage/storage.sh"
 cmp "$lineage/../msm/Android.bp.in" vendor/uke/mesa/Android.bp
 (cd vendor/uke/mesa;sha256sum --strict --quiet -c "$lineage/../msm/mesa.sha256")
@@ -52,11 +57,15 @@ repo manifest --no-local-manifests -r | cmp "$resolved" -
 [[ $(xmllint --nonet --xpath 'count(/manifest/project)' "$resolved") == 1113 ]]
 (( $(df -B1 --output=avail . |tail -1) >= 250000000000 ))
 [[ -z ${OUT_DIR:-} && -z ${OUT_DIR_COMMON_BASE:-} ]]
-export OUT_DIR=$PWD/out/uke-penguin
+export OUT_DIR=out/uke-penguin
 export TARGET_PRODUCT=aospa_uke_senemos TARGET_RELEASE=cp2a TARGET_BUILD_VARIANT=userdebug
 export TARGET_BUILD_TYPE=release SKIP_KERNEL_BUILD=true
 # Use the local Ninja executor on standalone Linux build hosts.
 export SOONG_NINJA=ninja
+# Mirror vendor/qcom/sdclang/config/vendorsetup.sh without sourcing it.
+export SDCLANG_CONFIG=$PWD/vendor/qcom/sdclang/config/SnapdragonClang.json
+export SDCLANG_AE_CONFIG=$SDCLANG_CONFIG
+echo "4c78171e54254ee3905f278349d0b9c7f283830f90141a48f9cedf8eac5796a6  $SDCLANG_CONFIG" | sha256sum --strict -c -
 unset INLINE_KERNEL_BUILDING TARGET_BUILD_APPS TARGET_BUILD_UNBUNDLED TARGET_PREBUILT_KERNEL
 # Kati locates a single BoardConfig.mk by device. Temporarily substitute
 # the reviewed board in this dedicated checkout and restore on every exit.
@@ -67,36 +76,79 @@ overlay=device/uke/penguin/board.mk
 # Drop just that fallback in this checkout for the duration of the build.
 base=build/make/target/product/base_vendor.mk
 [[ -f $base && ! -L $base ]]
-echo "4c50d88bf3e5b616383bc8a6b43dfe4fc909ed1139f2d6abb53463bbb9125529  $base" | sha256sum --strict -c -
+# PenguinOS exports display, platform and data libraries globally.
+# Only WLAN needs an explicit import at its new location.
+sha256sum --strict --quiet -c - <<'SUM'
+5182a79b6237427c276e92c1e6d42551baa6e4e77562f40dfb1d26628d0a9e31  vendor/xiaomi/uke/Android.bp
+2b1964293f05e8be7180e38809666b791022148eadcfc4a47315f6cd036c4b5d  vendor/xiaomi/sm8635-common/Android.bp
+4c50d88bf3e5b616383bc8a6b43dfe4fc909ed1139f2d6abb53463bbb9125529  build/make/target/product/base_vendor.mk
+281104d4cd77fe4bf7b28454c917048dbe71b109aecc82cd172cfaa15a86e694  vendor/xiaomi/sm8635-common/sm8635-common-vendor.mk
+a1626bfb4449224e39b53c2331f2b14df5cfe3459d7436f760c249ae684246ad  hardware/qcom/wlan/qcwcn/wpa_supplicant_8_lib/Android.mk
+SUM
+targets=("$board" "$base" vendor/xiaomi/{uke,sm8635-common}/Android.bp vendor/xiaomi/sm8635-common/sm8635-common-vendor.mk
+         hardware/qcom/wlan/qcwcn/wpa_supplicant_8_lib/Android.mk)
 save=$(mktemp -d .repo/uke-board.XXXXXXXX)
-cp -p "$board" "$save/board"
-cp -p "$base" "$save/base"
-sed '/^    gralloc\.default \\$/d' "$base" >"$save/filtered"
-! grep -Fq gralloc.default "$save/filtered" || die "Unrecognized vendor package list"
-restore_file(){
-    local target=$1 original=$2 replacement=$3
-    if cmp -s "$target" "$replacement"; then
-        mv -fT "$original" "$target"
-    elif cmp -s "$target" "$original"; then
-        rm "$original"
-    else
-        echo "Unexpected change to $target. Original retained in $save" >&2
-        return 1
-    fi
-}
 restore(){
-    local failed=0
-    restore_file "$board" "$save/board" "$overlay" || failed=1
-    restore_file "$base" "$save/base" "$save/filtered" || failed=1
+    local failed=0 n path
+    for n in "${!targets[@]}"; do
+        path=${targets[n]}
+        [[ -e $save/$n.orig ]] || continue
+        if cmp -s "$path" "$save/$n.orig"; then
+            rm "$save/$n.orig"
+        elif cmp -s "$path" "$save/$n.next"; then
+            mv -fT "$save/$n.orig" "$path" || failed=1
+        else
+            echo "Unexpected change to $path. Original retained in $save" >&2
+            failed=1
+        fi
+    done
     (( failed == 0 )) || exit 1
-    rm -f "$save/filtered" "$save/new" "$save/vendor"
+    rm -f "$save"/*.next "$save/new" "$save/paths"
     rmdir "$save"
 }
 trap restore EXIT
-cp "$overlay" "$save/new"
-cp "$save/filtered" "$save/vendor"
-mv -fT "$save/new" "$board"
-mv -fT "$save/vendor" "$base"
+printf '%s\n' "${targets[@]}" > "$save/paths"
+cp "$overlay" "$save/0.next"
+sed '/^    gralloc\.default \\$/d' "$base" >"$save/1.next"
+! grep -Fq gralloc.default "$save/1.next" || die "Unrecognized vendor package list"
+for n in 2 3; do
+    sed -e '/^        "hardware\/qcom-caf\/sm8650",$/d' \
+        -e 's|^        "hardware/qcom-caf/wlan",$|        "hardware/qcom/wlan/qcwcn",|' \
+        -e '/^        "vendor\/qcom\/opensource\/commonsys\(-intf\)\?\/display",$/d' \
+        -e '/^        "vendor\/qcom\/opensource\/dataservices",$/d' \
+        "${targets[n]}" > "$save/$n.next"
+done
+# Preserve both system and Xiaomi copies with distinct module names
+# and the original ELF names expected by proprietary clients.
+cp "${targets[4]}" "$save/4.next"
+for lib in vendor.qti.hardware.fm@1.0 libonnxruntime;do
+    escaped=${lib//./[.]}
+    sed -i -e "s/\"$escaped\",/\"$lib.uke\",/" \
+        -e "/^    name: \"$escaped[.]uke\",$/a\\    stem: \"$lib\"," "$save/3.next"
+    sed -i "s/^    $escaped /    $lib.uke /" "$save/4.next"
+    grep -Fxq "    stem: \"$lib\"," "$save/3.next"
+    grep -Fq "    $lib.uke " "$save/4.next"
+done
+# The matching Android.bp already exports the same six sources.
+# Omit only the duplicate Make definition for this target.
+sed -n '1,15p' "${targets[5]}" > "$save/5.next"
+echo '# lib_driver_cmd_qcwcn comes from Android.bp.' >> "$save/5.next"
+cache=.repo/uke-penguin-overlay
+[[ ! -L $cache ]]
+mkdir -p "$cache"
+for n in "${!targets[@]}";do
+    path=${targets[n]}
+    [[ -f $path && ! -L $path && -s $save/$n.next ]]
+    cp -p "$path" "$save/$n.orig"
+    # Preserve timestamps for unchanged generated sources across retries.
+    if ! cmp -s "$save/$n.next" "$cache/$n";then
+        cp "$save/$n.next" "$save/new"
+        mv -fT "$save/new" "$cache/$n"
+    fi
+    [[ -f $cache/$n && ! -L $cache/$n ]]
+    cp -p "$cache/$n" "$save/new"
+    mv -fT "$save/new" "$path"
+done
 soong=build/soong/soong_ui.bash
 verify=(bash "$lineage/verify-product.sh" --penguin)
 vars=$("${verify[@]}" --vars)

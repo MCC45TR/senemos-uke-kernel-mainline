@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: MIT
+// Header-only userspace ABI. MSM KMS stays the runtime display driver.
+cc_library_headers {
+    name: "qti_display_kernel_headers",
+    export_include_dirs: ["include"],
+    vendor: true,
+    recovery_available: true,
+}

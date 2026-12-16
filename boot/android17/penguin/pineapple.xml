@@ -13,4 +13,6 @@
   <project path="vendor/qcom/opensource/audioreach-graphservices" name="AOSPA/android_vendor_qcom_opensource_audioreach-graphservices" remote="aospa" revision="8b30b7b02b6e0aa77b0a2795e5ba876ef7c17dce" upstream="refs/heads/calcite-8650" />
   <project path="vendor/qcom/opensource/pal" name="AOSPA/android_vendor_qcom_opensource_arpal-lx" remote="aospa" revision="802a35fc02ee7a0fa8023cbf14edadf077438e5b" upstream="refs/heads/calcite-8650" />
   <project path="vendor/qcom/opensource/audio-hal/st-hal-ar" name="AOSPA/android_vendor_qcom_opensource_audio-hal_st-hal-ar" remote="aospa" revision="1e5357da99c4080a9369ee55a4641a460b45b077" upstream="refs/heads/calcite-8650" />
+  <!-- Userspace UAPI definitions only. No kernel platform or device modules. -->
+  <project path="kernel/qcom-headers" name="AOSPA/android_kernel_qcom-headers" remote="aospa" revision="d29c9ef00225941d555fa1c30df96991d7d7cd10" upstream="refs/heads/calcite" />
 </manifest>

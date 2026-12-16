@@ -22,6 +22,7 @@ sed -e 's|device/uke/senemos/common.mk|device/uke/penguin/common.mk|' \
 sed -e '/^$(call inherit-product, hardware\/qcom-caf\/common\/common.mk)$/d' \
     -e 's|hardware/qcom-caf/sm8650/audio/primary-hal|vendor/qcom/opensource/audio-hal/primary-hal|' \
     -e '/^# Lineage Health$/,/^    vendor.lineage.health-service.default$/d' \
+    -e '/^    LineageSDKCommon /d' \
     device/uke/senemos/common.mk >"$tmp/common.mk"
 sed -e '/^include vendor\/lineage\/config\/BoardConfigReservedSize.mk$/d' \
     -e '/hardware\/qcom-caf\/common\/vendor_framework_compatibility_matrix.xml/d' \
@@ -42,6 +43,16 @@ include vendor/xiaomi/uke/BoardConfigVendor.mk
 include device/uke/penguin/board-extra.mk
 MK
 sed 's/lineage_uke_senemos/aospa_uke_senemos/g' "$linux/BoardConfigExtra.mk" >"$tmp/board-extra.mk"
+cat >"$tmp/Android.bp" <<'BP'
+// SPDX-License-Identifier: MIT
+install_symlink {
+    name: "CneApp.libvndfwk_detect_jni.qti_vendor_symlink",
+    vendor: true,
+    installed_location: "app/CneApp/lib/arm64/libvndfwk_detect_jni.qti_vendor.so",
+    symlink_target: "/vendor/lib64/libvndfwk_detect_jni.qti_vendor.so",
+    required: ["libvndfwk_detect_jni.qti_vendor"],
+}
+BP
 cat >"$tmp/AndroidProducts.mk" <<'MK'
 PRODUCT_MAKEFILES := $(LOCAL_DIR)/aospa_uke_senemos.mk
 MK
@@ -53,6 +64,12 @@ TARGET_USES_KERNEL_PLATFORM := false
 TARGET_IS_TABLET := true
 TARGET_NO_TELEPHONY := true
 TARGET_DISABLES_GMS := true
+# The Wi-Fi tablet does not select Xiaomi's eSIM or phone UDFPS HALs.
+PRODUCT_SOURCE_ROOT_DIRS += -hardware/xiaomi/packages/EsimSwitcher \
+    -hardware/xiaomi/fingerprint -hardware/xiaomi/aidl/fingerprint \
+    -hardware/xiaomi/hidl/biometrics/fingerprint -hardware/xiaomi/aidl/touch \
+    -hardware/xiaomi/packages/Euicc
+PRODUCT_SOONG_NAMESPACES += hardware/qcom/wlan/qcwcn/wpa_supplicant_8_lib
 $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)
 $(call inherit-product, $(SRC_TARGET_DIR)/product/full_base.mk)
 $(call inherit-product, device/uke/penguin/uke.mk)

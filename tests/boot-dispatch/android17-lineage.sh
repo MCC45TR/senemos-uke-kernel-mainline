@@ -93,6 +93,8 @@ done
 sed 's/mapper.minigbm /mapper.other /' values > rejected
 if verify rejected 2>/dev/null; then exit 1; fi
 for pass in 1 2; do bash "$here/../penguin/stage.sh"; done
+grep -Fq 'symlink_target: "/vendor/lib64/libvndfwk_detect_jni.qti_vendor.so"' device/uke/penguin/Android.bp
+grep -Fxq 'PRODUCT_SOONG_NAMESPACES += hardware/qcom/wlan/qcwcn/wpa_supplicant_8_lib' device/uke/penguin/aospa_uke_senemos.mk
 install -Dm600 /dev/null device/qcom/common/sepolicy/SEPolicy.mk
 sed -e 's/lineage_uke_senemos/aospa_uke_senemos/g' \
     -e 's|device/uke/senemos/|device/uke/penguin/|g' \

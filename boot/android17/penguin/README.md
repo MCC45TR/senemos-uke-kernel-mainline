@@ -20,10 +20,16 @@ Fedora dtc tools available. The optional last directory must be new.
 
 ```bash
 tests/boot-dispatch/android17-penguin.sh "$LINUX_SOURCE" "$SENEMOS_OUTPUT"
+tests/boot-dispatch/android17-penguin-vm.sh "$SENEMOS_OUTPUT"
 boot/android17/penguin/check-senemos.sh "$LINUX_SOURCE" "$SENEMOS_OUTPUT" "$NEW_MODULE_TREE"
 ```
 
-The check covers both native and hosted profiles, the Image, DTB,
+The VM test needs Clang, LLD, QEMU for ARM64, sfdisk and mkfs.ext4.
+It boots the unmodified 7.3.9 development Image using a temporary
+GPT disk and confirms Linux PID 1 and power down. Android init and
+the tablet hardware require separate validation.
+
+The kernel check covers both native and hosted profiles, the Image, DTB,
 embedded configuration, module signatures, ABI and load order.
 The output contains a first-stage module tree and a display module
 tree for vendor_dlkm. Preserve the release and SHA-256 receipt.
@@ -49,6 +55,17 @@ sed '/extend-project/d' "$SENEMOS/boot/android17/lineage/uke.xml" > .repo/local_
 
 Prepare the [private Mesa inputs](../lineage/README.md#graphics-inputs)
 at vendor/uke/mesa. Keep the Senemos boot source directories together.
+For Qualcomm userspace declarations use only the header directories from
+[the Pineapple module sources](https://github.com/caihong-clo/android_kernel_oneplus_sm8650-modules/tree/ab7f2bf99a6fd0c33a675924088935018c8492d5).
+Use [Lineage compatibility sources](https://github.com/LineageOS/android_hardware_lineage_compat/tree/f94b92825fe40b51ad03cc000abea3405ed148f4)
+for the Wi-Fi Display input ABI. On the PC run the following with
+both git repositories at those revisions. Copy the three resulting
+directories into vendor/uke next to mesa on the private builder.
+
+```bash
+"$SENEMOS/boot/android17/penguin/prepare-compat.sh" "$LINUX_SOURCE" "$MODULES" "$COMPAT" "$NEW_DIRECTORY"
+```
+
 The following commands add the pinned userspace projects from the
 [PenguinOS platform list](https://github.com/Project-PenguinOS/android_vendor_aospa/blob/b82a87cf6a1a0b4aa504719f333858943f7623ee/products/platforms/pineapple.xml).
 Skip the reference kernel repository and kernel platform manifests.
@@ -64,11 +81,17 @@ host="$SENEMOS/boot/android17/penguin/host.sh"
 The first product uses the tablet configuration without GMS. It
 runs Android init and framework build targets after checking the
 resolved product. For this target the build temporarily substitutes
-the generated board file and removes the extra gralloc.default
-fallback from the pinned base_vendor.mk. It restores both originals
-on exit. After an unclean shutdown, look for board and base under
-`.repo/uke-board.*/`. Compare them with the pinned Xiaomi and
-build/make revisions and check for local edits before recovery.
+the generated board file, removes the extra gralloc.default
+fallback and maps the two Xiaomi vendor manifests to PenguinOS
+namespaces. FM and ONNX libraries keep their original filenames
+on separate partitions. The Wi-Fi driver library uses its Soong
+definition only.
+The Wi-Fi tablet excludes unused Xiaomi phone biometric, Lineage touch and eSIM
+source directories. The build restores all originals on exit.
+After an unclean shutdown, inspect the paths file under
+`.repo/uke-board.*/`. Entries correspond to the numbered original
+and generated files, starting at zero. Compare them with the pinned
+git revisions and check for local edits before recovery.
 
 The results are private development inputs. They omit the complete
 vendor and ODM images, signed boot chain, verification of encrypted
