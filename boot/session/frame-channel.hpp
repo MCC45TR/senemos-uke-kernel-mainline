@@ -60,13 +60,28 @@ public:
     // The view owns a copy. This does not establish physical scanout.
     uint64_t lastAccepted() const { return accepted; }
 
-    FrameChannel(frames::Fd owned, Views& target, const View& initial, Notify disconnected)
+    FrameChannel(frames::Fd owned, Views& target, const View& initial, Notify disconnected,
+                 bool waitForOwner = false)
         : socket(std::move(owned)), views(target), lost(std::move(disconnected)),
           notifier(socket.value, QSocketNotifier::Read, this) {
         if (!frames::endpoint(socket.value) || !lost || !configure(initial))
             throw std::invalid_argument("invalid initial Android display channel");
+        notifier.setEnabled(!waitForOwner);
         connect(&notifier, &QSocketNotifier::activated, this, [this] { readFrame(); });
     }
+
+    void activate() {
+        if (socket.value < 0 || notifier.isEnabled()) return;
+        // No image may precede the supervisor's explicit start. Reject
+        // prequeued data and a peer that closed during task placement.
+        char byte;
+        ssize_t n;
+        do { n = recv(socket.value, &byte, 1, MSG_DONTWAIT | MSG_PEEK); }
+        while (n < 0 && errno == EINTR);
+        if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) return fail();
+        notifier.setEnabled(true);
+    }
+    bool active() const { return notifier.isEnabled(); }
 
     bool configure(const View& next) {
         if (socket.value < 0 || (view.id && (next.id != view.id || view.task != next.task ||

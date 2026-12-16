@@ -46,6 +46,47 @@ bash tests/session/binder-vm.sh "$GEN_INIT_CPIO" build/session/binder-vm "$X86_K
 
 ## Wayland presentation
 
+### Session ownership
+
+After authenticating an unlocked seat and its Android profile, create a
+private Unix `SOCK_SEQPACKET | SOCK_CLOEXEC` socket pair per session. Hand
+one endpoint to `uke::session::Supervisor` in `supervisor.hpp` on the Qt
+Wayland GUI thread and the other to the trusted ROM owner. Close all
+extra copies. Keep this channel out of applications and use a fresh
+pair after a lock or user switch. These classes depend on the enclosing
+session manager for authentication, namespace setup and endpoint delivery.
+
+* For application windows, select `Supervisor::Mode::windows`. Construct
+  `HostedSession` with the Android endpoint, the current user's context,
+  a dedicated Handler and a trusted ROM task owner. Call `launch()` with
+  a fresh local launcher selection. Keep the returned request number
+  separate from the actual Android task ID. The Fedora side receives
+  the request number and offers a per-view socket. The Android component
+  and user identity remain on the Android side.
+* The owner uses `onLaunchRequested()` to associate a request with an
+  Android display. On an authoritative task placement observation, call
+  `placed()` with the request, task ID, display ID, user and base component.
+  Stop the route with `removed()` when placement changes, the task exits
+  or the user grants removal in response to `onCloseRequested()`.
+  Discard pending state in `onRemoved()` and all state in `onEnded()`.
+  The supervisor rejects early frame data, removes unbound views after
+  15 seconds and withholds input until the binding is active.
+* For a dedicated login, select `Supervisor::Mode::outputs`. The guest
+  endpoint belongs to the ROM's full-display producer. It must use
+  `SessionLink` in output mode, bind each offered view with task zero
+  and wait for START before submitting pixels. This mode rejects app
+  window requests. The application-only `HostedSession` cannot supply a
+  primary Android display. A compositor integration is still required.
+
+The supervisor accepts up to 16 simultaneous routes. Its input callback
+receives the view, the confirmed task ID (zero for a display) and a
+pointer sample. The window field in the view is the local request ID.
+Queue changes outside callbacks. Call `revoke()` before a seat change,
+lock or logout and `HostedSession.close()` from the Android handler on
+loss of authorization. Do not reuse the supervisor after termination.
+
+### Presentation without a session supervisor
+
 Use `uke::session::Presentation` from `presentation.hpp` to connect
 the Qt views to a hosted producer. Run one instance per unlocked user.
 Call `showDisplays()` for all outputs or `showTask()` for each authorized
@@ -68,8 +109,8 @@ for each concurrent surface.
 
 ### Android application surfaces
 
-Include `android/FrameStream.java`, `android/HostedDisplay.java` and
-`android/frame-jni.cpp` in the hosted ROM's display owner. Load the JNI
+Include the Java sources and `android/frame-jni.cpp` from this directory
+in the hosted ROM's display owner. Load the JNI
 library as `libuke_frames.so` and preserve the class and native method
 names when shrinking. Construct `HostedDisplay` on a dedicated Android
 handler thread with the authorized endpoint as a ParcelFileDescriptor.
@@ -115,6 +156,29 @@ absolute path to `tests/session/frames-live.sh`. The wrapper runs under
 Bubblewrap with a private network and no tablet storage. This checks
 the ARM64 native sender separately from the host Java/JNI test. Neither
 test runs an Android application or supplies SurfaceFlinger.
+
+To exercise the session control and frame classes with Android 17 ART,
+use the private, immutable August 2026 Uke Evolution X raw system image,
+the same compiler inputs, a static QEMU user emulator, e2fsprogs, unzip,
+Bubblewrap and a new private directory on an executable filesystem.
+Keep the PC toolchain environment available for preparation. Run the
+Wayland checks with the normal host Qt environment.
+
+```bash
+tests/session/prepare-art.sh "$SYSTEM_IMG" "$ANDROID_CXX" "$ANDROID_JAR" \
+  "$D8_JAR" "$QEMU_STATIC" "$NEW_ART_DIR"
+tests/session/frames-live.sh "$NEW_ART_DIR/frames-bionic.sh" "$NEW_ART_DIR/frames-art.sh"
+```
+
+The preparer checks the system image digest, extracts selected APEX
+and system files, and runs the matching linkerconfig in isolation.
+The test loads the original display DEX and JNI library with a separate
+test DEX and poll helper. It uses the interpreter, a disposable data
+directory and a private network namespace. The test peer supplies
+placement events and synthetic pixels. Android framework services,
+real launcher dispatch, user authentication, the task observer and
+hardware are outside this test. Keep the entire directory private.
+Never include these checks, test images or runtime extracts in a ROM.
 
 ### Low-level views
 

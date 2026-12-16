@@ -48,6 +48,7 @@ struct Packet {
                width == other.width && height == other.height &&
                dpi == other.dpi && milliHz == other.milliHz;
     }
+    bool descriptor() const { return kind == Kind::pixels; }
     size_t bytes() const { return size_t(width) * height * 4; }
 };
 static_assert(sizeof(Packet) == 48);
@@ -59,8 +60,9 @@ inline bool endpoint(int fd) {
            getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) == 0 && type == SOCK_SEQPACKET;
 }
 
-inline bool sendPacket(int fd, Packet packet, int pixels = -1) {
-    if (!packet.valid() || ((pixels >= 0) != (packet.kind == Kind::pixels))) return false;
+template<class Record>
+inline bool sendPacket(int fd, Record packet, int pixels = -1) {
+    if (!packet.valid() || ((pixels >= 0) != packet.descriptor())) return false;
     iovec io{&packet, sizeof(packet)};
     msghdr msg{};
     msg.msg_iov = &io;
@@ -81,7 +83,8 @@ inline bool sendPacket(int fd, Packet packet, int pixels = -1) {
 }
 
 // Close every installed descriptor even on a truncated or invalid record.
-inline bool receive(int fd, Packet& packet, Fd& pixels) {
+template<class Record>
+inline bool receive(int fd, Record& packet, Fd& pixels) {
     pixels.reset();
     iovec io{&packet, sizeof(packet)};
     alignas(cmsghdr) char control[CMSG_SPACE(2 * sizeof(int))]{};
@@ -107,7 +110,7 @@ inline bool receive(int fd, Packet& packet, Fd& pixels) {
             pixels.reset(next);
         }
     }
-    if (ok && packet.valid() && ((pixels.value >= 0) == (packet.kind == Kind::pixels))) return true;
+    if (ok && packet.valid() && ((pixels.value >= 0) == packet.descriptor())) return true;
     pixels.reset();
     return false;
 }

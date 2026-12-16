@@ -46,16 +46,23 @@ public final class HostedDisplay implements AutoCloseable {
     private VirtualDisplay display;
     private ImageReader reader;
     private boolean closed;
+    private boolean approved;
 
     public HostedDisplay(DisplayManager manager, Handler handler,
                          ParcelFileDescriptor channel, Listener listener) {
+        this(manager, handler, channel, listener, 0);
+    }
+
+    HostedDisplay(DisplayManager manager, Handler handler, ParcelFileDescriptor channel,
+                  Listener listener, long expectedView) {
         if (handler.getLooper() != Looper.myLooper() || Looper.myLooper() == Looper.getMainLooper())
             throw new IllegalStateException("expected a dedicated display handler");
         this.manager = manager;
         this.handler = handler;
         this.listener = listener;
         this.channel = channel;
-        stream = new FrameStream(channel.getFd());
+        stream = new FrameStream(channel.getFd(), expectedView);
+        approved = expectedView == 0;
         queue = handler.getLooper().getQueue();
         queue.addOnFileDescriptorEventListener(channel.getFileDescriptor(),
                 MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT, (fd, events) -> {
@@ -137,8 +144,15 @@ public final class HostedDisplay implements AutoCloseable {
         }
     }
 
+    void approve() {
+        if (handler.getLooper() != Looper.myLooper() || closed || reader == null || approved)
+            throw new IllegalStateException("invalid display binding");
+        approved = true;
+        drain(reader);
+    }
+
     private void drain(ImageReader source) {
-        if (closed || source != reader || !stream.ready()) return;
+        if (closed || !approved || source != reader || !stream.ready()) return;
         try (Image image = source.acquireLatestImage()) {
             if (image == null) return;
             int w = stream.width(), h = stream.height();

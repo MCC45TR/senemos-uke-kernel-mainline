@@ -11,12 +11,14 @@ final class FrameStream {
     private static native boolean write(int fd, long[] route, long serial, ByteBuffer bytes, int stride);
 
     private final int fd;
+    private final long expected;
     private final long[] incoming = new long[7];
     private long[] route;
     private long[] pending;
     private long serial;
 
-    FrameStream(int fd) { this.fd = fd; }
+    FrameStream(int fd) { this(fd, 0); }
+    FrameStream(int fd, long expected) { this.fd = fd; this.expected = expected; }
     int width() { return (int) route[3]; }
     int height() { return (int) route[4]; }
     int dpi() { return (int) route[5]; }
@@ -25,6 +27,8 @@ final class FrameStream {
 
     boolean receive() throws IOException {
         if (!read(fd, incoming)) throw new IOException("display channel closed or invalid");
+        if (expected != 0 && incoming[0] != expected)
+            throw new IOException("frame route differs from session offer");
         if (incoming[2] == 0) {
             if (route != null && (incoming[0] != route[0] || incoming[1] <= route[1]))
                 throw new IOException("unexpected display configuration");

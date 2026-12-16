@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "../../boot/session/presentation.hpp"
+#include "../../boot/session/supervisor.hpp"
 #include <QElapsedTimer>
 #include <QProcess>
 #include <QThread>
@@ -22,7 +22,7 @@ static void waitFor(auto test) {
     }
     throw std::runtime_error("timeout");
 }
-static int peer(QProcess& process, int rounds) {
+static int peer(QProcess& process, int rounds, const QString& mode = {}) {
     int fds[2];
     require(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds) == 0, "socketpair");
     Fd remote(fds[1]);
@@ -32,7 +32,13 @@ static int peer(QProcess& process, int rounds) {
     const QString dir = QCoreApplication::applicationDirPath();
     process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     QStringList args{QString::number(remote.value), QString::number(rounds)};
-    if (qEnvironmentVariableIsSet("UKE_FRAME_ARM64")) {
+    if (!mode.isEmpty() && qEnvironmentVariableIsSet("UKE_SESSION_ART")) {
+        process.start(qEnvironmentVariable("UKE_SESSION_ART"), {QString::number(remote.value), mode});
+    } else if (!mode.isEmpty()) {
+        process.start(qEnvironmentVariable("JAVA_HOME") + "/bin/java",
+                      {"-Djava.library.path=" + dir, "-cp", dir, "org.senemos.session.SessionPeer",
+                       QString::number(remote.value), mode});
+    } else if (qEnvironmentVariableIsSet("UKE_FRAME_ARM64")) {
         process.start(qEnvironmentVariable("UKE_FRAME_ARM64"), args);
     } else {
         process.start(qEnvironmentVariable("JAVA_HOME") + "/bin/java",
@@ -184,6 +190,120 @@ static void lifetime() {
     std::cerr << "PASS display revocation, reconnect, stale resize, replay, denied task and logout\n";
 }
 
+static void sessionCycle(Supervisor::Mode mode) {
+    QProcess process;
+    const bool windows = mode == Supervisor::Mode::windows;
+    int endCount = 0;
+    std::set<TaskId> input;
+    Supervisor owner(Fd{peer(process, 0, windows ? "windows" : "outputs")}, mode,
+        [&] { ++endCount; }, [&](const View&, TaskId task, const Pointer&) { input.insert(task); });
+    auto line = [&] {
+        waitFor([&] { return process.canReadLine() || process.state() == QProcess::NotRunning; });
+        auto message = process.readLine().trimmed();
+        require(!message.isEmpty(), "guest terminated without response");
+        return message;
+    };
+    auto click = [] {
+        const auto list = QGuiApplication::topLevelWindows();
+        require(list.size() == 1, "missing task window");
+        for (auto kind : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+            QMouseEvent event(kind, {20, 20}, {20, 20}, Qt::LeftButton,
+                              kind == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,
+                              Qt::NoModifier);
+            QGuiApplication::sendEvent(list.first(), &event);
+        }
+    };
+    if (windows) {
+        auto reply = line().split(' ');
+        require(reply.size() == 2 && reply[0] == "WAIT", "expected unconfirmed task");
+        ViewId id = reply[1].toULongLong();
+        waitFor([] {
+            auto list = QGuiApplication::topLevelWindows();
+            return list.size() == 1 && list.first()->isExposed();
+        });
+        click();
+        require(input.empty() && owner.count() == 1 && !owner.bound(id) && !owner.lastAccepted(id),
+                "unconfirmed frame or input accepted");
+        process.write("b", 1);
+        require(line() == "BOUND" && owner.bound(id) && owner.lastAccepted(id) == 1,
+                "owner did not start bound window");
+        click();
+        require(input == std::set<TaskId>{914}, "input delivered to wrong task");
+        QGuiApplication::topLevelWindows().first()->close();
+        require(line() == "CLOSING" && owner.count() == 1, "close bypassed Android owner");
+        process.write("c", 1);
+        auto pair = line().split(' ');
+        require(pair.size() == 3 && pair[0] == "PAIR" && owner.count() == 2, "concurrent launches");
+        auto a = pair[1].toULongLong(), b = pair[2].toULongLong();
+        require(a != b && owner.lastAccepted(a) && owner.lastAccepted(b) && !owner.bound(id),
+                "independent frame sockets");
+        process.write("p", 1);
+        require(line() == "REVOKE" && owner.count() == 1 && owner.bound(a) && !owner.bound(b),
+                "previous application window survived");
+    } else {
+        auto reply = line().split(' ');
+        require(reply.size() == 3 && reply[0] == "OUTPUTS" && owner.count() == 2,
+                "two independent descriptors expected");
+        for (int i = 1; i <= 2; ++i) require(owner.lastAccepted(reply[i].toULongLong()) == 1,
+                                             "missing output content");
+    }
+    owner.revoke();
+    owner.revoke();
+    require(endCount == 1 && !owner.count() && QGuiApplication::topLevelWindows().isEmpty(),
+            "revoke failed");
+    require(line() == "DONE", "guest did not see revocation");
+    waitFor([&] { return process.state() == QProcess::NotRunning; });
+    require(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0, "peer failed");
+}
+
+static void refusedSessions() {
+    using namespace uke::session::control;
+    for (int scenario = 0; scenario < 9; ++scenario) {
+        int fds[2];
+        require(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds) == 0, "socketpair");
+        Fd remote(fds[1]);
+        bool ended = false;
+        Supervisor owner(Fd{fds[0]}, Supervisor::Mode::windows, [&] { ended = true; });
+        auto send = [&](Action kind, uint32_t request = 0) {
+            require(sendPacket(remote.value, message(kind, 0, request)), "bad session send");
+        };
+        if (scenario == 0) send(Action::outputs);
+        if (scenario == 1) send(Action::open, 1);
+        if (scenario >= 2) {
+            send(Action::windows);
+            if (scenario == 2) send(Action::windows);
+            if (scenario == 3) send(Action::open, 2);
+            if (scenario >= 4) {
+                send(Action::open, 1);
+                waitFor([&] { return owner.count() == 1; });
+                if (scenario == 4) send(Action::open, 1);
+                if (scenario == 5) remote.reset();
+                if (scenario >= 6) {
+                    Command offer;
+                    Fd channel;
+                    require(receive(remote.value, offer, channel) && offer.action == Action::offer,
+                            "missing test offer");
+                    require(sendPacket(remote.value, message(Action::bound, offer.view,
+                            scenario == 6 ? 2 : 1, 87)), "send binding");
+                    if (scenario != 6) {
+                        waitFor([&] { return owner.bound(offer.view); });
+                        if (scenario == 7)
+                            require(sendPacket(remote.value, message(Action::bound, offer.view, 1, 87)),
+                                    "duplicate binding");
+                        else remote.reset();
+                    }
+                    waitFor([&] { return ended; });
+                    pollfd state{channel.value, POLLIN, 0};
+                    require(poll(&state, 1, 0) == 1 && (state.revents & POLLHUP),
+                            "dead owner left a usable frame endpoint");
+                }
+            }
+        }
+        waitFor([&] { return ended; });
+        require(!owner.count() && QGuiApplication::topLevelWindows().isEmpty(), "failed session leaked views");
+    }
+}
+
 int main(int argc, char** argv) try {
     QGuiApplication app(argc, argv);
     app.setQuitOnLastWindowClosed(false);
@@ -234,6 +354,13 @@ int main(int argc, char** argv) try {
     views.clear();
     require(routes.empty(), "leaked routes");
     lifetime();
+    if (!qEnvironmentVariableIsSet("UKE_FRAME_ARM64")) {
+        sessionCycle(Supervisor::Mode::windows);
+        sessionCycle(Supervisor::Mode::outputs);
+        refusedSessions();
+        std::cerr << "PASS session supervisor, placement, input gate, close handshake and revocation "
+                  << (qEnvironmentVariableIsSet("UKE_SESSION_ART") ? "on ART" : "on JVM") << "\n";
+    }
     std::cerr << "PASS " << (qEnvironmentVariableIsSet("UKE_FRAME_ARM64") ? "ARM64" : "Java/JNI")
               << ", sealed pixels, two Wayland outputs, task resize, invalid frames and disconnect\n";
     return 0;

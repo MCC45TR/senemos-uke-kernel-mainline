@@ -15,6 +15,7 @@ class Presentation final {
     Notice notice;
     Lost lost;
     Input input;
+    bool waitForOwner;
     std::map<ViewId, std::unique_ptr<FrameChannel>> channels;
     std::set<ViewId> failed;
     Views views;
@@ -48,7 +49,7 @@ class Presentation final {
         if (!offer(view, guest.value)) return disconnect(view.id);
         try {
             auto channel = std::make_unique<FrameChannel>(std::move(host), views, view,
-                [this](ViewId id) { disconnect(id); });
+                [this](ViewId id) { disconnect(id); }, waitForOwner);
             channels.emplace(view.id, std::move(channel));
         } catch (const std::invalid_argument&) {
             disconnect(view.id);
@@ -56,16 +57,27 @@ class Presentation final {
     }
 
 public:
-    Presentation(Offer present, Notice changes, Lost disconnected, Input pointer = {})
+    Presentation(Offer present, Notice changes, Lost disconnected, Input pointer = {},
+                 bool requireBinding = false)
         : offer(std::move(present)), notice(std::move(changes)),
-          lost(std::move(disconnected)), input(std::move(pointer)),
+          lost(std::move(disconnected)), input(std::move(pointer)), waitForOwner(requireBinding),
           views([this](Change c, const View& v) { change(c, v); },
                 [this](const View& v, const Pointer& p) {
-                    if (input && channels.contains(v.id) && !failed.contains(v.id)) input(v, p);
+                    if (input && channels.contains(v.id) && !failed.contains(v.id) &&
+                        channels.at(v.id)->active()) input(v, p);
                 }) {
         if (!offer || !notice || !lost) throw std::invalid_argument("missing display supervisor");
     }
     ~Presentation() { clear(); }
+    bool activate(ViewId id) {
+        if (!channels.contains(id) || failed.contains(id)) return false;
+        channels.at(id)->activate();
+        return channels.at(id)->active();
+    }
+    uint64_t lastAccepted(ViewId id) const {
+        auto it = channels.find(id);
+        return it == channels.end() ? 0 : it->second->lastAccepted();
+    }
     void showDisplays() { views.showDisplays(); }
     ViewId showTask(TaskId task, const QString& label, QSize size) {
         return views.showTask(task, label, size);

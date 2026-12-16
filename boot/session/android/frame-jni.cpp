@@ -1,8 +1,42 @@
 // SPDX-License-Identifier: MIT
 #include "../frames.hpp"
+#include "../control.hpp"
 #include <jni.h>
 
 using namespace uke::session::frames;
+
+namespace ctl = uke::session::control;
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_senemos_session_SessionLink_send(JNIEnv*, jclass, jint fd, jint action, jlong view,
+                                        jint request, jint task) {
+    const auto kind = static_cast<ctl::Action>(action);
+    if (!endpoint(fd) || (kind != ctl::Action::windows && kind != ctl::Action::outputs &&
+        kind != ctl::Action::open && kind != ctl::Action::bound && kind != ctl::Action::finished))
+        return JNI_FALSE;
+    return sendPacket(fd, ctl::message(kind, view, request, task));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_senemos_session_SessionLink_recv(JNIEnv* env, jclass, jint fd, jlongArray fields) {
+    ctl::Command p;
+    Fd guest;
+    if (!fields || env->GetArrayLength(fields) != 4 || !endpoint(fd) ||
+        !receive(fd, p, guest) || (p.action != ctl::Action::offer &&
+        p.action != ctl::Action::closeRequest && p.action != ctl::Action::retired &&
+        p.action != ctl::Action::start) ||
+        (p.descriptor() && !endpoint(guest.value))) return JNI_FALSE;
+    const jlong data[] = {jlong(p.action), jlong(p.view), p.request, guest.value};
+    env->SetLongArrayRegion(fields, 0, 4, data);
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    guest.value = -1;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_senemos_session_SessionLink_discard(JNIEnv*, jclass, jint fd) {
+    if (fd >= 0) close(fd);
+}
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_senemos_session_FrameStream_read(JNIEnv* env, jclass, jint fd, jlongArray fields) {

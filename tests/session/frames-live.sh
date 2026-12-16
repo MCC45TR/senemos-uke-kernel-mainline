@@ -9,10 +9,11 @@ tmp=$(mktemp -d)
 trap 'find "$tmp" -depth -delete' EXIT
 mkdir -m700 "$tmp"/{run,home}
 "$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -d "$tmp" \
-    "$guest/FrameStream.java" "$src/FramePeer.java"
+    "$guest/FrameStream.java" "$guest/SessionLink.java" "$src/FramePeer.java" "$src/SessionPeer.java"
 flags=(-O2 -Wall -Wextra -Werror -std=c++20 -fPIC)
-c++ "${flags[@]}" -shared -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
-    "$guest/frame-jni.cpp" "$src/poll.cpp" -o "$tmp/libuke_frames.so"
+jni=(-shared -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux")
+c++ "${flags[@]}" "${jni[@]}" "$guest/frame-jni.cpp" -o "$tmp/libuke_frames.so"
+c++ "${flags[@]}" "${jni[@]}" "$src/poll.cpp" -o "$tmp/libuke_test_poll.so"
 c++ "${flags[@]}" "$src/frames-live.cpp" -o "$tmp/client" $(pkg-config --cflags --libs Qt6Gui)
 c++ "${flags[@]}" "$src/frames-native.cpp" -o "$tmp/native"
 "$tmp/native"
@@ -26,10 +27,16 @@ env -i PATH=/usr/bin:/bin HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" \
 }
 run_session
 grep -qF 'PASS Java/JNI' "$tmp/log"
-if [[ $# == 1 ]]; then
+grep -qF 'PASS session supervisor' "$tmp/log"
+if [[ $# == 1 || $# == 2 ]]; then
     [[ -x $1 && $1 == /* ]]
     run_session "UKE_FRAME_ARM64=$1"
     grep -qF 'PASS ARM64' "$tmp/log"
+    if [[ $# == 2 ]]; then
+        [[ -x $2 && $2 == /* ]]
+        run_session "UKE_SESSION_ART=$2"
+        grep -qE '^PASS session supervisor,.* on ART$' "$tmp/log"
+    fi
 else
     [[ $# == 0 ]]
 fi

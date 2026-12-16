@@ -6,8 +6,8 @@ import java.nio.ByteBuffer;
 
 // Desktop test only. Exercise the same Java/JNI endpoint with padded rows.
 public final class FramePeer {
-    static { System.loadLibrary("uke_frames"); }
-    private static native boolean pending(int fd);
+    static { System.loadLibrary("uke_test_poll"); }
+    static native boolean pending(int fd);
     private static void check(boolean condition) {
         if (!condition) throw new AssertionError();
     }
