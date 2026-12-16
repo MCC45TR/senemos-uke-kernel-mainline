@@ -55,26 +55,48 @@ repo manifest --no-local-manifests -r | cmp "$resolved" -
 export OUT_DIR=$PWD/out/uke-penguin
 export TARGET_PRODUCT=aospa_uke_senemos TARGET_RELEASE=cp2a TARGET_BUILD_VARIANT=userdebug
 export TARGET_BUILD_TYPE=release SKIP_KERNEL_BUILD=true
+# Use the local Ninja executor on standalone Linux build hosts.
+export SOONG_NINJA=ninja
 unset INLINE_KERNEL_BUILDING TARGET_BUILD_APPS TARGET_BUILD_UNBUNDLED TARGET_PREBUILT_KERNEL
 # Kati locates a single BoardConfig.mk by device. Temporarily substitute
 # the reviewed board in this dedicated checkout and restore on every exit.
 board=device/xiaomi/uke/BoardConfig.mk
 overlay=device/uke/penguin/board.mk
 [[ -f $board && ! -L $board && -f $overlay && ! -L $overlay ]]
+# full_base inherits gralloc.default again, independently of Xiaomi.
+# Drop just that fallback in this checkout for the duration of the build.
+base=build/make/target/product/base_vendor.mk
+[[ -f $base && ! -L $base ]]
+echo "4c50d88bf3e5b616383bc8a6b43dfe4fc909ed1139f2d6abb53463bbb9125529  $base" | sha256sum --strict -c -
 save=$(mktemp -d .repo/uke-board.XXXXXXXX)
-cp -p "$board" "$save/original"
-restore(){
-    if cmp -s "$board" "$overlay";then
-        mv -fT "$save/original" "$board"
-        rmdir "$save"
+cp -p "$board" "$save/board"
+cp -p "$base" "$save/base"
+sed '/^    gralloc\.default \\$/d' "$base" >"$save/filtered"
+! grep -Fq gralloc.default "$save/filtered" || die "Unrecognized vendor package list"
+restore_file(){
+    local target=$1 original=$2 replacement=$3
+    if cmp -s "$target" "$replacement"; then
+        mv -fT "$original" "$target"
+    elif cmp -s "$target" "$original"; then
+        rm "$original"
     else
-        echo "Board changed unexpectedly. Original retained in $save" >&2
-        exit 1
+        echo "Unexpected change to $target. Original retained in $save" >&2
+        return 1
     fi
 }
-cp "$overlay" "$save/new"
+restore(){
+    local failed=0
+    restore_file "$board" "$save/board" "$overlay" || failed=1
+    restore_file "$base" "$save/base" "$save/filtered" || failed=1
+    (( failed == 0 )) || exit 1
+    rm -f "$save/filtered" "$save/new" "$save/vendor"
+    rmdir "$save"
+}
 trap restore EXIT
+cp "$overlay" "$save/new"
+cp "$save/filtered" "$save/vendor"
 mv -fT "$save/new" "$board"
+mv -fT "$save/vendor" "$base"
 soong=build/soong/soong_ui.bash
 verify=(bash "$lineage/verify-product.sh" --penguin)
 vars=$("${verify[@]}" --vars)
@@ -83,8 +105,8 @@ vars=$("${verify[@]}" --vars)
 if [[ $1 == check ]]; then exit 0; fi
 # First isolate early Android userspace. Never call the distro's kernel,
 # signing, packaging, OTA or fastboot entry points.
-"$soong" --make-mode -j24 init_first_stage init_second_stage
-"$soong" --make-mode -j24 systemimage systemextimage productimage \
+"$soong" --make-mode -j48 init_first_stage init_second_stage
+"$soong" --make-mode -j48 systemimage systemextimage productimage \
     com.android.hardware.graphics.composer.drm_hwcomposer \
     android.hardware.graphics.allocator-service.minigbm mapper.minigbm gralloc.minigbm \
     libgallium_dri libEGL_mesa libGLESv1_CM_mesa libGLESv2_mesa vulkan.freedreno

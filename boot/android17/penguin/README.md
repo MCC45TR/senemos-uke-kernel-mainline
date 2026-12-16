@@ -63,11 +63,12 @@ host="$SENEMOS/boot/android17/penguin/host.sh"
 
 The first product uses the tablet configuration without GMS. It
 runs Android init and framework build targets after checking the
-resolved product. The build temporarily substitutes the generated
-board file in the dedicated checkout and restores the original on
-exit. After an unclean shutdown, check for a saved original under
-`.repo/uke-board.*/original`. Compare it with the pinned Xiaomi
-revision and check for local edits before recovery.
+resolved product. For this target the build temporarily substitutes
+the generated board file and removes the extra gralloc.default
+fallback from the pinned base_vendor.mk. It restores both originals
+on exit. After an unclean shutdown, look for board and base under
+`.repo/uke-board.*/`. Compare them with the pinned Xiaomi and
+build/make revisions and check for local edits before recovery.
 
 The results are private development inputs. They omit the complete
 vendor and ODM images, signed boot chain, verification of encrypted

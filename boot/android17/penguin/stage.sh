@@ -30,6 +30,7 @@ sed -e '/^include vendor\/lineage\/config\/BoardConfigReservedSize.mk$/d' \
     -e '/^BOARD_BOOTCONFIG :=/,/^$/d' \
     -e '/^BOARD_INCLUDE_DTB_IN_BOOTIMG :=/d' \
     -e '/^BOARD_USES_GENERIC_KERNEL_IMAGE :=/d' \
+    -e '/^BOARD_EXCLUDE_KERNEL_FROM_RECOVERY_IMAGE :=/d' \
     -e '/^include device\/qcom\/sepolicy_vndr\/SEPolicy.mk$/a include device/qcom/common/sepolicy/SEPolicy.mk' \
     device/xiaomi/sm8635-common/BoardConfigCommon.mk >"$tmp/board-common.mk"
 # Do not read or package an Android GKI, its headers, DTBO or module list.
@@ -48,6 +49,7 @@ cat >"$tmp/aospa_uke_senemos.mk" <<'MK'
 # First boot uses the tablet variant without optional Google packages.
 TARGET_BOARD_PLATFORM := pineapple
 TARGET_KERNEL_VERSION := 7.3
+TARGET_USES_KERNEL_PLATFORM := false
 TARGET_IS_TABLET := true
 TARGET_NO_TELEPHONY := true
 TARGET_DISABLES_GMS := true

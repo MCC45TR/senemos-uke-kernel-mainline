@@ -102,11 +102,16 @@ cat >>Penguin.mk <<'MK'
 ifneq ($(TARGET_IS_TABLET)/$(TARGET_NO_TELEPHONY)/$(TARGET_KERNEL_VERSION)/$(TARGET_BOARD_PLATFORM),true/true/7.3/pineapple)
 $(error Unexpected PenguinOS platform)
 endif
+ifneq ($(TARGET_USES_KERNEL_PLATFORM)/$(BOARD_EXCLUDE_KERNEL_FROM_RECOVERY_IMAGE),false/)
+$(error Unexpected device kernel or recovery)
+endif
 MK
 penguin=(bash "$here/verify-product.sh" --penguin)
 make -f Penguin.mk -s -rR VARS="$("${penguin[@]}" --vars)" > penguin.selection
 grep -Fxq 'inherit vendor/aospa/target/product/aospa-target.mk' penguin.selection
 "${penguin[@]}" penguin.values
+sed "/^PRODUCT_PACKAGES=/s/'$/ gralloc.default'/" penguin.values > rejected
+if "${penguin[@]}" rejected 2>/dev/null; then exit 1; fi
 if verify penguin.values 2>/dev/null; then exit 1; fi
 for key in TARGET_KERNEL_SOURCE LOCAL_KERNEL BOARD_PREBUILT_DTBIMAGE_DIR BOARD_VENDOR_KERNEL_MODULES_LOAD BOARD_VENDOR_RAMDISK_KERNEL_MODULES_LOAD; do
     sed "/^$key=/s/''/'unexpected'/" penguin.values > rejected
