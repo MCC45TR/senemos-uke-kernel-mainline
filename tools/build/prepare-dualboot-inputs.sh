@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Rebuild the three boot inputs of the existing 7.3.8-38 Dev recipe on a PC.
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+[[ $# == 2 ]] || { echo "Usage: ${0##*/} RPM_TOPDIR NEW_OUTPUT" >&2; exit 2; }
+base=$(realpath -e -- "$1")
+parent=$(realpath -e -- "$(dirname -- "$2")")
+dest=$parent/$(basename -- "$2")
+[[ ! -e $dest && ! -L $dest ]] || { echo "Output exists" >&2; exit 1; }
+repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
+rev=$(git -C "$repo" rev-parse --verify HEAD)
+recipe=senemos-uke-boot-recipe.tar.xz
+producer=uke-shared-senemos-producer.tar.xz
+spec=senemos-uke-linux-kernel-mainline-dev.spec
+old_pin=5605fcd8b4571ade5c9408a1639418adfea809dfc9699cb1386d3909cb2a31de
+old_commit=f2cde1f158d431343243f58ab30f36e652771dca
+tmp=$(mktemp -d -- "$parent/.dualboot.XXXXXXXX")
+trap 'find "$tmp" -depth -delete' EXIT
+cd "$tmp"
+mkdir inputs branch shared proof result
+cp -- "$base/SOURCES/"{"$recipe","$producer",boot-payload.json,uke-unified-boot-proof.tar.xz,uke-shared-proof-order-738.patch} inputs/
+cp -- "$base/SPECS/$spec" inputs/
+(cd inputs; sha256sum --strict --quiet -c - <<PINS
+8c88bc8c2a02c8aeffb92ca4c55f4172519a4408643c227642fb21e00eb0ca44  $recipe
+f90fe6430cbfc4dc5cb0a2ac0bd23fe4902dbdc142f6f7cee62e4bd6c25bca0a  boot-payload.json
+$old_pin  $producer
+7cb3ec3dc6a45e29079bad888eb35cb3eed039a8d40f39170b73d3919611d0f2  uke-unified-boot-proof.tar.xz
+8a10c778cb488609e6d912330f8e2a1e5baf23b858f17948265bcbc5e60d4611  uke-shared-proof-order-738.patch
+PINS
+)
+git -C "$repo" archive "$rev" boot/image/boot-selector \
+    boot/initramfs/{uke-boot-dispatch.cpp,unified-payload.cpp,unified-payload.h} \
+    tests/boot/{boot-selector.cpp,boot-selector.sh,shared-boot-trial.cpp,shared-boot-routing.sh} \
+    kernel/patches/boot/uke-axion-memory-738 | tar -xf - -C branch
+tar -xJpf "inputs/$recipe"
+tar -xJpf "inputs/$producer" -C shared
+[[ $(<shared/source-commit) == "$old_commit" ]]
+verify_recipe() (
+    cd boot-recipe
+    cmp lock.json "$1"
+    jq -e '(.source_assets | length) == (.source_assets | map(.path) | unique | length)' lock.json >/dev/null
+    jq -r '.source_assets[] | .sha256 + "  " + .path' lock.json | sha256sum --strict --quiet -c -
+)
+verify_recipe ../inputs/boot-payload.json
+for src in branch/boot/image/boot-selector/* branch/tests/boot/*; do
+    case "$src" in
+        branch/tests/*) path=tests/${src##*/} ;;
+        *) path=src/boot/boot-selector/${src##*/} ;;
+    esac
+    file=boot-recipe/$path
+    [[ -f $file && ! -L $file ]]
+    case "$path" in
+        tests/*.cpp) sed 's|\.\./\.\./boot/image/boot-selector/|../src/boot/boot-selector/|g' "$src" > "$file" ;;
+        tests/boot-selector.sh)
+            sed -e 's|/\.\./\.\."|/.."|' -e 's|root/boot/image/|root/src/boot/|g' \
+                -e 's|root/tests/boot/|root/tests/|g' "$src" > "$file" ;;
+        *) cat "$src" > "$file" ;;
+    esac
+    printf '%s\t%s\n' "$path" "$(sha256sum < "$file" | cut -d' ' -f1)"
+done | jq -Rn '[inputs | split("\t") | {key:.[0],value:.[1]}] | from_entries' > updates.json
+jq -e --slurpfile u updates.json '
+    if (($u[0] | keys) - [.source_assets[].path]) != [] then error("untracked asset") else
+    .source_assets |= map(.sha256 = ($u[0][.path] // .sha256)) end
+' inputs/boot-payload.json > boot-recipe/lock.json
+cp boot-recipe/lock.json result/boot-payload.json
+verify_recipe ../result/boot-payload.json
+bash boot-recipe/tests/boot-selector.sh
+
+for file in branch/boot/initramfs/*; do
+    cat "$file" > "shared/boot/initramfs/${file##*/}"
+done
+printf '%s\n' "$rev" > shared/source-commit
+pack() {
+    local top=$1 archive=$2
+    shift 2
+    tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
+        -C "$top" -cf - "$@" | xz -T1 -6 > "result/$archive"
+}
+pack . "$recipe" boot-recipe
+pack shared "$producer" .
+# Exercise the release overlays in isolation, even when output is in a Git worktree.
+export GIT_CEILING_DIRECTORIES=$tmp
+tar -xJpf inputs/uke-unified-boot-proof.tar.xz -C proof
+mkdir check
+tar -xJpf "result/$producer" -C check
+diff -qr shared check
+bash branch/kernel/patches/boot/uke-axion-memory-738/stage.sh proof check
+git -C proof apply --check --whitespace=error-all "$tmp/inputs/uke-shared-proof-order-738.patch"
+grep -q 'Android storage contains a LUKS header' check/boot/initramfs/uke-boot-dispatch.cpp
+
+# Emit the source identity changes separately. Leave the caller's spec untouched.
+pin=$(sha256sum < "result/$producer" | cut -d' ' -f1)
+for value in "$old_pin" "$old_commit"; do
+    [[ $(grep -Fc "$value" "inputs/$spec") == 1 ]]
+done
+sed -e "s/$old_pin/$pin/" -e "s/$old_commit/$rev/" "inputs/$spec" > updated.spec
+diff -u --label "a/SPECS/$spec" --label "b/SPECS/$spec" "inputs/$spec" updated.spec \
+    > result/dualboot-inputs.patch || [[ $? == 1 ]]
+git -C inputs apply -p2 --check "$tmp/result/dualboot-inputs.patch"
+(cd result; sha256sum "$recipe" boot-payload.json "$producer" dualboot-inputs.patch > SHA256SUMS)
+mv -nT -- result "$dest"
+[[ ! -d result ]]

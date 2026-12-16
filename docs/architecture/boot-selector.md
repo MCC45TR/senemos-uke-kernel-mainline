@@ -170,3 +170,23 @@ uke-boot-selector trial-returned STATE_UUID RUNNING_COHORT
 ```
 
 A cohort argument expands to `a|b RELEASE BOOT_SHA256 RECEIPT_SHA256`. The status reports both cohort identities for recovery, with a null candidate while stable. The writer must read back and verify the inactive cohort before arming it. The journal requires Fedora and Android health from two distinct candidate boots before recording acceptance. The backend verifies the physical slot, Android snapshot status and health evidence before calling the journal. It owns the platform's slot mutation and Android update lease. Slot acceptance is recorded after platform readback. A verified return records the accepted baseline and prevents automatic retry of the failed release.
+
+## Prepare Dev boot inputs on a PC
+
+Use a clean checkout and the extracted 7.3.8-38 Dev source RPM with its
+`SOURCES` and `SPECS` directories. Run the following from the repository root.
+
+```sh
+tools/build/prepare-dualboot-inputs.sh RPM_TOPDIR NEW_OUTPUT
+(cd NEW_OUTPUT && sha256sum --check SHA256SUMS)
+```
+
+The tool reads committed selector and dispatcher sources from HEAD. It
+checks the original lock, remaps the selector tests to the recipe layout,
+checks the updated lock and rehearses the shared Android compatibility
+patches. It emits replacement inputs for Source5, Source6 and Source643
+and a separate patch to update the producer digest and commit in the
+existing spec. Use the three files and the patch together. The original
+RPM tree is unchanged. This is source preparation only. It does not
+enable a boot target, change the kernel release or sign an Android image.
+The pinned Axion inputs remain an Android 16 compatibility profile.
