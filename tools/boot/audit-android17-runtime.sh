@@ -5,7 +5,7 @@
 set -Eeuo pipefail
 export LC_ALL=C
 if [[ $# == 1 && ( $1 == --observer || $1 == --observer-with-slots ||
-        $1 == --observer-with-qtee || $1 == --observer-with-graphics ) ]]; then
+        $1 == --observer-with-qtee || $1 == --observer-with-graphics || $1 == --observer-with-msm ) ]]; then
     if [[ $1 != --observer ]]; then
         cat <<'SLOTS'
 set -eu
@@ -19,7 +19,7 @@ printf 'hal.slots\t%s\nhal.current\t%s\nhal.suffix\t%s\nhal.bootable\t%s\nhal.su
     "$count" "$slot" "$suffix" "$bootable" "$successful"
 SLOTS
     fi
-    if [[ $1 == --observer-with-qtee || $1 == --observer-with-graphics ]]; then
+    if [[ $1 == --observer-with-qtee || $1 == --observer-with-graphics || $1 == --observer-with-msm ]]; then
         cat <<'QTEE'
 for key in init.svc.keystore2 init.svc.vendor.qseecomd init.svc.vendor.keymint-qti \
         vendor.sys.listeners.registered; do
@@ -48,7 +48,18 @@ registration keystore=android.system.keystore2.IKeystoreService/default
 registration boot=android.hardware.boot.IBootControl/default
 registration vold=vold
 QTEE
-        if [[ $1 == --observer-with-graphics ]]; then
+        if [[ $1 == --observer-with-graphics || $1 == --observer-with-msm ]]; then
+            if [[ $1 == --observer-with-msm ]]; then
+                cat <<'MSM'
+for key in init.svc.vendor.qti.hardware.display.allocator init.svc.vendor.qti.hardware.display.composer; do
+    value=$(getprop "$key")
+    [ -z "$value" ] || exit 1
+done
+graphics_keys='init.svc.vendor.graphics.allocator init.svc.vendor.hwcomposer-3 ro.hardware.gralloc ro.hardware.egl ro.hardware.vulkan'
+MSM
+            else
+                echo "graphics_keys='init.svc.vendor.qti.hardware.display.allocator init.svc.vendor.qti.hardware.display.composer'"
+            fi
             cat <<'GRAPHICS'
 registration composer=android.hardware.graphics.composer3.IComposer/default
 registration allocator=android.hardware.graphics.allocator.IAllocator/default
@@ -57,7 +68,7 @@ registration flinger_aidl=SurfaceFlingerAIDL
 registration display=display
 registration window=window
 registration input=input
-for key in init.svc.vendor.qti.hardware.display.allocator init.svc.vendor.qti.hardware.display.composer; do
+for key in $graphics_keys; do
     value=$(getprop "$key")
     printf '%s\t%s\n' "$key" "$value"
 done
@@ -116,7 +127,9 @@ fi
 slots=0
 qtee=0
 graphics=0
-if [[ ${1:-} == --require-graphics ]]; then
+msm=0
+if [[ ${1:-} == --require-graphics || ${1:-} == --require-msm ]]; then
+    if [[ $1 == --require-msm ]]; then msm=1; fi
     [[ ${2:-} =~ ^([1-9]|1[0-6])$ ]] || exit 2
     graphics=$2
     slots=1
@@ -128,7 +141,7 @@ elif [[ ${1:-} == --require-confirmed-slot || ${1:-} == --require-qtee ]]; then
     shift
 fi
 [[ $# == 4 ]] || {
-    echo "Usage: $0 --observer[-with-{slots,qtee,graphics}] | [--require-confirmed-slot|--require-qtee|--require-graphics COUNT] ANDROID_RAMDISK_JSON _a|_b VBMETA_DIGEST OBSERVATION" >&2
+    echo "Usage: $0 --observer[-with-{slots,qtee,graphics,msm}] | [--require-confirmed-slot|--require-qtee|--require-{graphics,msm} COUNT] ANDROID_RAMDISK_JSON _a|_b VBMETA_DIGEST OBSERVATION" >&2
     exit 2
 }
 [[ -f $1 && ! -L $1 && -f $4 && ! -L $4 && $(stat -c%s "$4") -le 4096 ]]
@@ -142,7 +155,7 @@ release=$(jq -ser '
            .storage_admission=="uke-separate-fedora-v1" and
            .persist_block_readonly==true and .metadata_encryption=="wrappedkey_v0") |
     .release_id | select(test("^7[.]3[.][0-9]+-[1-9][0-9]*-unstable$"))' "$1")
-awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" -v slots="$slots" -v qtee="$qtee" -v graphics="$graphics" '
+awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" -v slots="$slots" -v qtee="$qtee" -v graphics="$graphics" -v msm="$msm" '
     BEGIN {
         want["architecture"]="aarch64"
         want["release"]=want["osrelease"]=release
@@ -166,8 +179,16 @@ awk -F '\t' -v release="$release" -v slot="$2" -v digest="$3" -v slots="$slots" 
             want["binder.boot"]=want["binder.vold"]="1"
         }
         if (graphics) {
-            want["init.svc.vendor.qti.hardware.display.allocator"]="running"
-            want["init.svc.vendor.qti.hardware.display.composer"]="running"
+            if (msm) {
+                want["init.svc.vendor.graphics.allocator"]="running"
+                want["init.svc.vendor.hwcomposer-3"]="running"
+                want["ro.hardware.gralloc"]="minigbm"
+                want["ro.hardware.egl"]="mesa"
+                want["ro.hardware.vulkan"]="freedreno"
+            } else {
+                want["init.svc.vendor.qti.hardware.display.allocator"]="running"
+                want["init.svc.vendor.qti.hardware.display.composer"]="running"
+            }
             want["binder.composer"]=want["binder.allocator"]="1"
             want["binder.flinger"]=want["binder.flinger_aidl"]="1"
             want["binder.display"]=want["binder.window"]=want["binder.input"]="1"

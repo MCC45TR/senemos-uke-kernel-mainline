@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT
+# The DRM composer APEX supplies the context of its own executable.
+/vendor/bin/hw/android\.hardware\.graphics\.allocator-service\.minigbm u:object_r:hal_graphics_allocator_default_exec:s0
+/vendor/lib(64)?/hw/mapper\.minigbm\.so u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libminigbm_gralloc\.so u:object_r:same_process_hal_file:s0
+/vendor/lib(64)?/libminigbm_gralloc4_utils\.so u:object_r:same_process_hal_file:s0

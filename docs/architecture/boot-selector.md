@@ -451,6 +451,40 @@ tests/boot-dispatch/android17-native.sh "$CHECKER" \
   "$ROM_TREE" "$TEE_OVERLAY" "$GPU_DIR" "$TOUCH_DIR"
 ```
 
+### Native DRM graphics product
+
+Use `boot/android17/msm/product.mk` only in the native Android 17
+custom ROM. Put the directory under the device tree, inherit the
+fragment from the product and add its `sepolicy` directory to
+`BOARD_VENDOR_SEPOLICY_DIRS` in BoardConfig.mk. For example, with
+the directory at `device/xiaomi/uke/msm`:
+
+```make
+# Product
+$(call inherit-product, device/xiaomi/uke/msm/product.mk)
+
+# BoardConfig.mk
+BOARD_VENDOR_SEPOLICY_DIRS += device/xiaomi/uke/msm/sepolicy
+```
+
+Select a single provider of each default HAL instance. Exclude legacy
+QTI composer and allocator modules, their init files, VINTF entries
+and conflicting graphics properties. Keep the DRM composer APEX and
+its own executable context. Use minigbm's MSM backend with the stable C
+mapper. Check the product policy for the DRM nodes, libdrm, Mesa,
+the mapper dependencies and the system DMA heap. Preserve the ROM's
+display density, orientation, taskbar and system decorations.
+
+The product must provide ARM64 Mesa EGL, GLES and Turnip modules
+compatible with minigbm and the installed MSM kernel ABI. Include
+their runtime dependencies in the same build. The AOSP Mesa chip table
+alone does not supply these modules. Run
+`tests/boot-dispatch/android17-msm.sh "$ANDROID_SOURCE_ROOT"` on the PC
+against the Android 17 r2 source interfaces. This compares the Make
+selection, HAL declarations, labels and GPU ID. Complete the actual
+Soong build and verify the VINTF, compiled SELinux policy, AVB chain,
+hardware renderer, physical outputs and input before deployment.
+
 ### ARM64 first-stage regression
 
 Use `tests/boot-dispatch/android17-init-vm.sh` on an isolated development
@@ -620,3 +654,10 @@ states, graphics and framework Binder entries, and
 display and hardware composer ID pairs. Virtual displays do not count.
 The report omits the IDs and names. Check visible content, touch routing
 and actual scanout on each display separately.
+
+For the alternative native DRM product use `--observer-with-msm` and
+`--require-msm COUNT`. This retains the same boot, encryption, QTEE,
+Binder and physical output requirements. It checks the DRM composer
+and minigbm service states, the minigbm, Mesa and Freedreno properties,
+and refuses a visible competing Qualcomm service. Service and property
+observations cannot prove acceleration or the absence of hidden services.

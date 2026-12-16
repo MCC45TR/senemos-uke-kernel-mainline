@@ -210,6 +210,33 @@ sed 's/IComposer\/default:/IComposer\/other:/' names > services
 graphics_failure wrong_composer
 cat names <(grep 'IAllocator' names) > services
 graphics_failure duplicate_allocator
+"$tool" --observer-with-msm > msm
+sh -n msm
+cp names services
+sed -i '/^init.svc.vendor.qti.hardware.display\./d' properties
+cat >> properties <<'VALUES'
+init.svc.vendor.graphics.allocator running
+init.svc.vendor.hwcomposer-3 running
+ro.hardware.egl mesa
+ro.hardware.vulkan freedreno
+ro.hardware.gralloc minigbm
+VALUES
+(observe msm) > drm
+cp drm bad
+refuse msm_as_qti
+audit=("$tool" --require-msm 2 receipt _b "$digest")
+"${audit[@]}" drm
+cp dual bad
+refuse qti_as_msm
+for field in init.svc.vendor.graphics.allocator init.svc.vendor.hwcomposer-3 \
+        ro.hardware.gralloc ro.hardware.egl ro.hardware.vulkan graphics.physical \
+        binder.composer binder.allocator binder.maintenance hal.successful; do
+    awk -F '\t' -v key="$field" 'BEGIN{OFS=FS} $1==key{$2="wrong"} {print}' drm > bad
+    refuse "$field"
+done
+echo 'init.svc.vendor.qti.hardware.display.composer running' >> properties
+if bash -c 'observe msm' > bad; then echo 'accepted competing composers' >&2; exit 1; fi
+refuse competing_composers
 audit=("$tool" receipt _b "$digest")
 cp live bad
 jq '.evidence_class="inspection"' receipt > temp
