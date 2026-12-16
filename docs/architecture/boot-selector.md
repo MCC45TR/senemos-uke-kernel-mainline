@@ -203,3 +203,25 @@ one commit. The result contains `default.xml`, a tab-separated path,
 project and commit index, the input revisions and SHA-256 sums.
 These are AOSP inputs. A custom Uke ROM still needs its device, product,
 vendor and signing inputs.
+
+## Check a candidate first-stage archive
+
+For a registered shared boot, both the probe and preparation inspect the
+verified ramdisk before handing over storage. The corresponding offline
+command is shown below.
+
+```sh
+uke-boot-dispatch --verify-dualboot-android MANIFEST ANDROID_PAYLOAD VBMETA_SYSTEM
+```
+
+This profile requires independent Uke F2FS metadata and userdata, wrapped
+keys, inline encryption and read-only verified logical system mounts.
+Automatic formatting is forbidden. A persist entry must use read-only
+ext4 with journal replay and filesystem checks disabled. The older
+`--verify-systemd-android` command remains available to inspect reference
+images for packaging. Its success alone cannot admit a shared boot.
+
+The manifest binds the compressed archive and child vbmeta digest. The
+offline command does not authenticate the manifest itself, inspect the
+second-stage vendor filesystem or qualify the device layout. Those checks
+remain part of provisioning and signed release verification.

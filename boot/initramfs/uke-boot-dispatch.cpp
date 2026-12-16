@@ -15,6 +15,7 @@
 #include <linux/input.h>
 #include <limits>
 #include <limits.h>
+#include <map>
 #include <memory>
 #include <poll.h>
 #include <signal.h>
@@ -723,7 +724,86 @@ void check_shared_handoff(std::string_view cmdline)
         throw std::runtime_error("the running Senemos kernel did not admit the Android boot properties");
 }
 
-std::vector<Entry> systemd_android_entries(std::span<const unsigned char> archive)
+// The historical Axion packaging inspector also handles donor ramdisks.
+// A live shared boot additionally requires the provisioned Uke mount policy.
+void check_dualboot_fstab(std::string_view text)
+{
+    using View = std::string_view;
+    const auto check = [](bool ok) {
+        if (!ok) throw std::runtime_error("unsafe or incomplete dual-boot fstab");
+    };
+    check(!text.empty() && text.size() <= 65536 && text.find('\0') == View::npos);
+    const auto options = [&](View list) {
+        std::map<View, View> result;
+        while (!list.empty()) {
+            const auto option = list.find(',') == View::npos ? std::exchange(list, {}) : take_token(list, ',');
+            const auto key = option.substr(0, option.find('='));
+            check(!key.empty() && key != "formattable" && result.emplace(key, option).second);
+        }
+        return result;
+    };
+    const auto device = [](View source) {
+        for (const View prefix : {"/dev/block/by-name/", "/dev/block/bootdevice/by-name/"}) {
+            if (source.starts_with(prefix)) return source.substr(prefix.size());
+        }
+        return View{};
+    };
+    bool data = false, metadata = false, persist = false;
+    std::map<View, unsigned> logical;
+    while (!text.empty()) {
+        auto line = text.find('\n') == View::npos ? std::exchange(text, {}) : take_token(text, '\n');
+        line = trim_parameter(line);
+        if (line.empty() || line.front() == '#') continue;
+        std::array<View, 5> fields;
+        for (auto& field : fields) {
+            const auto end = line.find_first_of(" \t");
+            field = line.substr(0, end);
+            check(!field.empty());
+            line = end == View::npos ? View{} : trim_parameter(line.substr(end));
+        }
+        check(line.empty() || line.front() == '#');
+        const auto [source, path, kind, mount_options, fs_options] = fields;
+        auto mount = options(mount_options);
+        auto fs = options(fs_options);
+        const auto label = device(source);
+        const auto leaf = source.substr(source.rfind('/') + 1);
+        check(leaf != "linux" && leaf != "uke_boot_state" && leaf != "fedora_rescue");
+        check(!fs.contains("slotselect_other"));
+        if (path == "/data" || path == "/metadata" || path == "/mnt/vendor/persist")
+            check(!fs.contains("logical") && !fs.contains("slotselect") && !fs.contains("nofail"));
+        const auto flag = [&](View key) { return fs[key] == key; };
+        if (path == "/data" || leaf == "userdata") {
+            check(!data && path == "/data" && label == "userdata" && kind == "f2fs" &&
+                  mount["inlinecrypt"] == "inlinecrypt" && flag("latemount") && flag("wait") &&
+                  fs["keydirectory"] == "keydirectory=/metadata/vold/metadata_encryption" &&
+                  fs["fileencryption"] == "fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0" &&
+                  fs["metadata_encryption"] == "metadata_encryption=aes-256-xts:wrappedkey_v0");
+            data = true;
+        } else if (path == "/metadata" || leaf == "metadata") {
+            check(!metadata && path == "/metadata" && label == "metadata" && kind == "f2fs" &&
+                  flag("first_stage_mount") && flag("wait"));
+            metadata = true;
+        } else if (path == "/mnt/vendor/persist" || leaf == "persist") {
+            check(!persist && path == "/mnt/vendor/persist" && label == "persist" && kind == "ext4" &&
+                  mount["ro"] == "ro" && mount["noload"] == "noload" && !mount.contains("rw") &&
+                  !fs.contains("check"));
+            persist = true;
+        } else if (path == "/system" || path == "/system_ext" || path == "/product" ||
+                   path == "/vendor" || path == "/odm" || path == "/vendor_dlkm" ||
+                   path == "/system_dlkm" || path == "/odm_dlkm") {
+            const bool system = path == "/system" || path == "/system_ext" || path == "/product";
+            const unsigned bit = kind == "erofs" ? 1 : kind == "ext4" ? 2 : 0;
+            check(source == path.substr(1) && bit && !(logical[path] & bit) &&
+                  mount["ro"] == "ro" && !mount.contains("rw") && flag("logical") &&
+                  flag("slotselect") && flag("first_stage_mount") && !fs.contains("nofail") &&
+                  fs["avb"] == (system ? "avb=vbmeta_system" : "avb=vbmeta"));
+            logical[path] |= bit;
+        }
+    }
+    check(data && metadata && logical["/system"] && logical["/vendor"] && logical["/product"]);
+}
+
+std::vector<Entry> systemd_android_entries(std::span<const unsigned char> archive, bool shared = true)
 {
     auto entries = uke::boot::inspect_archive(archive, EM_AARCH64, uke::boot::Archive::android);
     const auto init = std::ranges::find(entries, "init", &Entry::path);
@@ -732,6 +812,8 @@ std::vector<Entry> systemd_android_entries(std::span<const unsigned char> archiv
         fstab == entries.end() || fstab->mode != (S_IFREG | 0644) || fstab->uid || fstab->gid ||
         fstab->contents.empty())
         throw std::runtime_error("unexpected Android first-stage init or fstab");
+    if (shared)
+        check_dualboot_fstab({reinterpret_cast<const char*>(fstab->contents.data()), fstab->contents.size()});
     return entries;
 }
 
@@ -812,7 +894,8 @@ void systemd_android(int argc, char** argv)
         verify_vbmeta(avb.fd, manifest);
     }
     if (!prepare) {
-        uke::boot::verify_payload(artifact, manifest.payload);
+        const auto candidate = uke::boot::load_payload(artifact, manifest.payload);
+        systemd_android_entries(candidate);
         return;
     }
     const auto archive = uke::boot::load_payload(artifact, manifest.payload);
@@ -901,7 +984,7 @@ int main(int argc, char** argv)
             systemd_android(argc, argv);
             return 0;
         }
-        if (argc == 5 && command == "--verify-systemd-android") {
+        if (argc == 5 && (command == "--verify-systemd-android" || command == "--verify-dualboot-android")) {
             const auto text = read_manifest(argv[2]);
             const auto manifest = systemd_manifest(text);
             const File avb{open(argv[4], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
@@ -911,7 +994,7 @@ int main(int argc, char** argv)
                 throw std::runtime_error("unexpected Android vbmeta_system file size");
             verify_vbmeta(avb.fd, manifest);
             const auto archive = uke::boot::load_payload(argv[3], manifest.payload);
-            systemd_android_entries(archive);
+            systemd_android_entries(archive, command == "--verify-dualboot-android");
             return 0;
         }
 #ifdef UKE_BOOT_DISPATCH_VM_FIXTURE
@@ -967,7 +1050,7 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "Usage: %s --verify|--verify-aarch64 MANIFEST LINUX_PAYLOAD ANDROID_PAYLOAD\n"
                              "       %s --inspect-android|--android-trailer-offset PAYLOAD GZIP_BYTES ARCHIVE_BYTES SHA256\n"
                              "       %s --check-android-storage SYSFS LINUX USERDATA METADATA\n"
-                             "       %s --verify-systemd-android MANIFEST ANDROID_PAYLOAD VBMETA_SYSTEM\n",
+                             "       %s --verify-systemd-android|--verify-dualboot-android MANIFEST ANDROID_PAYLOAD VBMETA_SYSTEM\n",
                      argv[0], argv[0], argv[0], argv[0]);
         return 2;
     } catch (const std::exception& error) {
