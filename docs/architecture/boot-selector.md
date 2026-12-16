@@ -661,6 +661,27 @@ adapter and Android init must both refuse that handoff.
   vendor Binder startup and an allocator lookup in the expected domain.
   It cannot establish a successful Binder registration, normal service
   order, a rendered frame or any physical display functionality.
+* `--local-minigbm LINUX_SOURCE SENEMOS_OUTPUT MINIGBM_STAGE` extends
+  `--local-data` with built-in VKMS and the pinned vendor libraries
+  from the graphics inputs. Build `tests/boot-dispatch/android17-allocator.cpp`
+  as an ARM64 Android C++20 executable with platform and VNDK headers,
+  the V2 allocator NDK bindings, libbinder_ndk, libcutils, libnativewindow
+  and libc++. Prepare a new private directory on the development PC.
+
+  ```sh
+  tests/boot-dispatch/android17-prepare-minigbm.sh \
+      "$ROM_POLICY_ROOT" "$MINIGBM_SOURCE" "$VENDOR" "$CLIENT" "$MINIGBM_STAGE"
+  "$CHECKER" --minigbm "$MINIGBM_STAGE/precompiled_sepolicy"
+  ```
+
+  Supply the pinned ROM partition tree, the Android 17 minigbm source,
+  the corresponding vendor output and the client executable. Build
+  `CHECKER` from `android17-firmware-policy.cpp`. The VM uses a dedicated
+  label for VKMS card 0. Its shell access applies only to this disposable
+  guest. The client requires a remote V3 allocator and Mapper5, imports
+  two 320×240 RGBA buffers, drops the original handles and reads back
+  distinct patterns. This test stops short of SurfaceFlinger composition,
+  encrypted data access and physical display operation.
 * `--local-native LINUX_SOURCE SENEMOS_OUTPUT NATIVE_INPUTS` uses both
   sets of private service inputs and the combined overlay. It includes
   the five firmware files and checks their image labels. The guest uses

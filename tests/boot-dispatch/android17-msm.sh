@@ -61,6 +61,9 @@ grep -Eq '^service vendor[.]graphics[.]allocator ' "$gbm/cros_gralloc/aidl/alloc
 grep -Fq '<version>5</version>' "$hwc/hwc3/hwc3-drm.xml"
 grep -Fq '<version>3</version>' "$gbm/cros_gralloc/aidl/allocator.xml"
 grep -Fq '<instance>minigbm</instance>' "$gbm/cros_gralloc/mapper_stablec/mapper.minigbm.xml"
+grep -Fxq 'mapper/minigbm u:object_r:hal_graphics_mapper_service:s0' "$here/sepolicy/service_contexts"
+grep -Fxq 'allow hal_graphics_allocator_client hal_graphics_allocator_default_tmpfs:file { read write map getattr };' \
+    "$here/sepolicy/hal_graphics_allocator_default.te"
 fc=$tmp/file_contexts
 cat "$here"/{sepolicy,mesa-sepolicy}/file_contexts > "$fc"
 allocator=/vendor/bin/hw/android.hardware.graphics.allocator-service.minigbm

@@ -25,13 +25,37 @@ static bool expect(const char* source, const char* target, const char* cls, cons
     return true;
 }
 
+static int checkMinigbm() {
+    constexpr auto vkms = "u:object_r:vendor_uke_vkms_device:s0";
+    constexpr auto metadata = "u:object_r:hal_graphics_allocator_default_tmpfs:s0";
+    constexpr auto allocator = "u:r:hal_graphics_allocator_default:s0";
+    for (auto op : {"open", "read", "write", "ioctl", "map"})
+        for (auto domain : {allocator, "u:r:shell:s0"})
+            if (!expect(domain, vkms, "chr_file", op, true)) return 1;
+    for (auto domain : {"u:r:surfaceflinger:s0", "u:r:untrusted_app:s0", "u:r:system_server:s0",
+                        "u:r:hal_graphics_composer_default:s0", "u:r:shell:s0"}) {
+        for (auto op : {"read", "write", "map", "getattr"})
+            if (!expect(domain, metadata, "file", op, true)) return 1;
+        for (auto op : {"open", "create", "execute"})
+            if (!expect(domain, metadata, "file", op, false)) return 1;
+    }
+    if (!expect(allocator, "u:object_r:graphics_device:s0", "chr_file", "open", false) ||
+        !expect("u:r:untrusted_app:s0", vkms, "chr_file", "open", false) ||
+        !expect("u:r:isolated_app:s0", metadata, "file", "write", false)) return 1;
+    std::puts("PASS allocator metadata transfer and guest VKMS restrictions");
+    return 0;
+}
+
 int main(int argc, char** argv) {
-    if (argc != 2) return 2;
+    const bool minigbm = argc == 3 && !std::strcmp(argv[1], "--minigbm");
+    if (minigbm) ++argv;
+    else if (argc != 2) return 2;
     auto* file = std::fopen(argv[1], "re");
     if (!file) return 1;
     const int status = sepol_set_policydb_from_file(file);
     std::fclose(file);
     if (status) return 1;
+    if (minigbm) return checkMinigbm();
     constexpr auto kernel = "u:r:kernel:s0";
     constexpr auto display = "u:object_r:vendor_uke_display_fw:s0";
     constexpr auto other = "u:object_r:vendor_firmware_file:s0";

@@ -11,6 +11,12 @@ ufs_test=0
 data_test=0
 graphics_test=0
 tee_overlay=
+minigbm=
+if [[ ${1:-} == --local-minigbm ]]; then
+    [[ $# == 12 ]] || exit 2
+    minigbm=$(realpath -e -- "$4")
+    set -- --local-data "$2" "$3" "${@:5}"
+fi
 if [[ ${1:-} == --local-native ]]; then
     graphics_test=1
     set -- --local-qtee "${@:2}"
@@ -39,7 +45,7 @@ case ${1:-} in
         shift 3;;
 esac
 [[ $# == 8 ]] || {
-    echo "Usage: $0 [--signed|--system|--policy|--services|--local-{services,bootctl,ufs,data,graphics} LINUX OUTPUT|--local-{qtee,native} LINUX OUTPUT OVERLAY] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
+    echo "Usage: $0 [--signed|--system|--policy|--services|--local-{services,bootctl,ufs,data,graphics} LINUX OUTPUT|--local-{qtee,native,minigbm} LINUX OUTPUT OVERLAY] INPUTS LINUX_TREE CORE_ROOT GEN_INIT_CPIO PC_INSPECTOR ARM64_ADAPTER VM_LAUNCHER NEW_LOG_DIR" >&2
     exit 2
 }
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -266,7 +272,7 @@ CONFIG
         if grep -q 'end Kernel panic' "$log"; then break; fi
         if [[ $name == signed && $mode == --policy ]] && grep -Fq 'init: init second stage started!' "$log"; then break; fi
         if [[ $name == signed && $mode == --services ]]; then
-            if (( graphics_test )); then
+            if (( graphics_test )) || [[ -n $minigbm ]]; then
                 if grep -Eq 'InitFatalReboot|prepareCheckpoint.*exited with status' "$log"; then break; fi
                 if [[ $(grep -Fc 'Waited one second for android.security.maintenance' "$log") -ge 8 ]]; then break; fi
             elif (( data_test )); then

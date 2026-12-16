@@ -8,6 +8,8 @@ system_root() {
         jq -er '[.partitions[] | select(.name=="system") | .digest] | select(length==1) | .[0]'
 }
 
+if [[ -n $minigbm ]]; then source "$repo/tests/boot-dispatch/android17-minigbm-vm.sh"; fi
+
 # Only the disposable VM disk gets this translation. Preserve the
 # vendor policy and its misc type. Never supply a physical device here.
 bootctl_files() {
@@ -178,6 +180,12 @@ policy_files() {
             [[ $path =~ ^[a-z_]+/(etc/(vintf/(manifest/)?|selinux/)?)?[a-zA-Z0-9_@+.-]+$ ]]
             [[ $path != */.. && $path != */. && $label =~ ^[a-z0-9_]+$ && $perm =~ ^06(44|00)$ ]]
             check "$inputs/services/$path" "$sum"
+            if [[ -n $minigbm ]]; then
+                case $path in
+                    vendor/etc/vintf/manifest/vendor.qti.hardware.display.allocator-service.xml|\
+                    vendor/etc/vintf/manifest/android.hardware.graphics.mapper-impl-qti-display.xml) continue ;;
+                esac
+            fi
             install -Dm"$perm" "$inputs/services/$path" "$part.fs/${path#*/}"
             check "$part.fs/${path#*/}" "$sum"
             echo "$label /${path#*/}" >> "$part.labels"
@@ -202,6 +210,7 @@ policy_files() {
         fi
         if [[ $part == vendor && $bootctl_test == 1 ]]; then bootctl_files; fi
         if (( graphics_test )); then graphics_files "$part"; fi
+        if [[ -n $minigbm ]]; then minigbm_files "$part"; fi
     fi
 }
 
@@ -218,6 +227,7 @@ label_fixture() {
             if [[ $part == vendor ]]; then gid=2000; fi
             if [[ $path == /bin || $path == /bin/hw ]]; then mode=0751; gid=2000; fi
         elif [[ $path == /bin/hw/* || $path == /bin/hwservicemanager || $path == /bin/qseecomd ||
+                $path == /bin/uke-allocator-client ||
                 $path == /bin/vndservicemanager || $path == /bin/toolbox ]]; then
             mode=0755
             gid=2000
@@ -273,6 +283,7 @@ make_vm_chain() {
             fi
             if [[ $mode == --policy || $mode == --services ]]; then policy_files "$part"; fi
             local fs_mb=12
+            if [[ $part == vendor && -n $minigbm ]]; then fs_mb=24; fi
             if [[ $part == vendor && -n $tee_overlay ]]; then fs_mb=24; fi
             if [[ $part == vendor && $graphics_test == 1 ]]; then fs_mb=24; fi
             if [[ $part == vendor && $graphics_test == 1 && -n $tee_overlay ]]; then fs_mb=48; fi
@@ -432,6 +443,7 @@ check_vm_data() {
     fi
     echo 'data: no-format mount requested, waiting for android.security.maintenance. No data mount or encryption proof.'
     if (( graphics_test )); then check_vm_graphics; fi
+    if [[ -n $minigbm ]]; then check_minigbm; fi
 }
 
 check_vm_services() {
