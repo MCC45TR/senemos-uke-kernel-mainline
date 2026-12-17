@@ -41,9 +41,13 @@ cp --reflink=always "$src/linux.ext4" raw
 # needs at most a 12-byte header and 4096 bytes, or four for zero fill.
 limit=$((bytes+bytes*12/4096+28))
 if [[ ${6:-} == --measure ]];then
-    # util-linux opens the private clone read-write even for reporting.
-    chmod 0600 raw
-    zeros=$(fallocate --report-holes --verbose raw | awk -v size="$bytes" '
+    # Some util-linux versions stop at the last data extent. A nonzero
+    # block on a separate throwaway clone makes the trailing hole visible.
+    cp --reflink=always raw scan
+    chmod 0600 scan
+    head -c 4096 /dev/zero | tr '\000' x >>scan
+    [[ $(stat -c%s scan) == $((bytes+4096)) ]]
+    zeros=$(fallocate --report-holes --verbose scan | awk -v size="$bytes" '
         /^(data|file) hole: offset / {
             if ($4 !~ /^[0-9]+$/ || $6 !~ /^[0-9]+$/ || $4+0<end || $6+0<=$4+0 || $6+0>size) exit 1
             end=$6+0
@@ -52,6 +56,7 @@ if [[ ${6:-} == --measure ]];then
         }
         END {print total+0}
     ') || die 'Invalid hole report'
+    unlink scan
     (( zeros>=0 && zeros<=bytes/4096 )) || die 'Unexpected zero range'
     limit=$((limit-zeros*4092))
     printf 'Zero blocks=%d sparse upper bound=%d bytes\n' "$zeros" "$limit"

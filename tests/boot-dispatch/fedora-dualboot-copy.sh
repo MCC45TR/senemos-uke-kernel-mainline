@@ -116,6 +116,11 @@ if [[ -n ${UKE_ANDROID_SPARSE:-} ]];then
         awk -F'[= ]' -v bytes="$(stat -c%s sparse/linux.img)" -v full="$(stat -c%s "$image")" '
             /^Zero blocks=/ && $3>0 && $7>=bytes && $7<full {ok=1}
             END {exit !ok}' measured
+        if (( $# == 1 ));then
+            # The small image ends in a large hole after its final group
+            # metadata. Counting only internal holes overstates the bound.
+            awk -F'[= ]' '/^Zero blocks=/ && $7<48*1048576 {ok=1} END {exit !ok}' measured
+        fi
     else
         "$export_tool" "$UKE_ANDROID_SPARSE" output "$cp_pin" "$layout" sparse
     fi
