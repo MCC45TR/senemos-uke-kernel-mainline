@@ -238,6 +238,7 @@ label_fixture() {
             if [[ $path == /bin || $path == /bin/hw ]]; then mode=0751; gid=2000; fi
         elif [[ $path == /bin/hw/* || $path == /bin/hwservicemanager || $path == /bin/qseecomd ||
                 $path == /bin/uke-allocator-client || $path == /bin/uke-composer-client ||
+                $path == /bin/sh || $path == /bin/vendor_modprobe.sh ||
                 $path == /bin/vndservicemanager || $path == /bin/toolbox ]]; then
             mode=0755
             gid=2000
@@ -302,9 +303,18 @@ make_vm_chain() {
             if [[ $part == vendor && $graphics_test == 1 ]]; then fs_mb=24; fi
             if [[ $part == vendor && $graphics_test == 1 && -n $tee_overlay ]]; then fs_mb=48; fi
             if [[ ${1:-} == --penguin-framework && $part == vendor && -n ${graphics_out:-} ]];then fs_mb=96;fi
-            truncate -s "${fs_mb}M" "$part.img"
-            mkfs.ext4 -qF -b 4096 -E no_copy_xattrs -d "$part.fs" "$part.img"
-            if [[ $mode == --policy || $mode == --services || ${1:-} == --penguin-framework ]]; then label_fixture "$part"; fi
+            if [[ ${1:-} == --penguin-framework && $part == vendor_dlkm && ${ufs_test:-0} == 1 ]];then
+                fs_mb=16
+                bash "$repo/boot/android17/penguin/vendor-dlkm.sh" "$dev" "$modules" "$penguin_images" dlkm
+                cp -r dlkm "$logs/"
+                cp dlkm/vendor_dlkm.img "$part.img"
+                chmod 0600 "$part.img"
+                [[ $(stat -c%s "$part.img") == $((fs_mb*1048576)) ]]
+            else
+                truncate -s "${fs_mb}M" "$part.img"
+                mkfs.ext4 -qF -b 4096 -E no_copy_xattrs -d "$part.fs" "$part.img"
+                if [[ $mode == --policy || $mode == --services || ${1:-} == --penguin-framework ]]; then label_fixture "$part"; fi
+            fi
             avbtool add_hashtree_footer --image "$part.img" --partition_name "$part" \
                 --partition_size "$(((fs_mb+4)*1048576))" --hash_algorithm sha256 --do_not_generate_fec
         fi

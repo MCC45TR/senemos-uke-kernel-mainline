@@ -9,6 +9,7 @@ services=
 tee_overlay=
 userdata_mb=0
 ufs_test=0
+vendor_shell=
 graphics_out=
 graphics_rc=0
 allocator_support=
@@ -26,6 +27,10 @@ if [[ ${1:-} == --framework ]];then
         if [[ ${1:-} == --ufs ]];then
             ufs_test=1
             shift
+            if [[ ${1:-} == --vendor-shell ]];then
+                vendor_shell=$(realpath -e "$2")
+                shift 2
+            fi
             if [[ ${1:-} == --qtee ]];then
                 tee_overlay=$(realpath -e "$2")
                 shift 2
@@ -42,7 +47,7 @@ if [[ ${1:-} == --framework ]];then
         fi
     fi
 fi
-[[ $# == 7 ]] || { echo "Usage: $0 [--framework PRODUCT_OUT [--storage UKE_REFERENCE [--ufs [--qtee TRANSPORT [--graphics GRAPHICS_OUT ALLOCATOR_SUPPORT [--softpipe LIBDIR]]]]]] DEV MODULES INIT FSTAB INSPECTOR LAUNCHER NEW_LOG_DIR" >&2; exit 2; }
+[[ $# == 7 ]] || { echo "Usage: $0 [--framework PRODUCT_OUT [--storage UKE_REFERENCE [--ufs [--vendor-shell SHELL] [--qtee TRANSPORT [--graphics GRAPHICS_OUT ALLOCATOR_SUPPORT [--softpipe LIBDIR]]]]]] DEV MODULES INIT FSTAB INSPECTOR LAUNCHER NEW_LOG_DIR" >&2; exit 2; }
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 dev=$(realpath -e "$1")
 modules=$(realpath -e "$2")
@@ -190,6 +195,38 @@ penguin_policy_files() {
     done < "$part.paths" >"$part.labels"
     if [[ -n $services && $part == vendor ]];then
         bootctl_payload
+        if (( ufs_test ));then
+            local toolbox=$inputs/graphics/vendor/bin/toolbox
+            check "$toolbox" fc09233acccd194bc48a7b4d12761f1f567cd7b94600dc5ba818311208630e77
+            install -m755 "$toolbox" vendor.fs/bin/toolbox
+            echo 'vendor_toolbox_exec /bin/toolbox' >>vendor.labels
+            if [[ -n $vendor_shell ]];then
+                check "$vendor_shell" fdde0368bfe7912da60fdb485aeed3a48d9a61241b20983f657e1389204feeca
+                install -m755 "$vendor_shell" vendor.fs/bin/sh
+                install -m755 "$repo/boot/android17/penguin/vendor_modprobe.sh" vendor.fs/bin/vendor_modprobe.sh
+                echo 'vendor_shell_exec /bin/sh' >>vendor.labels
+                echo 'vendor_modinstall-sh_exec /bin/vendor_modprobe.sh' >>vendor.labels
+                cat >>vendor.fs/etc/init/vm-storage.rc <<'RC'
+on early-init && property:ro.vendor.qti.load_dlkm.service=""
+    start vendor.modprobe
+
+service vendor.modprobe /vendor/bin/vendor_modprobe.sh
+    class main
+    user root
+    group root system
+    disabled
+    stdio_to_kmsg
+    seclabel u:r:vendor_modprobe:s0
+    oneshot
+
+on post-fs
+    wait_for_prop vendor.all.modules.ready 1
+RC
+            else
+                install -m644 "$repo/boot/initramfs/android/uke-android17-display.rc" vendor.fs/etc/init/
+                echo 'vendor_configs_file /etc/init/uke-android17-display.rc' >>vendor.labels
+            fi
+        fi
         if [[ -n $tee_overlay ]];then
             # This private transport targets the mainline TEE device.
             # Keep the PenguinOS policy and its matching ODM binary.
@@ -534,6 +571,9 @@ CONFIG
                     grep -Fq "servicemanager: get${hal}HalManifest: Successfully processed VINTF information" normalized
                 done
                 if (( ufs_test ));then
+                    loader=vendor.uke-display-modules
+                    if [[ -n $vendor_shell ]];then loader=vendor.modprobe;fi
+                    bash "$repo/tests/boot-dispatch/android17-penguin-modprobe.sh" "$loader" dlkm/modules.load "$logs/$test.log"
                     # Android can report mount_all success after a failed mount.
                     for mount in persist,/mnt/vendor/persist,ext4 modem_a,/vendor/firmware_mnt,vfat \
                                  dsp_a,/vendor/dsp,ext4 bluetooth_a,/vendor/bt_firmware,vfat \

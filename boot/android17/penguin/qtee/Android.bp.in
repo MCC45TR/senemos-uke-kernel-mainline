@@ -24,3 +24,8 @@ filegroup {
     name: "uke_qtee_linux",
     srcs: ["vendor/lib64/libqcomtee.so"],
 }
+
+filegroup {
+    name: "uke_senemos_modprobe",
+    srcs: ["vendor/bin/vendor_modprobe.sh"],
+}

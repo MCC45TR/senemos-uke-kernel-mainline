@@ -31,6 +31,7 @@ prepare() {
         install -Dm644 "$source/$path" "$tmp/$path"
     done <"$here/transport.sha256"
     chmod 755 "$tmp/vendor/bin/qseecomd"
+    install -m755 "$here/../vendor_modprobe.sh" "$tmp/vendor/bin/"
     install -m644 "$here/Android.bp.in" "$tmp/Android.bp"
     cp -R "$here/sepolicy" "$tmp/"
     verify_transport "$tmp"
@@ -45,6 +46,7 @@ apply_inputs() {
     [[ -z $(find "$base" ! -type f ! -type d -print -quit) ]]
     verify_transport "$base"
     cmp "$here/Android.bp.in" "$base/Android.bp"
+    cmp "$here/../vendor_modprobe.sh" "$base/vendor/bin/vendor_modprobe.sh"
     diff -r --no-dereference "$here/sepolicy" "$base/sepolicy"
     sha256sum --strict -c --quiet - <<SUM
 3bdef2234cfe91500880b97b2125649ddd5f798eb7c32878e761fa7c2ed5b5e1  $lock
@@ -74,9 +76,17 @@ BOARD_VENDOR_SEPOLICY_DIRS += vendor/uke/qtee/sepolicy
 BOARD_AVB_VENDOR_ADD_HASHTREE_FOOTER_ARGS += --hash_algorithm sha256
 BOARD_AVB_ODM_ADD_HASHTREE_FOOTER_ARGS += --hash_algorithm sha256
 BOARD
+    # Retain the original sh_binary name, destination and init service.
+    # Its stock loader searches only the root of lib/modules.
+    grep -Fxq '    vendor_modprobe \' "$save/4.next"
     # Only the two binaries that switch transport need new DT_NEEDED lists.
     # All service names, package selections and ELF checks remain in place.
     awk '
+        /^    src: "proprietary\/vendor\/bin\/vendor_modprobe[.]sh",$/ {
+            print "    src: \":uke_senemos_modprobe\","
+            loader++
+            next
+        }
         /^    name: "qseecomd",$/ {daemon=1}
         /^    name: "libkeymasterdeviceutils",$/ {client=1}
         /^}$/ {daemon=0;client=0}
@@ -98,7 +108,7 @@ BOARD
             d++
         }
         {print}
-        END{if(a!=1 || b!=1 || c!=1 || d!=1)exit 1}' "$save/3.next" >"$save/new"
+        END{if(a!=1 || b!=1 || c!=1 || d!=1 || loader!=1)exit 1}' "$save/3.next" >"$save/new"
     cat "$here/modules.bp.in" >>"$save/new"
     mv -fT "$save/new" "$save/3.next"
     sed -i -E 's|vendor/xiaomi/sm8635-common/proprietary/vendor/etc/(ueventd[.]rc:)|vendor/uke/qtee/vendor/etc/\1|;
@@ -109,6 +119,18 @@ BOARD
 verify_output() (
     cd "$1"
     verify_transport .
+    cmp "$here/../vendor_modprobe.sh" vendor/bin/vendor_modprobe.sh
+    [[ -x vendor/bin/vendor_modprobe.sh && -x vendor/bin/sh && -x vendor/bin/toolbox ]]
+    grep -Fxq 'service vendor.modprobe /vendor/bin/vendor_modprobe.sh' vendor/etc/init/hw/init.qti.kernel.rc
+    grep -Fxq '    wait_for_prop vendor.all.modules.ready 1' vendor/etc/init/hw/init.qti.kernel.rc
+    grep -Eq '^vendor[.]all[.]modules[.]ready +u:object_r:vendor_modprobe_prop:s0$' vendor/etc/selinux/vendor_property_contexts
+    local props=() prop
+    for prop in vendor/{,etc/}build.prop odm/{,etc/}build.prop;do
+        if [[ -s $prop ]];then props+=("$prop");fi
+    done
+    [[ -s vendor/build.prop || -s vendor/etc/build.prop ]]
+    awk -F= '$1=="ro.vendor.qti.load_dlkm.service" && $2!="" {exit 1}' "${props[@]}" ||
+        fail 'alternate module loader enabled'
     local keymaster=vendor/lib64/android.hardware.keymaster@4.1.so
     local file service path lock=$here/../../../initramfs/android/evolutionx-uke-20260821-qtee.json
     local policy=vendor/etc/selinux/vendor_sepolicy.cil

@@ -34,6 +34,14 @@ for part in vendor odm;do
     fi
     raw[$part]=$(digest "$work/$file")
 done
+# Check the installed script in the filesystem as well as the staging tree.
+loader=/bin/vendor_modprobe.sh
+debugfs -R "stat $loader" "$work/vendor.img" >"$work/loader.stat" 2>"$work/loader.log"
+grep -Eq '^Inode: +[0-9]+ +Type: regular +Mode: +0755 ' "$work/loader.stat"
+grep -Eq '^User: +0 +Group: +2000 ' "$work/loader.stat"
+debugfs -R "ea_get -f $work/label $loader security.selinux" "$work/vendor.img" 2>>"$work/loader.log"
+printf 'u:object_r:vendor_modinstall-sh_exec:s0\0' | cmp - "$work/label"
+debugfs -R "cat $loader" "$work/vendor.img" 2>>"$work/loader.log" | cmp - "$here/vendor_modprobe.sh"
 jq --arg vendor "${raw[vendor]}" --arg odm "${raw[odm]}" \
     '.logical_partitions={vendor:$vendor,odm:$odm}' "$work/input.json" >"$work/profile.json"
 bash "$here/../../initramfs/android/android17-storage.sh" verify-images \

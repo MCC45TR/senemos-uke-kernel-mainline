@@ -63,6 +63,11 @@ image() {
     find "$part" -type f -printf '/%P\n' | while read -r file; do
         printf 'sif %s uid 0\nsif %s gid 0\n' "$file" "$file"
     done > edit
+    if [[ $part == vendor && -f vendor/bin/vendor_modprobe.sh ]];then
+        printf 'u:object_r:vendor_modinstall-sh_exec:s0\0' >label
+        printf '%s\n' 'sif /bin/vendor_modprobe.sh gid 2000' \
+            'ea_set -f label /bin/vendor_modprobe.sh security.selinux' >>edit
+    fi
     debugfs -w -f edit "$part.img" > fs.log 2>&1
 }
 lock() {
@@ -75,6 +80,13 @@ lock
 bash "$tool" verify-images trial "$(digest trial)" . proof
 jq -e '(.init_sha256|length)==10' proof/vendor-storage.json >/dev/null
 penguin=$here/../penguin/verify-storage.sh
+reject bash "$penguin" .
+install -Dm755 "$here/../penguin/vendor_modprobe.sh" vendor/bin/vendor_modprobe.sh
+echo '# changed' >>vendor/bin/vendor_modprobe.sh
+image vendor
+reject bash "$penguin" .
+install -m755 "$here/../penguin/vendor_modprobe.sh" vendor/bin/vendor_modprobe.sh
+image vendor
 bash "$penguin" . > raw.json
 jq -e --arg v "$(digest vendor.img)" --arg o "$(digest odm.img)" '
     .vendor_sha256==$v and .odm_sha256==$o and

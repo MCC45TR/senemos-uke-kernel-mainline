@@ -132,6 +132,24 @@ development builds can share a release string. The payload-only form
 creates no handoff manifest or boot image. Never flash this archive.
 The regression test uses temporary keys in tmpfs and requires avbtool.
 
+## Local vendor module image
+
+Use the same development output, verified module tree and raw system
+image as the first-stage archive. Install e2fsprogs and e2fsdroid on
+the PC. The image uses the framework's platform file contexts.
+
+```bash
+boot/android17/penguin/vendor-dlkm.sh "$SENEMOS_OUTPUT" \
+    "$NEW_MODULE_TREE" "$PRODUCT_OUT" "$NEW_DLKM"
+tests/boot-dispatch/android17-penguin-dlkm.sh "$SENEMOS_OUTPUT" \
+    "$NEW_MODULE_TREE" "$PRODUCT_OUT"
+```
+
+Keep vendor_dlkm.img, modules.load, vendor-dlkm.txt and SHA256SUMS
+together. This raw development filesystem has no AVB footer or signing
+authority. Never flash it. The UFS guest adds its own temporary hash
+tree and binds the image to the test root.
+
 ## ARM64 first-stage guest
 
 Use an isolated PC guest to check the actual ramdisk init against
@@ -254,7 +272,16 @@ the two FAT16 mounted flags. All other bytes must match, including
 Fedora, persist, blank userdata and both GPTs. Failed discovery and
 AVB rejection require unchanged disks.
 
-Optionally append `--qtee "$TRANSPORT"` immediately after `--ufs`.
+The UFS guest also needs the pinned vendor toolbox from the graphics
+reference. The default display service loads the 22 signed modules in
+order. To test the PenguinOS vendor.modprobe script with the early-init
+trigger and post-fs wait, insert `--vendor-shell "$VENDOR_SH"` after
+`--ufs`. Extract bin/sh privately from the same reference vendor image.
+The guest checks the shell digest and requires the readiness property
+before the data checkpoint. The test omits the rest of Xiaomi init and
+does not validate firmware, panel or touch hardware.
+
+Optionally append `--qtee "$TRANSPORT"` after the UFS options.
 Supply the private output of `boot/initramfs/android/prepare-android17-qtee.sh`
 and the matching Uke qtee inputs. The guest keeps the PenguinOS compiled
 policy. This test expects the KeyMint process to start, the listener to
@@ -351,6 +378,10 @@ bash "$profile/qtee.sh" prepare "$TRANSPORT" "$NEW_QTEE_DIRECTORY"
 ```
 
 Place that small directory at `vendor/uke/qtee` on the private builder.
+Regenerate it when changing the vendor module loader. The same vendor
+build temporarily selects the Senemos source for Xiaomi's vendor_modprobe
+shell module. It requires the complete matching vendor_dlkm image and
+checks /proc/modules before setting vendor.all.modules.ready.
 Keep the original directory, credentials and signing keys on the PC.
 The new directory contains eight selected files plus Blueprint and
 SELinux sources. It excludes the reference binary policy, library for
