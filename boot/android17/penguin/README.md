@@ -408,7 +408,16 @@ single boot request with both an acknowledgement and a lost response.
 ```bash
 bash "$tests/android17-penguin-ram-package.sh" \
     "$RAM_BUILD" "$IMAGE_SHA" "$BEFORE" "$BEFORE_SHA" "$NEW_PROBE"
+bash "$tests/android17-penguin-ram-screen.sh" \
+    "$NEW_PROBE" "$PROBE_IMAGE_SHA" "$RAM_BUILD"
 ```
+
+Use the digest of the packaged ram-probe.img for the screen test.
+It reads the last console rows from a virtual 3200 × 2136 SimpleDRM
+framebuffer and compares all three messages with the kernel font.
+The virtual guest has no secure provider. Its expected NO_TEE message
+checks the display path only. The physical display depends on the
+bootloader passing a usable framebuffer.
 
 The wrapper is unsigned and contains only the temporary kernel and its
 embedded diagnostic process. Never flash it. These checks send nothing
