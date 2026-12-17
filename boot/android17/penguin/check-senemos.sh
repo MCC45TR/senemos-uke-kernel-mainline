@@ -24,11 +24,20 @@ sha256sum -c --strict --quiet SHA256SUMS
 bash "$repo/tools/boot/audit-android-kernel.sh" "$linux" "$work" both >&2
 release=$(<kernel.release)
 [[ $release =~ ^7\.3\.[0-9]+-uke-local$ ]]
-for key in CONFIG_BOOT_CONFIG=y CONFIG_BOOT_CONFIG_FORCE=y CONFIG_INITRAMFS_FORCE=y \
+for key in CONFIG_QCOM_UKE_ABL_DT=y CONFIG_FW_LOADER=y CONFIG_BOOT_CONFIG=y CONFIG_BOOT_CONFIG_FORCE=y CONFIG_INITRAMFS_FORCE=y \
            CONFIG_MODULE_SIG_FORCE=y CONFIG_SECURITY_SELINUX=y CONFIG_IKCONFIG_PROC=y; do
     grep -Fxq "$key" config || { echo "Missing $key" >&2;exit 1; }
 done
 grep -Fxq 'CONFIG_INITRAMFS_SOURCE=""' config
+# The small standalone DTB identifies the board. The real boot path
+# transforms the bootloader FDT and selects a fitted panel in the kernel.
+for sym in uke_abl_prepare_fdt uke_abl_prepare_cmdline;do
+    grep -Eq "^[[:xdigit:]]+ T $sym$" System.map
+done
+for sym in uke_ufs_overlay uke_usb_overlay uke_native_panels;do
+    grep -Eq "^[[:xdigit:]]+ [dr] $sym$" System.map
+done
+echo 'Verified Senemos ABL handoff, UFS, USB and panel selection symbols.' >&2
 sed 's/\.zst$//' "$android/uke-android17.modules" >early
 # The 7.3.9 Uke configuration uses modular RC with CEC remote support.
 # Preserve the older, signed 7.3.8 display inventory independently.
@@ -60,6 +69,18 @@ while IFS= read -r path; do
     loaded[$path]=yes
     sha256sum "$file" >>modules.verified
 done <selected
+# MSM requests basenames under qcom/. The touch driver declares full
+# firmware paths for both panel vendors in its module metadata.
+strings "$prefix/kernel/drivers/gpu/drm/msm/msm.ko" >gpu.names
+modinfo -F firmware "$prefix/kernel/drivers/input/touchscreen/nt36532-uke/nt36532-uke-touch.ko" >touch.names
+while read -r sum firmware;do
+    case $firmware in
+        qcom/gen71100_*) grep -Fxq "${firmware#qcom/}" gpu.names;;
+        qcom/uke/touch/*) grep -Fxq "$firmware" touch.names;;
+        *) exit 1;;
+    esac
+done <"$android/uke-android17-display.sha256"
+echo 'Verified GPU firmware names and touch module declarations.' >&2
 # Android init uses libmodprobe instead of dracut. ICE must select wrapped
 # keys before the UFS host probes. Never switch modes on a live controller.
 ice=kernel/drivers/soc/qcom/qcom_ice.ko

@@ -103,7 +103,10 @@ declare -A expected=(
 )
 while read -r path; do expected[$path]=$storage/$path; done <<< "$paths"
 if (( vendor_images ));then
-    for path in vendor/etc/ueventd.rc vendor/etc/init/android.hardware.{gatekeeper,security.keymint}-service-qti.rc;do
+    while read -r sum file;do
+        expected[vendor/firmware/$file]=vendor/uke/qtee/vendor/firmware/$file
+    done <"$here/../../initramfs/android/uke-android17-display.sha256"
+    for path in vendor/etc/init/hw/init.qti.kernel.rc vendor/etc/ueventd.rc vendor/etc/init/android.hardware.{gatekeeper,security.keymint}-service-qti.rc;do
         expected[$path]=vendor/uke/qtee/$path
     done
 fi
@@ -111,6 +114,10 @@ read -r -a copies <<< "${data[PRODUCT_COPY_FILES]}"
 for item in "${copies[@]}"; do
     dest=${item#*:}
     dest=${dest%%:*}
+    if [[ $dest == vendor/firmware/* && ${expected[$dest]+yes} ]];then
+        [[ ${item%%:*} == "${expected[$dest]}" ]] || die "$dest"
+        expected[$dest]=''
+    fi
     case $dest in
         vendor/etc/fstab.*|odm/etc/fstab.*|vendor_ramdisk/first_stage_ramdisk/fstab.*|*/etc/*charger*fsta*|*/etc/init/*.rc|vendor/etc/ueventd.rc)
             if [[ -n ${expected[$dest]+x} ]]; then

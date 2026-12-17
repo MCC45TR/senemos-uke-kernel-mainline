@@ -31,7 +31,11 @@ GPT disk and confirms Linux PID 1 and power down. Android init and
 the tablet hardware require separate validation.
 
 The kernel check covers both native and hosted profiles, the Image, DTB,
-embedded configuration, module signatures, ABI and load order.
+embedded configuration, module signatures, ABI and load order. It
+requires the ABL handoff functions, UFS and USB overlays and panel
+selection table in System.map. The standalone DTB identifies the board.
+Keep the bootloader-supplied hardware description for the kernel's
+early transformation. Do not substitute the standalone DTB.
 The output contains a first-stage module tree and a display module
 tree for vendor_dlkm. Preserve the release and SHA-256 receipt.
 First-stage Android init reads `modules.options` to request wrapped keys
@@ -277,9 +281,11 @@ reference. The default display service loads the 22 signed modules in
 order. To test the PenguinOS vendor.modprobe script with the early-init
 trigger and post-fs wait, insert `--vendor-shell "$VENDOR_SH"` after
 `--ufs`. Extract bin/sh privately from the same reference vendor image.
-The guest checks the shell digest and requires the readiness property
-before the data checkpoint. The test omits the rest of Xiaomi init and
-does not validate firmware, panel or touch hardware.
+Use the offline transport and policy output below as PRODUCT_OUT.
+The guest checks firmware bytes and labels in the vendor filesystem,
+reads back the direct firmware path before module startup and requires
+the readiness property before the data checkpoint. The test omits the
+rest of Xiaomi init and cannot prove firmware requests from real hardware.
 
 Optionally append `--qtee "$TRANSPORT"` after the UFS options.
 Supply the private output of `boot/initramfs/android/prepare-android17-qtee.sh`
@@ -367,14 +373,18 @@ framework build. It retains the same kernel exclusions and never requests
 boot, vbmeta, userdata, super, DLKM or OTA output. Use it only in the
 dedicated private checkout after the normal framework input checks.
 Keep the sibling `boot/android17/lineage` and `boot/android17/msm` trees.
-Include `android17-storage.sh`, `android17-lineage-storage.awk` and
+Include `android17-storage.sh`, `android17-lineage-storage.awk`,
+`uke-android17-display.sha256` and
 `evolutionx-uke-20260821-qtee.json` under `boot/initramfs/android`.
 Prepare the transport on the PC from the private, verified output of
-`boot/initramfs/android/prepare-android17-qtee.sh`.
+`boot/initramfs/android/prepare-android17-qtee.sh`. Supply the private
+Uke firmware directory containing the qcom subtree named in the display
+inventory. Keep the GPU and both panel variants private.
 
 ```bash
 profile="$SENEMOS/boot/android17/penguin"
-bash "$profile/qtee.sh" prepare "$TRANSPORT" "$NEW_QTEE_DIRECTORY"
+bash "$profile/qtee.sh" prepare "$TRANSPORT" "$FIRMWARE" \
+    "$ANDROID_ROOT/device/uke/senemos-storage" "$NEW_QTEE_DIRECTORY"
 ```
 
 Place that small directory at `vendor/uke/qtee` on the private builder.
@@ -383,8 +393,10 @@ build temporarily selects the Senemos source for Xiaomi's vendor_modprobe
 shell module. It requires the complete matching vendor_dlkm image and
 checks /proc/modules before setting vendor.all.modules.ready.
 Keep the original directory, credentials and signing keys on the PC.
-The new directory contains eight selected files plus Blueprint and
-SELinux sources. It excludes the reference binary policy, library for
+The directory includes eight transport inputs, the module loader,
+five firmware files, Blueprint and SELinux sources and a copy of the
+reviewed kernel init script. That copy sets the direct firmware path
+before launching the loader. It excludes the reference binary policy, library for
 Keymaster 4.1 and all private keys. The selected Xiaomi vendor blobs
 must match the existing Uke transport inventory. Soong provides the
 Keymaster 4.1 library from the Android hardware interfaces.
@@ -426,11 +438,12 @@ the test guest.
 ```bash
 SECILC="$ANDROID_SECILC" BPFMT="$ANDROID_BPFMT" \
     "$SENEMOS/tests/boot-dispatch/android17-penguin-qtee.sh" \
-    "$ANDROID_ROOT" "$PRODUCT_OUT" "$UKE_REFERENCE" "$TRANSPORT" "$NEW_GUEST_DIR"
+    "$ANDROID_ROOT" "$PRODUCT_OUT" "$UKE_REFERENCE" "$TRANSPORT" \
+    "$FIRMWARE" "$VENDOR_SH" "$NEW_GUEST_DIR"
 ```
 
 For the split UFS guest, set `PRODUCT_OUT` to the new directory and use
-`--ufs --qtee "$TRANSPORT"`. This offline test uses the checked reference
+`--ufs --vendor-shell "$VENDOR_SH" --qtee "$TRANSPORT"`. This offline test uses the checked reference
 HIDL library, original PenguinOS framework and a newly compiled guest
 policy. It does not build Android vendor or ODM images.
 

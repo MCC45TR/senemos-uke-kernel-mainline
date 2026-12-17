@@ -4,11 +4,13 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
-[[ $# == 2 ]] || { echo "Usage: $0 PROBED_ANDROID_ROOT XIAOMI_VENDOR_ROOT" >&2; exit 2; }
+[[ $# == 2 || $# == 3 ]] || { echo "Usage: $0 PROBED_ANDROID_ROOT XIAOMI_VENDOR_ROOT [FIRMWARE]" >&2; exit 2; }
 here=$(cd -- "$(dirname -- "$0")/../../boot/android17/lineage" && pwd)
 tool=$here/../../initramfs/android/android17-storage.sh
 common=$(realpath -e "$1/device/xiaomi/sm8635-common")
 vendor=$(realpath -e "$2/sm8635-common")
+firmware=
+if [[ $# == 3 ]];then firmware=$(realpath -e "$3");fi
 tmp=$(mktemp -d)
 trap 'find "$tmp" -depth -delete' EXIT
 cd "$tmp"
@@ -68,6 +70,10 @@ image() {
         printf '%s\n' 'sif /bin/vendor_modprobe.sh gid 2000' \
             'ea_set -f label /bin/vendor_modprobe.sh security.selinux' >>edit
     fi
+    if [[ $part == vendor && -d vendor/firmware ]];then
+        printf 'u:object_r:vendor_uke_display_fw:s0\0' >fwlabel
+        find vendor/firmware -type f -printf 'ea_set -f fwlabel /firmware/%P security.selinux\n' >>edit
+    fi
     debugfs -w -f edit "$part.img" > fs.log 2>&1
 }
 lock() {
@@ -79,35 +85,61 @@ image odm
 lock
 bash "$tool" verify-images trial "$(digest trial)" . proof
 jq -e '(.init_sha256|length)==10' proof/vendor-storage.json >/dev/null
-penguin=$here/../penguin/verify-storage.sh
-reject bash "$penguin" .
-install -Dm755 "$here/../penguin/vendor_modprobe.sh" vendor/bin/vendor_modprobe.sh
-echo '# changed' >>vendor/bin/vendor_modprobe.sh
-image vendor
-reject bash "$penguin" .
-install -m755 "$here/../penguin/vendor_modprobe.sh" vendor/bin/vendor_modprobe.sh
-image vendor
-bash "$penguin" . > raw.json
-jq -e --arg v "$(digest vendor.img)" --arg o "$(digest odm.img)" '
-    .vendor_sha256==$v and .odm_sha256==$o and
-    .build_files_sha256=={"vendor.img":$v,"odm.img":$o}' raw.json >/dev/null
-img2simg vendor.img sparse.img
-mv sparse.img vendor.img
-bash "$penguin" . > sparse.json
-jq -e --arg v "$(digest vendor.img)" --slurpfile raw raw.json '
-    .build_files_sha256["vendor.img"]==$v and .vendor_sha256!=$v and
-    .fstab_sha256==$raw[0].fstab_sha256 and .init_sha256==$raw[0].init_sha256' sparse.json >/dev/null
-cp vendor/etc/fstab.qcom odm/etc/fstab.qcom
-image odm
-reject bash "$penguin" .
-grep -q 'Unexpected odm fstab selection' log
-rm odm/etc/fstab.qcom
 target=odm/etc/init/init.awinic.rc
-echo 'on fs' >> "$target"
-echo '    mount ext4 /dev/block/bootdevice/by-name/rescue /mnt/rescue noatime' >> "$target"
-image odm
-reject bash "$penguin" .
-grep -q 'Unexpected digest for init.awinic.rc' log
+if [[ -n $firmware ]];then
+    penguin=$here/../penguin/verify-storage.sh
+    mkdir prepared
+    bash "$here/../penguin/display-firmware.sh" stage "$firmware" "$ready" prepared
+    cp -r --preserve=mode prepared/vendor/. vendor/
+    image vendor
+    reject bash "$penguin" .
+    install -Dm755 "$here/../penguin/vendor_modprobe.sh" vendor/bin/vendor_modprobe.sh
+    echo '# changed' >>vendor/bin/vendor_modprobe.sh
+    image vendor
+    reject bash "$penguin" .
+    install -m755 "$here/../penguin/vendor_modprobe.sh" vendor/bin/vendor_modprobe.sh
+    image vendor
+    path=/firmware/qcom/gen71100_gmu.bin
+    debugfs -w -R "ea_rm $path security.selinux" vendor.img >fs.log 2>&1
+    reject bash "$penguin" .
+    echo X >>"vendor$path"
+    image vendor
+    reject bash "$penguin" .
+    cp "prepared/vendor$path" "vendor$path"
+    rc=vendor/etc/init/hw/init.qti.kernel.rc
+    cp "$ready/$rc" "$rc"
+    image vendor
+    reject bash "$penguin" .
+    grep -Fq 'Unexpected digest for init.qti.kernel.rc' log
+    cp "prepared/$rc" "$rc"
+    image vendor
+    bash "$penguin" . > raw.json
+    jq -e --arg v "$(digest vendor.img)" --arg o "$(digest odm.img)" '
+        .vendor_sha256==$v and .odm_sha256==$o and
+        .build_files_sha256=={"vendor.img":$v,"odm.img":$o}' raw.json >/dev/null
+    img2simg vendor.img sparse.img
+    mv sparse.img vendor.img
+    bash "$penguin" . > sparse.json
+    jq -e --arg v "$(digest vendor.img)" --slurpfile raw raw.json '
+        .build_files_sha256["vendor.img"]==$v and .vendor_sha256!=$v and
+        .fstab_sha256==$raw[0].fstab_sha256 and .init_sha256==$raw[0].init_sha256' sparse.json >/dev/null
+    cp vendor/etc/fstab.qcom odm/etc/fstab.qcom
+    image odm
+    reject bash "$penguin" .
+    grep -q 'Unexpected odm fstab selection' log
+    rm odm/etc/fstab.qcom
+    echo 'on fs' >> "$target"
+    echo '    mount ext4 /dev/block/bootdevice/by-name/rescue /mnt/rescue noatime' >> "$target"
+    image odm
+    reject bash "$penguin" .
+    grep -q 'Unexpected digest for init.awinic.rc' log
+    cp "$ready/$rc" "$rc"
+    echo 'PASS PenguinOS raw and sparse vendor images, firmware, labels, kernel init and loader checks'
+else
+    echo 'on fs' >> "$target"
+    echo '    mount ext4 /dev/block/bootdevice/by-name/rescue /mnt/rescue noatime' >> "$target"
+    image odm
+fi
 image vendor
 lock
 reject bash "$tool" verify-images trial "$(digest trial)" . denied

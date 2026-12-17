@@ -1,2 +1,7 @@
 # SPDX-License-Identifier: MIT
 /dev/tee[0-9]+    u:object_r:tee_device:s0
+/vendor/firmware/qcom/gen71100_gmu[.]bin u:object_r:vendor_uke_display_fw:s0
+/vendor/firmware/qcom/gen71100_sqe[.]fw u:object_r:vendor_uke_display_fw:s0
+/vendor/firmware/qcom/gen71100_zap[.]mbn u:object_r:vendor_uke_display_fw:s0
+/vendor/firmware/qcom/uke/touch/csot/normal[.]bin u:object_r:vendor_uke_display_fw:s0
+/vendor/firmware/qcom/uke/touch/tm/normal[.]bin u:object_r:vendor_uke_display_fw:s0

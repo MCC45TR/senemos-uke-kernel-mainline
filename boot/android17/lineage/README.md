@@ -82,7 +82,8 @@ The build checks the resolved copy destinations before compilation.
 
 Run `tests/boot-dispatch/android17-lineage-storage.sh ANDROID_ROOT XIAOMI_VENDOR_ROOT`
 on Linux with e2fsprogs and the original private vendor sources.
-The test uses disposable ext4 files. The [storage profile](storage.json)
+Supply the private Uke firmware directory as a third argument to include
+PenguinOS vendor image tests. The test uses disposable ext4 files. The [storage profile](storage.json)
 pins sources only. Final vendor and ODM images require a separate
 review with their image hashes and the matching signed boot chain.
 The boot selector requires a separate Linux root, Android userdata

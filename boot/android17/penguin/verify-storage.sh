@@ -42,8 +42,11 @@ grep -Eq '^User: +0 +Group: +2000 ' "$work/loader.stat"
 debugfs -R "ea_get -f $work/label $loader security.selinux" "$work/vendor.img" 2>>"$work/loader.log"
 printf 'u:object_r:vendor_modinstall-sh_exec:s0\0' | cmp - "$work/label"
 debugfs -R "cat $loader" "$work/vendor.img" 2>>"$work/loader.log" | cmp - "$here/vendor_modprobe.sh"
-jq --arg vendor "${raw[vendor]}" --arg odm "${raw[odm]}" \
-    '.logical_partitions={vendor:$vendor,odm:$odm}' "$work/input.json" >"$work/profile.json"
+bash "$here/display-firmware.sh" image "$work/vendor.img"
+jq --arg kernel "$(bash "$here/display-firmware.sh" init-hash)" \
+    --arg vendor "${raw[vendor]}" --arg odm "${raw[odm]}" \
+    '.second_stage.product["vendor/etc/init/hw/init.qti.kernel.rc"]=$kernel |
+      .logical_partitions={vendor:$vendor,odm:$odm}' "$work/input.json" >"$work/profile.json"
 bash "$here/../../initramfs/android/android17-storage.sh" verify-images \
     "$work/profile.json" "$(digest "$work/profile.json")" "$work" "$work/checked"
 for part in vendor odm; do [[ $(digest "$part.img") == "${files[$part]}" ]];done

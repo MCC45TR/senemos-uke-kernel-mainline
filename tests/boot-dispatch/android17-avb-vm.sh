@@ -83,8 +83,9 @@ tee_vendor_files() {
 }
 
 display_firmware() {
-    local path sum fw=$tee_overlay/vendor/firmware
-    local context=$tee_overlay/vendor/etc/selinux/vendor_file_contexts
+    local path sum product=${1:-$tee_overlay}
+    local fw=$product/vendor/firmware
+    local context=$product/vendor/etc/selinux/vendor_file_contexts
     for path in /firmware /firmware/qcom /firmware/qcom/uke /firmware/qcom/uke/touch \
                 /firmware/qcom/uke/touch/csot /firmware/qcom/uke/touch/tm; do
         install -dm755 "vendor.fs$path"
@@ -97,7 +98,9 @@ display_firmware() {
         check "vendor.fs/firmware/$path" "$sum"
         echo "vendor_uke_display_fw /firmware/$path" >> vendor.labels
     done < "$android/uke-android17-display.sha256"
-    cmp "$tee_overlay/vendor/etc/init/uke-android17-display.rc" "$android/uke-android17-display.rc"
+    if [[ $# == 0 ]];then
+        cmp "$tee_overlay/vendor/etc/init/uke-android17-display.rc" "$android/uke-android17-display.rc"
+    fi
 }
 
 graphics_files() {
@@ -314,6 +317,9 @@ make_vm_chain() {
                 truncate -s "${fs_mb}M" "$part.img"
                 mkfs.ext4 -qF -b 4096 -E no_copy_xattrs -d "$part.fs" "$part.img"
                 if [[ $mode == --policy || $mode == --services || ${1:-} == --penguin-framework ]]; then label_fixture "$part"; fi
+            fi
+            if [[ ${1:-} == --penguin-framework && $part == vendor && -n ${vendor_shell:-} ]];then
+                bash "$repo/boot/android17/penguin/display-firmware.sh" image "$part.img"
             fi
             avbtool add_hashtree_footer --image "$part.img" --partition_name "$part" \
                 --partition_size "$(((fs_mb+4)*1048576))" --hash_algorithm sha256 --do_not_generate_fec

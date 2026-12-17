@@ -18,7 +18,7 @@ verify_transport() (
 prepare() {
     local source dest path sum
     source=$(realpath -e "$1")
-    dest=$(realpath -e "$(dirname "$2")")/$(basename "$2")
+    dest=$(realpath -e "$(dirname "$4")")/$(basename "$4")
     [[ ! -e $dest && ! -L $dest ]] || fail 'output already exists'
     # The original private receipt covers provenance and the signed RPM digest.
     echo "624acee7a518e4251328f808832b5d82b4e85c7fd4d3c1fcab7bfc8dcf17ff7a  $source/SHA256SUMS" | sha256sum --strict -c --quiet -
@@ -34,6 +34,7 @@ prepare() {
     install -m755 "$here/../vendor_modprobe.sh" "$tmp/vendor/bin/"
     install -m644 "$here/Android.bp.in" "$tmp/Android.bp"
     cp -R "$here/sepolicy" "$tmp/"
+    bash "$here/../display-firmware.sh" stage "$2" "$3" "$tmp"
     verify_transport "$tmp"
     mv -nT "$tmp" "$dest"
     [[ ! -e $tmp ]]
@@ -45,6 +46,7 @@ apply_inputs() {
     [[ -d $base && ! -L $base && ! -L $common && -d $save ]]
     [[ -z $(find "$base" ! -type f ! -type d -print -quit) ]]
     verify_transport "$base"
+    bash "$here/../display-firmware.sh" verify "$base"
     cmp "$here/Android.bp.in" "$base/Android.bp"
     cmp "$here/../vendor_modprobe.sh" "$base/vendor/bin/vendor_modprobe.sh"
     diff -r --no-dereference "$here/sepolicy" "$base/sepolicy"
@@ -113,12 +115,23 @@ BOARD
     mv -fT "$save/new" "$save/3.next"
     sed -i -E 's|vendor/xiaomi/sm8635-common/proprietary/vendor/etc/(ueventd[.]rc:)|vendor/uke/qtee/vendor/etc/\1|;
         s#vendor/xiaomi/sm8635-common/proprietary/vendor/etc/init/(android[.]hardware[.](gatekeeper|security[.]keymint)-service-qti[.]rc:)#vendor/uke/qtee/vendor/etc/init/\1#' "$save/4.next"
-    [[ $(grep -Fc 'vendor/uke/qtee/vendor/etc/' "$save/4.next") == 3 ]]
+    # Select the kernel init copy with the direct firmware path before
+    # vendor.modprobe. All storage actions and service declarations stay pinned.
+    sed -i 's|vendor/xiaomi/sm8635-common/proprietary/vendor/etc/init/hw/init[.]qti[.]kernel[.]rc:|vendor/uke/qtee/vendor/etc/init/hw/init.qti.kernel.rc:|' "$save/4.next"
+    [[ $(grep -Fc 'vendor/uke/qtee/vendor/etc/' "$save/4.next") == 4 ]]
+    bash "$here/../display-firmware.sh" make >>"$save/4.next"
     printf '\nPRODUCT_PACKAGES += libqcomtee libminkadaptor libukeqtee-client\n' >> "$save/4.next"
 }
 verify_output() (
     cd "$1"
     verify_transport .
+    bash "$here/../display-firmware.sh" verify .
+    local ctx=vendor/etc/selinux/vendor_file_contexts
+    # Check exact expressions as well as the xattrs in the final image.
+    # A broader pattern could grant firmware_load to unrelated files.
+    [[ $(grep -c 'u:object_r:vendor_uke_display_fw:s0' "$ctx") == 5 ]]
+    diff -u <(awk '$NF=="u:object_r:vendor_uke_display_fw:s0" {print $1,$NF}' "$here/sepolicy/file_contexts" | sort) \
+            <(awk '$NF=="u:object_r:vendor_uke_display_fw:s0" {print $1,$NF}' "$ctx" | sort)
     cmp "$here/../vendor_modprobe.sh" vendor/bin/vendor_modprobe.sh
     [[ -x vendor/bin/vendor_modprobe.sh && -x vendor/bin/sh && -x vendor/bin/toolbox ]]
     grep -Fxq 'service vendor.modprobe /vendor/bin/vendor_modprobe.sh' vendor/etc/init/hw/init.qti.kernel.rc
@@ -165,8 +178,8 @@ verify_output() (
     echo 'Verified ARM64 QTEE inputs, listener files, Keymaster ABI markers and policy pairing.'
 )
 case ${1:-} in
-    prepare) [[ $# == 3 ]];prepare "$2" "$3";;
+    prepare) [[ $# == 5 ]];prepare "$2" "$3" "$4" "$5";;
     apply) [[ $# == 2 ]];apply_inputs "$2";;
     verify) [[ $# == 2 ]];verify_output "$2";;
-    *) fail 'expected prepare TRANSPORT NEW_OUTPUT, apply SAVE_DIR or verify PRODUCT_OUT';;
+    *) fail 'expected prepare TRANSPORT FIRMWARE STORAGE NEW_OUTPUT, apply SAVE_DIR or verify PRODUCT_OUT';;
 esac

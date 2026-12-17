@@ -20,7 +20,11 @@ else
 fi
 tr -d '\r' <"$2" | awk -v start="$start" -v finish="$finish" -v name="$name" '
     /target=\/vendor_dlkm,type=ext4\)=0: Success$/ { if (state) exit 1;state=1 }
+    /^\[ *[0-9.]+\] \/vendor\/firmware$/ {
+        if (state!=1 || firmware++) exit 1
+    }
     index($0,start) {
+        if (name=="vendor.modprobe" && !firmware) exit 1
         if (state!=1) exit 1
         if (name!="vendor.modprobe" && !index($0,"context u:r:vendor_modprobe:s0")) exit 1
         state=2

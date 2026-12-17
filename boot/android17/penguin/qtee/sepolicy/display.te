@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Direct mainline requests for the Uke GPU and touch firmware only.
+type vendor_uke_display_fw, file_type, vendor_file_type;
+allow kernel vendor_uke_display_fw:file { getattr open read };
+allow kernel vendor_uke_display_fw:system firmware_load;

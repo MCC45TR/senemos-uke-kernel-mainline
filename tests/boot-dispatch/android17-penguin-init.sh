@@ -206,22 +206,25 @@ penguin_policy_files() {
                 install -m755 "$repo/boot/android17/penguin/vendor_modprobe.sh" vendor.fs/bin/vendor_modprobe.sh
                 echo 'vendor_shell_exec /bin/sh' >>vendor.labels
                 echo 'vendor_modinstall-sh_exec /bin/vendor_modprobe.sh' >>vendor.labels
-                cat >>vendor.fs/etc/init/vm-storage.rc <<'RC'
-on early-init && property:ro.vendor.qti.load_dlkm.service=""
-    start vendor.modprobe
-
-service vendor.modprobe /vendor/bin/vendor_modprobe.sh
-    class main
-    user root
-    group root system
-    disabled
-    stdio_to_kmsg
-    seclabel u:r:vendor_modprobe:s0
-    oneshot
-
-on post-fs
-    wait_for_prop vendor.all.modules.ready 1
-RC
+                local android=$repo/boot/initramfs/android
+                bash "$repo/boot/android17/penguin/display-firmware.sh" verify "$penguin_images"
+                display_firmware "$penguin_images"
+                # Only the module trigger, service and wait are relevant to
+                # this guest. Read the kernel path back before starting it.
+                awk '
+                    /^on early-init && property:ro.vendor.qti.load_dlkm.service=""$/ {print}
+                    /^    write \/sys\/module\/firmware_class\/parameters\/path / {
+                        print
+                        print "    copy /sys/module/firmware_class/parameters/path /dev/kmsg"
+                        n++
+                    }
+                    /^    start vendor[.]modprobe$/ {print;print "";n++}
+                    /^    wait_for_prop vendor.all.modules.ready 1$/ {print "on post-fs";print;print "";n++}
+                    /^service vendor[.]modprobe / {svc=1;n++}
+                    svc {print}
+                    svc && /^    oneshot$/ {svc=0}
+                    END {if (svc || n!=4) exit 1}
+                ' "$penguin_images/vendor/etc/init/hw/init.qti.kernel.rc" >>vendor.fs/etc/init/vm-storage.rc
             else
                 install -m644 "$repo/boot/initramfs/android/uke-android17-display.rc" vendor.fs/etc/init/
                 echo 'vendor_configs_file /etc/init/uke-android17-display.rc' >>vendor.labels

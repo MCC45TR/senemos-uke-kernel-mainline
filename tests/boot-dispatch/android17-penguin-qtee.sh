@@ -5,13 +5,15 @@
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0
-[[ $# == 5 ]] || { echo "Usage: $0 ANDROID_ROOT PRODUCT_OUT UKE_REFERENCE TRANSPORT NEW_GUEST_DIR" >&2;exit 2; }
+[[ $# == 7 ]] || { echo "Usage: $0 ANDROID_ROOT PRODUCT_OUT UKE_REFERENCE TRANSPORT FIRMWARE VENDOR_SH NEW_GUEST_DIR" >&2;exit 2; }
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 android=$(realpath -e "$1")
 product=$(realpath -e "$2")
 reference=$(realpath -e "$3")
 transport=$(realpath -e "$4")
-dest=$(realpath -e "$(dirname "$5")")/$(basename "$5")
+firmware=$(realpath -e "$5")
+vendor_shell=$(realpath -e "$6")
+dest=$(realpath -e "$(dirname "$7")")/$(basename "$7")
 [[ ! -e $dest && ! -L $dest ]]
 (( $(df --output=avail -B1 "$(dirname "$dest")"|tail -1) > 48000000000 ))
 here=$repo/boot/android17/penguin
@@ -39,8 +41,8 @@ checkout "$v" proprietary/vendor/etc/ueventd.rc
 checkout hardware/interfaces keymaster/4.1/Android.bp
 mkdir -p vendor/uke save device/uke/penguin
 cp "$android/device/uke/penguin/aospa_uke_senemos.mk" device/uke/penguin/
-bash "$here/qtee.sh" prepare "$transport" vendor/uke/qtee
-reject bash "$here/qtee.sh" prepare "$transport" vendor/uke/qtee
+bash "$here/qtee.sh" prepare "$transport" "$firmware" "$android/device/uke/senemos-storage" vendor/uke/qtee
+reject bash "$here/qtee.sh" prepare "$transport" "$firmware" "$android/device/uke/senemos-storage" vendor/uke/qtee
 reset_inputs() {
     local n
     for n in 0 3 4;do cp "$android/.repo/uke-penguin-overlay/$n" "save/$n.next";done
@@ -61,13 +63,21 @@ verify=(bash "$here/../lineage/verify-product.sh" --penguin)
 original=$android/.repo/uke-penguin.vars
 "${verify[@]}" "$original"
 reject "${verify[@]}" --vendor "$original"
-sed -E -e "s/^BUILDING_(VENDOR|ODM)_IMAGE=''$/BUILDING_\\1_IMAGE='true'/" \
+copies=$(sed -n 's|^PRODUCT_COPY_FILES += \(vendor/uke/qtee/vendor/firmware/.*:\)$(TARGET_COPY_OUT_VENDOR)/|\1vendor/|p' save/4.next |paste -sd' ')
+[[ $(wc -w <<<"$copies") == 5 ]]
+sed -E -e "s#^PRODUCT_COPY_FILES='#PRODUCT_COPY_FILES='$copies #" \
+    -e '/^PRODUCT_COPY_FILES=/s#device/uke/senemos-storage/vendor/etc/init/hw/init.qti.kernel.rc:#vendor/uke/qtee/vendor/etc/init/hw/init.qti.kernel.rc:#' \
+    -e "s/^BUILDING_(VENDOR|ODM)_IMAGE=''$/BUILDING_\\1_IMAGE='true'/" \
     -e "s/^PRODUCT_PACKAGES='/PRODUCT_PACKAGES='libqcomtee libminkadaptor libukeqtee-client /" \
     -e "s#^BOARD_VENDOR_SEPOLICY_DIRS='#BOARD_VENDOR_SEPOLICY_DIRS='vendor/uke/qtee/sepolicy #" \
     -e '/^PRODUCT_COPY_FILES=/s#vendor/xiaomi/sm8635-common/proprietary/(vendor/etc/(ueventd|init/android.hardware.(gatekeeper|security.keymint)-service-qti)[.]rc:)#vendor/uke/qtee/\1#g' \
     "$original" >vendor.vars
 "${verify[@]}" --vendor vendor.vars
 reject "${verify[@]}" vendor.vars
+sed 's#vendor/uke/qtee/vendor/firmware/qcom/gen71100_gmu.bin:#invalid:#' vendor.vars >invalid
+reject "${verify[@]}" --vendor invalid
+sed 's#vendor/uke/qtee/vendor/etc/init/hw/init.qti.kernel.rc:#invalid:#' vendor.vars >invalid
+reject "${verify[@]}" --vendor invalid
 for key in BOOT VBMETA USERDATA VENDOR_BOOT VENDOR_DLKM;do
     sed "s/^BUILDING_${key}_IMAGE=''$/BUILDING_${key}_IMAGE='true'/" vendor.vars >invalid
     reject "${verify[@]}" --vendor invalid
@@ -125,6 +135,10 @@ rules=../vendor/uke/qtee/sepolicy
 cat >../uke.te <<'TE'
 module uke 1.0;
 require {
+    attribute file_type;
+    attribute vendor_file_type;
+    type kernel;
+    class system { firmware_load };
     attribute fs_type;
     attribute sysfs_type;
     type vendor_hal_gatekeeper_qti;
@@ -134,12 +148,12 @@ require {
     class dir { getattr open read search };
 }
 TE
-cat "$rules/tee.te" >>../uke.te
+cat "$rules/tee.te" "$rules/display.te" >>../uke.te
 checkmodule -M -m -C -o ../uke.cil ../uke.te
 # Drop only module dependency markers. These types are defined by the
 # actual vendor CIL, and secilc resolves them with neverallow checks.
 cil=vendor/etc/selinux/vendor_sepolicy.cil
-sed '/^(typeattributeset cil_gen_require /d' ../uke.cil >>"$cil"
+sed -e '/^(typeattributeset cil_gen_require /d' -e 's/^(allow kernel vendor_uke_display_fw /(allow kernel_202604 vendor_uke_display_fw /' ../uke.cil >>"$cil"
 awk '/^genfscon / {
     if ($2!="sysfs" || $4!="u:object_r:vendor_sysfs_uke_tee:s0" || NF!=4)exit 1
     print "(genfscon sysfs \"" $3 "\" (u object_r vendor_sysfs_uke_tee ((s0) (s0))))"; n++
@@ -157,6 +171,18 @@ while read -r sum perm label origin file;do
     echo "$sum  $file" |sha256sum -c --strict --quiet -
 done <"$repo/tests/boot-dispatch/android17-vm-qtee.tsv"
 cp -r ../vendor/uke/qtee/vendor .
+install -m755 "$vendor_shell" vendor/bin/sh
+install -m755 "$reference/graphics/vendor/bin/toolbox" vendor/bin/toolbox
+install -m600 "$reference/services/vendor/build.prop" vendor/build.prop
+sha256sum --strict --quiet -c - <<'SUM'
+fdde0368bfe7912da60fdb485aeed3a48d9a61241b20983f657e1389204feeca  vendor/bin/sh
+fc09233acccd194bc48a7b4d12761f1f567cd7b94600dc5ba818311208630e77  vendor/bin/toolbox
+4efbc42da4b1cb90a9e8d28cc5ed3e583049bc810c01016cb9865e4342f4a825  vendor/build.prop
+SUM
+cp vendor/firmware/qcom/gen71100_zap.mbn ../good
+echo X >>vendor/firmware/qcom/gen71100_zap.mbn
+reject bash "$here/qtee.sh" verify .
+mv ../good vendor/firmware/qcom/gen71100_zap.mbn
 bash "$here/qtee.sh" verify .
 mv "vendor/$keymaster" ../original
 cp vendor/lib64/android.hardware.keymaster@4.0.so "vendor/$keymaster"
