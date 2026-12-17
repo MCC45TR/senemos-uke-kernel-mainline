@@ -482,7 +482,13 @@ tests/boot-dispatch/android17-penguin-fedora-storage.sh \
 
 The JSON describes the running Fedora kernel, module binding, ICE
 capabilities on the actual userdata parent, root role, missing or
-ambiguous partition names and metadata type reported by udev. A successful
+ambiguous partition names and metadata type reported by udev. The
+`misc` report classifies the command, flags nonzero bytes in the rest
+of the bootloader message and checks the Virtual A/B merge record.
+The suffix `-with-tail` indicates nonzero bytes after the terminator.
+Keep pending requests intact. Investigate any nonempty field or
+non-idle merge before a boot change. The check never clears a command
+or returns its raw arguments. A successful
 observation can still show an unusable layout. If Fedora occupies userdata,
 preserve it and stop before any Android installation. The check makes
 no key requests and cannot qualify Android KeyMint or authorize a flash.

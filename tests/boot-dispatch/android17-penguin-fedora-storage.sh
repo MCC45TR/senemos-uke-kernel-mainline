@@ -84,11 +84,43 @@ if node=$(partition metadata);then
     observed=$(udevadm info --query=property --name="$node" |sed -n 's/^ID_FS_TYPE=//p')
     case $observed in ext4|f2fs) metadata_type=$observed;; esac
 fi
+# Read only the bootloader_message and Virtual A/B message. Do not
+# export raw arguments, vendor bytes or input identifiers to the PC.
+observe_misc(){
+    local device=$1 bcb merge command kind other=false idle=false
+    bcb=$(od -An -v -tx1 -N2048 "$device" |tr -d ' \n')
+    merge=$(od -An -v -tx1 -j32768 -N64 "$device" |tr -d ' \n')
+    [[ ${#bcb} == 4096 && ${#merge} == 128 &&
+       $(od -An -v -tx1 -N2048 "$device" |tr -d ' \n') == "$bcb" &&
+       $(od -An -v -tx1 -j32768 -N64 "$device" |tr -d ' \n') == "$merge" ]] || return 1
+    command=${bcb:0:64}
+    local recovery
+    recovery=$(printf 'boot-recovery\0' |od -An -v -tx1 |tr -d ' \n')
+    case $command in
+        *[!0]*) kind=other ;;
+        *) kind=empty ;;
+    esac
+    if [[ $command == "$recovery"* ]];then
+        kind=boot-recovery
+        if [[ ${command#"$recovery"} == *[!0]* ]];then kind=boot-recovery-with-tail;fi
+    elif [[ $command == 00* && $kind == other ]];then
+        kind=empty-with-tail
+    fi
+    if [[ ${bcb:64} == *[!0]* ]];then other=true;fi
+    # Match the merge message policy in boot/image/provision/android-idle.hpp.
+    if [[ $merge =~ ^02b00a7456000[01]0{114}$ ]];then idle=true;fi
+    jq -cn --arg command "$kind" --argjson other "$other" --argjson idle "$idle" '
+        {command:$command,other_bcb_fields_nonzero:$other,merge_idle:$idle}'
+}
+misc=$(partition misc)
+[[ $(blockdev --getsize64 "$misc") == 4194304 ]]
+report=$(observe_misc "$misc")
+[[ $(partition misc) == "$misc" ]]
 check_slot
-jq -cn --arg kernel "$release" --arg slot "$slot" --arg role "$role" --arg missing "${missing[*]}" \
+jq -cn --argjson misc "$report" --arg kernel "$release" --arg slot "$slot" --arg role "$role" --arg missing "${missing[*]}" \
     --arg metadata "$metadata_type" --argjson slots "$slots" --argjson bits "$bits" '
     {scope:"running-fedora-only",kernel:$kernel,slot:$slot,root:$role,qtee_implementation:4,
      ufs_bsg:true,wrapped_keys:true,slots:$slots,dun_bits:$bits,xts_4096:true,
-     metadata_udev:$metadata,missing_or_ambiguous:($missing|split(" ")),installation_authorized:false}'
+     metadata_udev:$metadata,misc:$misc,missing_or_ambiguous:($missing|split(" ")),installation_authorized:false}'
 FEDORA
 } |timeout 35 bash "$helper" admin /dev/stdin
