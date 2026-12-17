@@ -98,7 +98,9 @@ BOARD
         client && /"proprietary\/vendor\/lib64\/libkeymasterdeviceutils.so"/ {
             sub(/proprietary\/vendor\/lib64\/libkeymasterdeviceutils[.]so/,":uke_qtee_keymaster"); b++
         }
-        client && /"libminkdescriptor",/ {sub(/libminkdescriptor/,"libukeqtee-client"); c++}
+        # The client brings in libminkdescriptor at runtime. Soong also
+        # needs its exports directly to check TimedRetryForwarder_new.
+        client && /"libminkdescriptor",/ {print "                \"libukeqtee-client\","; c++}
         daemon && /shared_libs: \[/ {
             print
             print "                \"libminkadaptor\","
@@ -158,6 +160,8 @@ verify_output() (
         [[ -s $file && ! -L $file ]]
         readelf -hW "$file" | grep -Eq 'Machine: +AArch64$'
     done
+    readelf -dW vendor/lib64/libukeqtee-client.so | grep -F 'Shared library: [libminkdescriptor.so]' >/dev/null
+    nm -D --defined-only vendor/lib64/libminkdescriptor.so | grep -F ' T _Z23TimedRetryForwarder_newmm6ObjectPS_' >/dev/null
     readelf -dW "$keymaster" | grep -Fq 'Library soname: [android.hardware.keymaster@4.1.so]'
     readelf -dW "$keymaster" | grep -Fq 'Shared library: [android.hardware.keymaster@4.0.so]'
     readelf --dyn-syms --wide "$keymaster" | awk '$7!="UND" && $8 ~ /keymaster4V4_116IKeymasterDevice8castFrom/ {found=1} END{exit !found}'

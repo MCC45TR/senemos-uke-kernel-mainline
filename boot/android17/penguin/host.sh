@@ -245,6 +245,11 @@ if [[ $1 == vendor ]];then
     [[ ${#targets[@]} == 30 ]]
     targets+=(device/uke/penguin/aospa_uke_senemos.mk)
     bash "$here/qtee.sh" apply "$save"
+
+    # Senemos exposes the mainline UFS BSG interface. Select the QTI
+    # implementation that uses the matching bionic UAPI.
+    [[ $(git -C vendor/qcom/opensource/recovery-ext rev-parse HEAD) == f9e361f646822b7161c1b31150e7c78dd0b5775a ]]
+    echo '$(call soong_config_set,ufsbsg,ufsframework,bsg)' >>"$save/0.next"
     contexts=device/qcom/sepolicy_vndr/generic/vendor/common/file_contexts
     targets+=("$contexts")
     bash "$here/render-contexts.sh" prepare "$contexts" >"$save/31.next"
@@ -254,6 +259,15 @@ if [[ $1 == vendor ]];then
     targets+=("$composer/drm/ResourceManager.cpp")
     bash "$here/drm-primary.sh" prepare "${targets[32]}" >"$save/32.next"
     [[ $(sha256sum <"$save/32.next") == '3e9be102002c1fafbcb5accba70336eb04b420e1ca757924f5e4398a80561e1e  -' ]]
+    # Keep Xiaomi's per-device A2DP list (including LHDC). Remove only
+    # the conflicting generic Pineapple assignment in the build overlay.
+    audio=vendor/qcom/opensource/audio-hal/primary-hal/configs/pineapple/pineapple.mk
+    sha256sum --strict --quiet -c - <<SUM
+4d2ba53f61f43394ed7fb694a8a3816512252b4d70b970ed6601d6ba53befde6  $audio
+48e4b651fc4d1492450c2aca5ea371de08d5a3d6734fe8137d04dba5108e89c9  device/xiaomi/sm8635-common/vendor.prop
+SUM
+    targets+=("$audio")
+    sed '368,370d' "$audio" >"$save/33.next"
     partitions+=(vendor odm)
     command -v debugfs >/dev/null || die 'Missing e2fsprogs debugfs'
     more_images+=(vendorimage odmimage simg2img)
