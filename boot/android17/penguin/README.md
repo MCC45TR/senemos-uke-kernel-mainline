@@ -20,6 +20,7 @@ Fedora dtc tools available. The optional last directory must be new.
 
 ```bash
 tests/boot-dispatch/android17-penguin.sh "$LINUX_SOURCE" "$SENEMOS_OUTPUT"
+tests/boot-dispatch/android17-penguin-vold.sh "$ANDROID_ROOT" "$LINUX_SOURCE"
 tests/boot-dispatch/android17-penguin-vm.sh "$SENEMOS_OUTPUT"
 boot/android17/penguin/check-senemos.sh "$LINUX_SOURCE" "$SENEMOS_OUTPUT" "$NEW_MODULE_TREE"
 ```
@@ -33,6 +34,14 @@ The kernel check covers both native and hosted profiles, the Image, DTB,
 embedded configuration, module signatures, ABI and load order.
 The output contains a first-stage module tree and a display module
 tree for vendor_dlkm. Preserve the release and SHA-256 receipt.
+First-stage Android init reads `modules.options` to request wrapped keys
+from Qualcomm ICE before the UFS host probes. Regenerate older trees
+with empty options. Check the actual UFS key capabilities on the tablet
+before using encrypted data. QEMU can verify module arguments and order only.
+The offline vold test needs the synchronized Android Git objects, Clang,
+llvm-objcopy and GCC. It compares synthetic ARM64 ioctl headers for both
+wrapped key formats and exercises the Senemos compatibility code.
+
 A development Image with no embedded archive cannot boot this product
 by itself. The signed production composition still needs the shared
 initramfs, verified Android handoff and matching module inventory.
@@ -271,6 +280,9 @@ The optional `vendor` command adds the two device image targets to the
 framework build. It retains the same kernel exclusions and never requests
 boot, vbmeta, userdata, super, DLKM or OTA output. Use it only in the
 dedicated private checkout after the normal framework input checks.
+Keep the sibling `boot/android17/lineage` and `boot/android17/msm` trees.
+Include `android17-storage.sh`, `android17-lineage-storage.awk` and
+`evolutionx-uke-20260821-qtee.json` under `boot/initramfs/android`.
 Prepare the transport on the PC from the private, verified output of
 `boot/initramfs/android/prepare-android17-qtee.sh`.
 
@@ -298,6 +310,13 @@ when transferring a vendor build. The list includes both allocator AIDL
 versions, the minigbm libraries, service definitions and VINTF fragments.
 Run `bash "$profile/graphics-runtime.sh" "$PRODUCT_OUT"` to regenerate
 the list from the installed vendor tree.
+
+Keep `vendor-storage.json` with the images. The vendor build uses
+debugfs and the Android host simg2img tool to check the packaged fstab,
+charger mounts and ten pinned init files in raw or sparse ext4 images.
+To repeat this check, run `bash "$profile/verify-storage.sh" "$PRODUCT_OUT"`
+with both tools on PATH. The report records observed file and raw partition
+hashes. It does not authorize deployment or replace AVB verification.
 
 Use `vendor` for retries in the same output directory. The framework-only
 command rejects device images in its output. A successful device-image

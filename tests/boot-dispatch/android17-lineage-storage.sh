@@ -74,10 +74,29 @@ image odm
 lock
 bash "$tool" verify-images trial "$(digest trial)" . proof
 jq -e '(.init_sha256|length)==10' proof/vendor-storage.json >/dev/null
+penguin=$here/../penguin/verify-storage.sh
+bash "$penguin" . > raw.json
+jq -e --arg v "$(digest vendor.img)" --arg o "$(digest odm.img)" '
+    .vendor_sha256==$v and .odm_sha256==$o and
+    .build_files_sha256=={"vendor.img":$v,"odm.img":$o}' raw.json >/dev/null
+img2simg vendor.img sparse.img
+mv sparse.img vendor.img
+bash "$penguin" . > sparse.json
+jq -e --arg v "$(digest vendor.img)" --slurpfile raw raw.json '
+    .build_files_sha256["vendor.img"]==$v and .vendor_sha256!=$v and
+    .fstab_sha256==$raw[0].fstab_sha256 and .init_sha256==$raw[0].init_sha256' sparse.json >/dev/null
+cp vendor/etc/fstab.qcom odm/etc/fstab.qcom
+image odm
+reject bash "$penguin" .
+grep -q 'Unexpected odm fstab selection' log
+rm odm/etc/fstab.qcom
 target=odm/etc/init/init.awinic.rc
 echo 'on fs' >> "$target"
 echo '    mount ext4 /dev/block/bootdevice/by-name/rescue /mnt/rescue noatime' >> "$target"
 image odm
+reject bash "$penguin" .
+grep -q 'Unexpected digest for init.awinic.rc' log
+image vendor
 lock
 reject bash "$tool" verify-images trial "$(digest trial)" . denied
 grep -q 'Unexpected digest for init.awinic.rc' log

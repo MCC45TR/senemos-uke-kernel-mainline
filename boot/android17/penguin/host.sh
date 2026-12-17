@@ -250,7 +250,8 @@ if [[ $1 == vendor ]];then
     bash "$here/render-contexts.sh" prepare "$contexts" >"$save/31.next"
     bash "$here/render-contexts.sh" verify "$save/31.next"
     partitions+=(vendor odm)
-    more_images+=(vendorimage odmimage)
+    command -v debugfs >/dev/null || die 'Missing e2fsprogs debugfs'
+    more_images+=(vendorimage odmimage simg2img)
     cache=.repo/uke-penguin-vendor-overlay
     verify+=(--vendor)
 fi
@@ -323,7 +324,9 @@ if [[ $1 == vendor ]];then
     bash "$here/render-contexts.sh" verify vendor/etc/selinux/vendor_file_contexts
     bash "$here/graphics-runtime.sh" . >graphics-runtime.sha256.tmp
     mv -fT graphics-runtime.sha256.tmp graphics-runtime.sha256
-    sha256sum vendor.img odm.img > vendor.sha256
+    PATH="${avbtool%/*}:$PATH" bash "$here/verify-storage.sh" . >vendor-storage.json.tmp
+    mv -fT vendor-storage.json.tmp vendor-storage.json
+    sha256sum vendor.img odm.img vendor-storage.json > vendor.sha256
     echo 'Framework, vendor and ODM development images only. Do not flash these files.'
 else
     echo 'Framework partitions and graphics modules only. Do not flash these files.'

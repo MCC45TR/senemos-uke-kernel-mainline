@@ -350,6 +350,13 @@ CONFIG
     grep -Fxq "vm-init: kernel $release, executing /init as PID 1" normalized
     grep -Fq 'init: init first stage started!' normalized
     grep -Fq "init: Loaded 35 modules from /lib/modules/$release" normalized
+    # Check the actual argument passed by Android init, including the
+    # discovery and invalid AVB cases. QEMU cannot attest Qualcomm HWKM.
+    awk -v expected="qcom_ice.ko with args 'use_wrapped_keys=1'" '
+        /init: Loading module .*\/qcom_ice\.ko / {if (++ice != 1 || !index($0, expected)) bad=1}
+        /init: Loaded kernel module .*\/qcom_ice\.ko$/ {ready=ice}
+        /init: Loading module .*\/ufs-qcom\.ko / {if (!ready || ++ufs != 1) bad=1}
+        END {exit bad || !ufs}' normalized
     sed -n 's@^.*init: Loaded kernel module /lib/modules/[^/]*/\(kernel/.*\.ko\)$@\1.zst@p' normalized | sort >loaded
     grep '^kernel/' "$repo/boot/initramfs/android/uke-android17.modules" | sort | cmp - loaded
     if [[ $test == discover ]]; then

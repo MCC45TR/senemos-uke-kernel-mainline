@@ -60,9 +60,19 @@ while IFS= read -r path; do
     loaded[$path]=yes
     sha256sum "$file" >>modules.verified
 done <selected
+# Android init uses libmodprobe instead of dracut. ICE must select wrapped
+# keys before the UFS host probes. Never switch modes on a live controller.
+ice=kernel/drivers/soc/qcom/qcom_ice.ko
+ufs=kernel/drivers/ufs/host/ufs-qcom.ko
+grep -Fxq "$ice" early
+grep -Fxq "$ufs" early
+modinfo -F parm "$prefix/$ice" | grep -E '^use_wrapped_keys:.*\(bool\)$' >/dev/null
+awk -v host="$ufs:" -v ice="$ice" '$1==host {for(i=2;i<=NF;i++) if($i==ice) ok=1} END{exit !ok}' "$prefix/modules.dep"
+sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$android/../dracut/uke-hwkm.conf" >modules.options
+printf '%s\n' 'options qcom_ice use_wrapped_keys=1' | cmp - modules.options
 {
     printf 'release=%s\n' "$release"
-    sha256sum Image config sm7675-xiaomi-uke.dtb modules.tar.zst modules.verified early late
+    sha256sum Image config sm7675-xiaomi-uke.dtb modules.tar.zst modules.verified early late modules.options
 } >senemos.txt
 if [[ -n $out ]]; then
     for group in early late;do
@@ -79,6 +89,7 @@ if [[ -n $out ]]; then
              }}' "$group" "$prefix/modules.dep" > "$target/modules.dep"
         [[ $(wc -l < "$target/modules.dep") == $(wc -l < "$group") ]]
         touch "$target"/modules.{alias,blocklist,options,softdep,preloaded}
+        if [[ $group == early ]];then install -m644 modules.options "$target/modules.options";fi
     done
     cp senemos.txt modules.verified staged/
     (cd staged; find . -type f ! -name SHA256SUMS -print0 |sort -z|xargs -0 sha256sum >SHA256SUMS)
