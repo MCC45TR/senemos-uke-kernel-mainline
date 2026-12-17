@@ -6,8 +6,8 @@ ConditionKernelCommandLine=senemos.boot=fedora-backup-v1
 Requires=systemd-udev-trigger.service sys-kernel-config.mount
 After=systemd-udev-trigger.service sys-kernel-config.mount
 AssertPathIsMountPoint=/sys/kernel/config
-Before=uke-fedora-backup.service
-Conflicts=uke-cdc-shell.service sysroot.mount initrd-switch-root.target
+Before=uke-fedora-backup.service shutdown.target
+Conflicts=uke-cdc-shell.service sysroot.mount initrd-switch-root.target shutdown.target
 
 [Service]
 Type=oneshot

@@ -6,10 +6,20 @@ ConditionKernelCommandLine=senemos.boot=fedora-backup-v1
 Requires=uke-fedora-gadget.service
 BindsTo=dev-ttyGS0.device
 After=uke-fedora-gadget.service dev-ttyGS0.device
-Conflicts=sysroot.mount initrd-switch-root.target uke-cdc-shell.service
+Conflicts=sysroot.mount initrd-switch-root.target uke-cdc-shell.service shutdown.target
+Before=shutdown.target
+# Only present in the temporary RAM boot. Return through the normal boot
+# path after a transfer, a missing dependency or a failed connection.
+OnSuccess=reboot.target
+OnFailure=reboot.target
+OnSuccessJobMode=replace-irreversibly
+OnFailureJobMode=replace-irreversibly
+JobTimeoutSec=90
+JobTimeoutAction=reboot
 
 [Service]
 Type=exec
+TimeoutStartSec=60
 ExecStart=/usr/libexec/uke-fedora-source
 StandardInput=tty
 StandardOutput=null

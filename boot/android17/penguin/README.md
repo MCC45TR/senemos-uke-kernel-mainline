@@ -225,6 +225,20 @@ SENEMOS_QEMU="$EMU" SENEMOS_QEMU_SHA256="$EMU_SHA" \
 This checks the private member, service definitions, board identity
 command and USB command handling in isolation. It creates a temporary
 pair and removes it on exit. It does not read a tablet or back up files.
+
+To test automatic return after a failed connection, insert
+`--boot "$QEMU_SYSTEM_AARCH64" "$QEMU_SHA" "$DEV/Image" "$IMAGE_SHA"`
+before the capture arguments. Use the isolated xHCI emulator described
+below with the ARM64 development kernel that accepts an external initrd
+and command line. Allow 4 GiB of available RAM. The VM has no disk,
+network or Uke Type-C controller. The check requires the USB refusal,
+the skipped transfer and a kernel restart request in order.
+
+The temporary service requests a normal reboot on successful transfer,
+failure or startup timeout. Only use it from a one-time RAM boot with a
+verified return path. Never install it in a boot slot. The VM test does
+not establish that the real bootloader will return to Fedora.
+
 With forced built-in initramfs and command line, a one-time RAM boot
 needs a separate kernel link with both members and the flags printed by
 `stage-fedora-backup.sh`. Keep the host key on the PC. Keep the device

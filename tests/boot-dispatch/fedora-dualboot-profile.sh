@@ -4,6 +4,17 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
+ulimit -c 0
+guest=
+if [[ ${1:-} == --boot ]];then
+    [[ $# == 16 && $3 =~ ^[0-9a-f]{64}$ && $5 =~ ^[0-9a-f]{64}$ ]]
+    guest=$(realpath -e -- "$2")
+    image=$(realpath -e -- "$4")
+    [[ -f $guest && -x $guest && -f $image &&
+       $(sha256sum <"$guest" |cut -c1-64) == "$3" &&
+       $(sha256sum <"$image" |cut -c1-64) == "$5" ]]
+    shift 5
+fi
 [[ $# == 11 && $EUID != 0 && $(uname -sm) == 'Linux x86_64' ]]
 emu=$(realpath -e -- "${SENEMOS_QEMU:?set SENEMOS_QEMU to a static ARM64 user emulator}")
 [[ ${SENEMOS_QEMU_SHA256:-} =~ ^[0-9a-f]{64}$ && $(sha256sum <"$emu" |cut -c1-64) == "$SENEMOS_QEMU_SHA256" ]]
@@ -43,8 +54,12 @@ etc/uke-backup-pair/peer.pem
 usr/bin/e2image
 usr/bin/fuser
 usr/lib/systemd/system/uke-fedora-backup.service
+usr/lib/systemd/system/uke-fedora-backup.service.d
+usr/lib/systemd/system/uke-fedora-backup.service.d/50-uke-boot-failure.conf
 usr/lib/systemd/system/uke-fedora-backup.target
 usr/lib/systemd/system/uke-fedora-gadget.service
+usr/lib/systemd/system/uke-fedora-gadget.service.d
+usr/lib/systemd/system/uke-fedora-gadget.service.d/50-uke-boot-failure.conf
 usr/libexec/uke-fedora-acm
 usr/libexec/uke-fedora-source
 PATHS
@@ -61,6 +76,18 @@ for part in local.pem local.key peer.pem; do
 done
 if cmp -s "$pair/host/local.key" "$tmp/root/etc/uke-backup-pair/local.key"; then exit 1; fi
 systemd-analyze --root="$tmp/root" verify uke-fedora-backup.target uke-fedora-backup.service uke-fedora-gadget.service
+for name in uke-fedora-backup uke-fedora-gadget; do
+    service=$tmp/root/usr/lib/systemd/system/$name.service
+    [[ $(readlink "$service.d/50-uke-boot-failure.conf") == /dev/null ]]
+    grep -Eq '^Before=(.* )?shutdown\.target$' "$service"
+    grep -Eq '^Conflicts=.* shutdown\.target$' "$service"
+done
+backup=$tmp/root/usr/lib/systemd/system/uke-fedora-backup.service
+for outcome in Success Failure; do
+    grep -Fxq "On$outcome=reboot.target" "$backup"
+    grep -Fxq "On${outcome}JobMode=replace-irreversibly" "$backup"
+done
+grep -Fxq 'JobTimeoutAction=reboot' "$backup"
 unit=$tmp/root/usr/lib/systemd/system/uke-fedora-gadget.service
 grep -Fxq 'ExecStart=/usr/libexec/uke-fedora-acm manual-on' "$unit"
 grep -Fxq 'ExecStop=/usr/libexec/uke-fedora-acm manual-off' "$unit"
@@ -103,3 +130,27 @@ echo "$flags" >"$tmp/proc/cmdline"
 run '' 1 'Expected the Uke USB serial line' /usr/libexec/uke-fedora-source
 echo 'PASS production ARM64 source refuses debug, conflicting writer and fake tty'
 echo 'PASS private backup member, pinned inputs and offline unit verification'
+
+if [[ -n $guest ]];then
+    # This VM deliberately has no Uke USB controller or disk. The
+    # production service must refuse, then return without an operator.
+    (( $(df -B1 --output=avail "$tmp" |tail -1)>256*1024*1024 ))
+    awk '/^MemAvailable:/{ok=$2>4*1024*1024}END{exit !ok}' /proc/meminfo
+    cat "$1" "$file" >"$tmp/initrd"
+    timeout -k 3 100 "$guest" -machine virt,gic-version=3,virtio-mmio-transports=1 \
+        -cpu max -smp 2 -m 2G -accel tcg -nodefaults -no-reboot -nic none \
+        -display none -monitor none -serial stdio -kernel "$image" -initrd "$tmp/initrd" \
+        -append "console=ttyAMA0 rdinit=/usr/lib/systemd/systemd rd.systemd.show_status=yes rd.systemd.log_target=console rd.systemd.log_level=info systemd.log_color=0 $flags" \
+        2>&1 |head -c 2097152 >"$tmp/boot.log"
+    (( $(stat -c%s "$tmp/boot.log")<2097152 ))
+    awk '
+        /Run \/usr\/lib\/systemd\/systemd as init process/ {init++}
+        /uke-fedora-gadget.service: Main process exited, code=exited, status=69\/UNAVAILABLE/ && init {refused++}
+        /uke-fedora-backup.service: Job uke-fedora-backup.service\/start failed with result .dependency./ && refused {skipped++}
+        /Reached target reboot.target/ && skipped {requested++}
+        /reboot: Restarting system/ && requested {restarted++}
+        /Kernel panic|Ordering cycle|Unknown key|Started uke-fedora-backup.service|Mounted sysroot.mount|Switching root/ {bad=1}
+        END {exit (bad || init!=1 || refused!=1 || skipped!=1 || requested!=1 || restarted!=1)}
+    ' "$tmp/boot.log"
+    echo 'PASS isolated ARM64 initramfs boot, no transfer without Type-C, automatic reboot'
+fi

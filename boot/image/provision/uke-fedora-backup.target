@@ -4,5 +4,5 @@ DefaultDependencies=no
 ConditionPathExists=/etc/initrd-release
 ConditionKernelCommandLine=senemos.boot=fedora-backup-v1
 Requires=systemd-udev-trigger.service uke-fedora-backup.service
-After=systemd-udev-trigger.service
+After=systemd-udev-trigger.service uke-fedora-backup.service
 Conflicts=sysroot.mount initrd-root-fs.target initrd-switch-root.target uke-cdc-shell.service

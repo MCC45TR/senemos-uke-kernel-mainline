@@ -39,12 +39,13 @@ cp -- "$8" "$work/control.rpm"
 check_file "$work/control.rpm" "$9"
 rpmkeys --dbpath "$7" --checksig -v "$work/control.rpm" >"$work/signature"
 grep -Eq 'Header OpenPGP .*signature.*: OK$' "$work/signature"
-[[ $(rpm -qp --qf '%{NAME}.%{ARCH}' "$work/control.rpm") == uke-control.aarch64 ]]
+[[ $(rpm --dbpath "$7" -qp --qf '%{NAME}.%{ARCH}' "$work/control.rpm") == uke-control.aarch64 ]]
 rpm2cpio "$work/control.rpm" |cpio -i --quiet --to-stdout './usr/libexec/senemos-uke/uke-usb-network' >"$work/acm"
 grep -aFq 'Usage: uke-usb-network manual-on|manual-off|' "$work/acm"
 gzip -dc -- "$1" |cpio -it --quiet >"$work/base"
 for path in etc/initrd-release usr/bin/e2fsck usr/bin/udevadm usr/lib/systemd/systemd \
             usr/lib/systemd/system/sys-kernel-config.mount usr/bin/systemctl \
+            usr/lib/systemd/system/{reboot.target,shutdown.target,systemd-reboot.service} usr/lib/systemd/systemd-shutdown \
             usr/bin/uke-boot-status usr/bin/modprobe usr/bin/mount usr/libexec/uke-gpt-capture; do
     grep -Fxq "$path" "$work/base"
 done
@@ -72,6 +73,13 @@ check_file "$tree/usr/libexec/uke-fedora-source" "$4"
 check_file "$tree/usr/bin/e2image" "$6"
 install -Dm644 -t "$tree/usr/lib/systemd/system" "$here"/uke-fedora-backup.{target,service} \
     "$here/uke-fedora-gadget.service"
+# The general splash failure handler starts a new slice during shutdown.
+# Exclude it only for the two RAM transfer services.
+for unit in uke-fedora-backup uke-fedora-gadget; do
+    dropin=$tree/usr/lib/systemd/system/$unit.service.d
+    mkdir "$dropin"
+    ln -s /dev/null "$dropin/50-uke-boot-failure.conf"
+done
 install -d -m700 "$tree/etc/uke-backup-pair"
 install -m600 -t "$tree/etc/uke-backup-pair" "$device"/{local.key,local.pem,peer.pem}
 # All parent directories already exist in the reviewed first member.
