@@ -330,7 +330,10 @@ if [[ $1 == vendor ]];then
     bash "$here/render-contexts.sh" installed vendor/etc/selinux/vendor_file_contexts
     bash "$here/graphics-runtime.sh" . >graphics-runtime.sha256.tmp
     mv -fT graphics-runtime.sha256.tmp graphics-runtime.sha256
-    PATH="${avbtool%/*}:$PATH" bash "$here/verify-storage.sh" . >vendor-storage.json.tmp
+    PATH="${avbtool%/*}:$PATH" bash "$here/verify-storage.sh" --qtee . >vendor-storage.json.tmp
+    jq -e '.qtee_files["vendor/bin/qseecomd"].selinux_type=="tee_exec" and
+           .qtee_files["odm/etc/selinux/precompiled_sepolicy"].selinux_type=="sepolicy_file"' \
+        vendor-storage.json.tmp >/dev/null
     mv -fT vendor-storage.json.tmp vendor-storage.json
     sha256sum vendor.img odm.img vendor-storage.json > vendor.sha256
     echo 'Framework, vendor and ODM development images only. Do not flash these files.'

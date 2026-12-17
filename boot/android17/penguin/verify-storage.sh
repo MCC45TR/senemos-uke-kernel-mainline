@@ -5,7 +5,9 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
-[[ $# == 1 ]] || { echo "Usage: $0 PRODUCT_OUT" >&2;exit 2; }
+qtee=0
+if [[ ${1:-} == --qtee ]];then qtee=1;shift;fi
+[[ $# == 1 ]] || { echo "Usage: $0 [--qtee] PRODUCT_OUT" >&2;exit 2; }
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 profile=$here/../lineage/storage.json
 pin=82828bfb9413bd97e366e14976870d674116ece3d7439688eccec9c57bde6256
@@ -51,7 +53,13 @@ jq --arg kernel "$(bash "$here/display-firmware.sh" init-hash)" \
       .logical_partitions={vendor:$vendor,odm:$odm}' "$work/input.json" >"$work/profile.json"
 bash "$here/../../initramfs/android/android17-storage.sh" verify-images \
     "$work/profile.json" "$(digest "$work/profile.json")" "$work" "$work/checked"
+if (( qtee ));then
+    bash "$here/qtee.sh" images . "$work" >"$work/qtee.json"
+else
+    echo null >"$work/qtee.json"
+fi
 for part in vendor odm; do [[ $(digest "$part.img") == "${files[$part]}" ]];done
 jq --arg source "$pin" --arg vendor "${files[vendor]}" --arg odm "${files[odm]}" \
-    '. + {scope:"penguinos-development-storage", source_profile_sha256:$source,
+    --slurpfile transport "$work/qtee.json" \
+    '. + {scope:"penguinos-development-storage", source_profile_sha256:$source, qtee_files:$transport[0],
           build_files_sha256:{"vendor.img":$vendor,"odm.img":$odm}}' "$work/checked/vendor-storage.json"

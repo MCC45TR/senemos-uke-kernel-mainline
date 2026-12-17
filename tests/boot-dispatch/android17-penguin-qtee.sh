@@ -201,7 +201,12 @@ cp -r ../vendor/uke/qtee/vendor .
 install -m755 "$vendor_shell" vendor/bin/sh
 install -m755 "$reference/graphics/vendor/bin/toolbox" vendor/bin/toolbox
 install -m600 "$reference/services/vendor/build.prop" vendor/build.prop
+install -m600 "$reference/services/odm/etc/build.prop" odm/etc/build.prop
+git --no-replace-objects --git-dir="$android/.repo/projects/$v.git" \
+    show HEAD:proprietary/odm/etc/ueventd.rc >odm/etc/ueventd.rc
 sha256sum --strict --quiet -c - <<'SUM'
+fabea82e0a3b5aa243f63486a556cc575945ff52632452ecfbe4bff44419902f  odm/etc/build.prop
+23205642da85c49bb3fc5216fc702ebcd6fbbb6faad853400b5c9de3ffd3694c  odm/etc/ueventd.rc
 fdde0368bfe7912da60fdb485aeed3a48d9a61241b20983f657e1389204feeca  vendor/bin/sh
 fc09233acccd194bc48a7b4d12761f1f567cd7b94600dc5ba818311208630e77  vendor/bin/toolbox
 4efbc42da4b1cb90a9e8d28cc5ed3e583049bc810c01016cb9865e4342f4a825  vendor/build.prop
@@ -248,6 +253,8 @@ done
 sha256sum -c --strict --quiet policy.sha256
 bash "$here/qtee.sh" verify .
 echo 'PASS matching base policy, new Android policy and wrong Keymaster refusal'
+bash "$repo/tests/boot-dispatch/android17-penguin-qtee-images.sh" \
+    "$PWD" "$android/device/uke/senemos-storage" "$product"
 cd ..
 mv -nT guest "$dest"
 [[ ! -e guest ]]

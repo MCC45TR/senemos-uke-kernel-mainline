@@ -210,9 +210,79 @@ verify_output() (
     done
     echo 'Verified ARM64 QTEE inputs, listener files, Keymaster ABI markers and policy pairing.'
 )
+# Compare the actual raw ext4 payload to the checked staging tree. Never
+# mount a filesystem or use host ownership as Android delivery evidence.
+verify_images() (
+    local raw dir path part file mode gid label image
+    local lock=$here/../../../initramfs/android/evolutionx-uke-20260821-qtee.json
+    raw=$(realpath -e "$2")
+    cd "$1"
+    verify_output . >&2
+    # Android imports both rule files. The vendor digest is part of
+    # transport.sha256. The paired ODM file must not redirect BSG or TEE.
+    echo '23205642da85c49bb3fc5216fc702ebcd6fbbb6faad853400b5c9de3ffd3694c  odm/etc/ueventd.rc' |
+        sha256sum --strict --quiet -c -
+    [[ -s vendor/build.prop && -s odm/etc/build.prop ]] || fail 'missing Uke build properties'
+    dir=$(mktemp -d)
+    trap 'find "$dir" -depth -delete' EXIT
+    jq -er '.transport | (.vendor_files|keys[]|"vendor/"+.),
+        (.listener_files|keys[]|"vendor/lib64/"+.)' "$lock" >"$dir/paths"
+    awk '{print $2}' "$here/transport.sha256" >>"$dir/paths"
+    printf '%s\n' odm/etc/ueventd.rc vendor/etc/selinux/vendor_{sepolicy.cil,file_contexts,property_contexts} \
+        odm/etc/selinux/{odm_sepolicy.cil,precompiled_sepolicy} \
+        odm/etc/selinux/precompiled_sepolicy.{plat,system_ext,product}_sepolicy_and_mapping.sha256 >>"$dir/paths"
+    for file in vendor/{,etc/}build.prop odm/{,etc/}build.prop;do
+        if [[ -s $file ]];then echo "$file" >>"$dir/paths";fi
+    done
+    sort -u "$dir/paths" >"$dir/sorted"
+    read_image() {
+        (ulimit -f 32768; debugfs -R "$1" /proc/self/fd/8) >"$dir/out" 2>"$dir/log"
+        if grep -qv '^debugfs [0-9]' "$dir/log";then fail "cannot read $file from $part.img";fi
+    }
+    for part in vendor odm;do
+        image=$raw/$part.img
+        [[ -f $image && ! -L $image && -s $image ]]
+        exec 8<"$image"
+        while read -r file;do
+            [[ $file == "$part/"* ]] || continue
+            [[ $file =~ ^(vendor|odm)/[a-zA-Z0-9._@/-]+$ && $file != *..* ]]
+            [[ -f $file && -s $file && $(realpath -e "$file") == "$PWD/$file" ]] || fail "missing staged $file"
+            path=/${file#*/}
+            mode=0644
+            gid=0
+            case "$path" in
+                /bin/qseecomd) label=tee_exec;;
+                /bin/hw/android.hardware.gatekeeper-service-qti) label=vendor_hal_gatekeeper_qti_exec;;
+                /bin/hw/android.hardware.security.keymint-service-qti) label=vendor_hal_keymint_qti_exec;;
+                /lib64/*) label=vendor_file;;
+                /etc/selinux/precompiled_sepolicy|/etc/selinux/odm_sepolicy.cil) label=sepolicy_file;;
+                /build.prop) mode=0600; label=vendor_file;;
+                /etc/build.prop) label=vendor_configs_file; if [[ $part == odm ]];then mode=0600;fi;;
+                /etc/*) label=vendor_configs_file;;
+                *) fail "unexpected transport file $file";;
+            esac
+            if [[ $path == /bin/* ]];then mode=0755;gid=2000;fi
+            read_image "stat $path"
+            grep -Eq "^Inode: +[0-9]+ +Type: regular +Mode: +$mode " "$dir/out" || fail "wrong mode for $file"
+            grep -Eq "^User: +0 +Group: +$gid " "$dir/out" || fail "wrong owner for $file"
+            read_image "ea_get -f $dir/label $path security.selinux"
+            printf 'u:object_r:%s:s0\0' "$label" | cmp -s - "$dir/label" || fail "wrong label for $file"
+            unlink "$dir/label"
+            read_image "cat $path"
+            cmp -s "$dir/out" "$file" || fail "packaged bytes differ for $file"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$file" "$(sha256sum <"$dir/out" | cut -d' ' -f1)" \
+                "$mode" "$gid" "$label" >>"$dir/verified"
+        done <"$dir/sorted"
+        exec 8<&-
+    done
+    cut -f1 "$dir/verified" | sort | cmp - "$dir/sorted"
+    jq -Rn '[inputs | split("\t") | {key:.[0],value:{sha256:.[1],mode:.[2],
+        uid:0,gid:(.[3]|tonumber),selinux_type:.[4]}}] | from_entries' <"$dir/verified"
+)
 case ${1:-} in
     prepare) [[ $# == 5 ]];prepare "$2" "$3" "$4" "$5";;
     apply) [[ $# == 2 ]];apply_inputs "$2";;
     verify) [[ $# == 2 ]];verify_output "$2";;
-    *) fail 'expected prepare TRANSPORT FIRMWARE STORAGE NEW_OUTPUT, apply SAVE_DIR or verify PRODUCT_OUT';;
+    images) [[ $# == 3 ]];verify_images "$2" "$3";;
+    *) fail 'expected prepare TRANSPORT FIRMWARE STORAGE NEW_OUTPUT, apply SAVE_DIR, verify PRODUCT_OUT or images PRODUCT_OUT RAW_DIR';;
 esac

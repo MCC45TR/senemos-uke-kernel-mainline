@@ -451,9 +451,15 @@ the list from the installed vendor tree.
 Keep `vendor-storage.json` with the images. The vendor build uses
 debugfs and the Android host simg2img tool to check the packaged fstab,
 charger mounts and ten pinned init files in raw or sparse ext4 images.
-To repeat this check, run `bash "$profile/verify-storage.sh" "$PRODUCT_OUT"`
-with both tools on PATH. The report records observed file and raw partition
-hashes. It does not authorize deployment or replace AVB verification.
+To repeat the vendor build check, run
+`bash "$profile/verify-storage.sh" --qtee "$PRODUCT_OUT"` with both
+tools on PATH. The report includes the observed partition hashes and
+`qtee_files` entries for the listener, KeyMint and Gatekeeper services,
+libraries, init and ueventd rules, build properties and policy files.
+Each entry records the packaged SHA-256, mode, owner, group and SELinux
+type. The storage-only invocation omits `--qtee` and reports a null
+inventory. It cannot qualify the transport. Neither check authorizes
+deployment or replaces AVB verification.
 
 Use `vendor` for retries in the same output directory. The framework-only
 command rejects device images in its output. A successful device-image
@@ -467,7 +473,9 @@ framework overlay cache from the same completed framework build.
 Supply Android's host `secilc` from that source revision and the matching
 `bpfmt`, plus G++, checkmodule, checkpolicy, debugfs and the raw
 framework images. Set `ANDROID_LIBSEPOL_DIR` to the Android libsepol
-source directory containing `include/` and `src/libsepol.a`. The test
+source directory containing `include/` and `src/libsepol.a`. Install
+mkfs.ext4, e2fsdroid, img2simg and simg2img on the PC. Keep at least
+2 GiB available in the temporary directory. The test
 requires an exact binary reproduction of the original policy before
 compiling the additional rules. It checks TEE discovery, wakeup and
 UFS permissions in the binary policy, including isolation from apps.
@@ -484,7 +492,9 @@ SECILC="$ANDROID_SECILC" BPFMT="$ANDROID_BPFMT" ANDROID_LIBSEPOL_DIR="$ANDROID_L
 For the split UFS guest, set `PRODUCT_OUT` to the new directory and use
 `--ufs --vendor-shell "$VENDOR_SH" --qtee "$TRANSPORT"`. This offline test uses the checked reference
 HIDL library, original PenguinOS framework and a newly compiled guest
-policy. It does not build Android vendor or ODM images.
+policy. It also creates temporary ext4 fixtures with the platform and
+device file contexts and compares their raw and sparse reports. It
+does not build Android vendor or ODM images.
 
 ### Check DRM enumeration and device labels
 

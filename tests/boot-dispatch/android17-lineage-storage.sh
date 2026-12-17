@@ -91,6 +91,11 @@ if [[ -n $firmware ]];then
     mkdir prepared
     bash "$here/../penguin/display-firmware.sh" stage "$firmware" "$ready" prepared
     cp -r --preserve=mode prepared/vendor/. vendor/
+    # Exercise the storage check's byte comparison. The separate QTEE
+    # image test uses the actual composer from the PenguinOS build.
+    composer=vendor/apex/com.android.hardware.graphics.composer.drm_hwcomposer.apex
+    mkdir -p vendor/apex
+    printf 'storage test only\n' >"$composer"
     image vendor
     reject bash "$penguin" .
     install -Dm755 "$here/../penguin/vendor_modprobe.sh" vendor/bin/vendor_modprobe.sh
@@ -113,6 +118,9 @@ if [[ -n $firmware ]];then
     grep -Fq 'Unexpected digest for init.qti.kernel.rc' log
     cp "prepared/$rc" "$rc"
     image vendor
+    echo changed >>"$composer"
+    reject bash "$penguin" .
+    printf 'storage test only\n' >"$composer"
     bash "$penguin" . > raw.json
     jq -e --arg v "$(digest vendor.img)" --arg o "$(digest odm.img)" '
         .vendor_sha256==$v and .odm_sha256==$o and
