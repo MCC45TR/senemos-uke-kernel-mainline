@@ -17,6 +17,7 @@ mkdir -p fake/class/{typec/port0-partner,power_supply/qcom-battmgr-usb,usb_role/
 echo 1 >fake/class/power_supply/qcom-battmgr-usb/online
 check_controller(){
     local usb_role='' usb_state='' gadget=''
+    hub='' typec_data='' typec_power=''
     echo "$1" >fake/class/usb_role/a600000.ssusb-role-switch/role
     # shellcheck disable=SC1091
     source ./controller 2>errors
@@ -31,6 +32,30 @@ echo configured >fake/class/udc/a600000.ssusb/state
 check_controller device configured true
 check_controller host unavailable false
 echo "PASS host role, missing controller and device enumeration"
+mkdir -p fake/class/typec/port0 fake/bus/usb/devices
+printf '%s\n' '[host] device' >fake/class/typec/port0/data_role
+printf '%s\n' 'source [sink]' >fake/class/typec/port0/power_role
+tree=fake/devices/platform/soc/a600000.ssusb/xhci-hcd.5.auto/usb1
+mkdir -p "$tree/1-1" fake/other/1-2
+for entry in "$tree/1-1" fake/other/1-2;do
+    ln -s "$(realpath "$entry")" fake/bus/usb/devices/
+    echo 09 >"$entry/bDeviceClass"
+    echo removable >"$entry/removable"
+done
+check_controller host unavailable false
+[[ $hub == true && $typec_data == host && $typec_power == sink ]]
+echo fixed >"$tree/1-1/removable"
+check_controller host unavailable false
+[[ $hub == false ]]
+echo removable >"$tree/1-1/removable"
+echo 03 >"$tree/1-1/bDeviceClass"
+check_controller host unavailable false
+[[ $hub == false ]]
+echo 'host [device]' >fake/class/typec/port0/data_role
+echo '[source] sink' >fake/class/typec/port0/power_role
+check_controller device configured true
+[[ $typec_data == device && $typec_power == source && $hub == false ]]
+echo "PASS removable hub on the tablet controller and independent Type-C roles"
 echo 18d1 >devices/2-1/idVendor;echo d00d >devices/2-1/idProduct;echo uke_test >devices/2-1/serial
 cat >ssh <<'EOF'
 #!/bin/bash
@@ -40,9 +65,13 @@ jq -c --arg id "$(printf uke_test |sha256sum|cut -d' ' -f1)" --arg omit "$MUT" '
     {id:$id,root:"userdata",kernel:"7.3.9",slot:"a",usb:"configured",reboot:"challenge",
      parameter:"challenge",bootloader_mode:"registered",pmic_keys:"present",
      usb_role:"device",usb_power:true,typec_partner:true,gadget_bound:true,
+     typec_data_role:"device",typec_power_role:"sink",removable_hub:false,
      parts:((.partitions+{ssd:32768})|to_entries)}
     | if ($omit=="bootloader_mode" or $omit=="pmic_keys") then del(.[$omit])
       elif $omit=="charge" then .usb="not attached" | .gadget_bound=false
+      elif $omit=="hub" then .usb_role="host" | .typec_data_role="host" | .removable_hub=true |
+          .gadget_bound=false | .usb="unavailable"
+      elif $omit=="conflict" then .typec_data_role="host"
       elif $omit=="disconnected" then .usb="not attached" | .usb_role="none" |
           .usb_power=false | .typec_partner=false | .gadget_bound=false
       else . end' /work/geo
@@ -81,6 +110,10 @@ cat result
 [[ $(wc -l <calls) == 9 ]]
 head -1 result |jq -e '.link=="enumerated"' >/dev/null
 run_watch charge
+head -1 result |jq -e '.link=="data-unconfirmed"' >/dev/null
+run_watch hub
+head -1 result |jq -e '.link=="tablet-host-hub" and .typec_power_role=="sink" and .usb_power' >/dev/null
+run_watch conflict
 head -1 result |jq -e '.link=="data-unconfirmed"' >/dev/null
 run_watch disconnected
 head -1 result |jq -e '.link=="no-connection-detected"' >/dev/null

@@ -55,8 +55,38 @@ auth(){
 # cable is plugged in. Report independent Type-C and power observations.
 udc=/sys/class/udc/a600000.ssusb
 role_path=/sys/class/usb_role/a600000.ssusb-role-switch/role
+typec_role(){
+    local file=$1 selected
+    if [[ ! -r $file ]];then echo unknown;return;fi
+    selected=$(<"$file")
+    case "$selected" in
+        '[host] device'|host) echo host;;
+        'host [device]'|device) echo device;;
+        '[source] sink'|source) echo source;;
+        'source [sink]'|sink) echo sink;;
+        *) echo unknown;;
+    esac
+}
+host_hub(){
+    local item path controller
+    controller=$(readlink -e /sys/devices/platform/soc/a600000.ssusb) || { echo false;return; }
+    for item in /sys/bus/usb/devices/*-*;do
+        [[ -r $item/bDeviceClass && -r $item/removable ]] || continue
+        path=$(readlink -e "$item") || continue
+        [[ $path == "$controller"/xhci-hcd.*/usb*/* ]] || continue
+        if [[ $(<"$item/bDeviceClass") == 09 && $(<"$item/removable") == removable ]];then
+            echo true
+            return
+        fi
+    done
+    echo false
+}
 usb_role=$(cat "$role_path")
 usb_power=$(cat /sys/class/power_supply/qcom-battmgr-usb/online)
+typec_data=$(typec_role /sys/class/typec/port0/data_role)
+typec_power=$(typec_role /sys/class/typec/port0/power_role)
+hub=false
+if [[ $usb_role == host ]];then hub=$(host_hub);fi
 partner=false
 if [[ -d /sys/class/typec/port0-partner ]];then partner=true;fi
 gadget=false
@@ -69,16 +99,21 @@ if [[ $usb_role != host && -r $udc/function && -r $udc/state ]];then
     [[ -n $usb_state ]]
     if [[ -n $function_name ]];then gadget=true;fi
 fi
-[[ $(cat "$role_path") == "$usb_role" ]]
+[[ $(cat "$role_path") == "$usb_role" &&
+   $(typec_role /sys/class/typec/port0/data_role) == "$typec_data" &&
+   $(typec_role /sys/class/typec/port0/power_role) == "$typec_power" ]]
+if [[ $usb_role == host ]];then [[ $(host_hub) == "$hub" ]];fi
 [[ $usb_role =~ ^(none|host|device)$ && $usb_power =~ ^[01]$ ]]
 jq -cn --arg id "$(printf %s "$serial"|sha256sum|cut -d' ' -f1)" \
     --arg slot "$slot" --arg role "$role" --arg kernel "$(uname -r)" \
     --arg usb "$usb_state" --arg role_usb "$usb_role" \
+    --arg data_role "$typec_data" --arg power_role "$typec_power" --argjson hub "$hub" \
     --argjson power "$usb_power" --argjson partner "$partner" --argjson gadget "$gadget" \
     --arg reboot "$(auth CanReboot)" --arg parameter "$(auth CanRebootParameter)" \
     --arg parts "$(awk '$2=="part" && NF==4 {print $4,$3}' <<<"$map")" \
     '{id:$id,slot:$slot,root:$role,kernel:$kernel,usb:$usb,reboot:$reboot,parameter:$parameter,
       bootloader_mode:"registered",pmic_keys:"present",usb_role:$role_usb,
+      typec_data_role:$data_role,typec_power_role:$power_role,removable_hub:$hub,
       usb_power:($power==1),typec_partner:$partner,gadget_bound:$gadget,
       parts:($parts|split("\n")|map(split(" ")|{key:.[0],value:(.[1]|tonumber)}))}'
 FEDORA
@@ -95,7 +130,10 @@ jq -e --slurpfile g "$geometry" '
     ($g[0].partitions|to_entries|all(.value==$actual[.key]))' <<<"$snapshot" >/dev/null ||
     fail 'board or partition geometry differs'
 jq -c '{kernel,slot,root,usb,usb_role,usb_power,typec_partner,gadget_bound,
-    link:(if .usb_role=="device" and .typec_partner and .gadget_bound and .usb=="configured"
+    typec_data_role,typec_power_role,removable_hub,
+    link:(if .usb_role=="host" and .typec_data_role=="host" and .removable_hub
+          then "tablet-host-hub"
+          elif .usb_role=="device" and .typec_data_role!="host" and .typec_partner and .gadget_bound and .usb=="configured"
           then "enumerated"
           elif .usb_role=="none" and .typec_partner==false and .usb_power==false and .usb=="not attached"
           then "no-connection-detected"

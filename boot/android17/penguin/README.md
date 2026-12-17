@@ -387,6 +387,9 @@ device tree link to the PMK8550 provider and the two PMIC input devices.
 It reports Fedora root ownership, reboot authorization and USB state.
 The Type-C partner, USB power, data role and gadget binding are separate
 signals. A charging cable or an unbound gadget can leave data unconfirmed.
+The `tablet-host-hub` result means the tablet is acting as USB host with
+a removable hub on its own controller. Connect a data cable directly
+between tablet and PC, then repeat the check before any boot transition.
 Enumeration in Fedora alone cannot identify a particular PC.
 A challenge requires interactive authorization. Use
 `--wait` in place of `--fedora` before a separately authorized transition
