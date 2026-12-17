@@ -397,6 +397,14 @@ of scratch userdata. The split test preserves the partition numbers
 used for discovery while assigning synthetic offsets. Keep these
 fixtures on the PC. The tests never read physical partition contents.
 
+For a separate negative test, append `--expect-ext4-rejection` immediately
+after `--factory-split`. This runs only the signed guest, with an empty
+64 MiB ext4 metadata volume. The expected result is rejection by the
+F2FS-only first stage, followed by a failed encrypted data mount in
+vold. The test requires both errors and rejects a successful metadata
+or data mount. Run the normal split test separately to check the
+supported filesystem and incorrect AVB digest.
+
 ### Observing a USB handoff
 
 Run the PC observer with the existing authenticated tablet SSH helper.

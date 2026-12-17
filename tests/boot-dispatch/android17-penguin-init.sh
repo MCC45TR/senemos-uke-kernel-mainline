@@ -22,6 +22,7 @@ soc_guest=0
 factory_soc=0
 boot_unit=512
 factory_split=0
+reject_ext4=0
 guest_cpus=2
 machine=virt,gic-version=3
 factory_super=
@@ -69,13 +70,17 @@ if [[ ${1:-} == --standalone ]];then
                     fi
                     boot_unit=4096
                     shift
+                    if (( factory_split )) && [[ ${1:-} == --expect-ext4-rejection ]];then
+                        reject_ext4=1
+                        shift
+                    fi
                 fi
             fi
         fi
     fi
     [[ ( ${1:-} == --framework && $# == 9 ) ||
        ( ${1:-} == --slot-b && ${2:-} == --framework && $# == 10 ) ]] || {
-        echo 'Use --standalone [--boot-chain DTBO GEOMETRY] [--full [--soc-guest] [--super DIR [--factory-avb SIGNED PIN ROOT_PIN RECOVERY [--factory-soc [--factory-4k|--factory-split]]]]] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
+        echo 'Use --standalone [--boot-chain DTBO GEOMETRY] [--full [--soc-guest] [--super DIR [--factory-avb SIGNED PIN ROOT_PIN RECOVERY [--factory-soc [--factory-4k|--factory-split [--expect-ext4-rejection]]]]]] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
         exit 2
     }
 fi
@@ -493,7 +498,12 @@ if (( ufs_test ));then
     install -m400 packed/{manifest,first-stage.cpio.gz} launcher/handoff/
 fi
 truncate -s 64M metadata.test
-mkfs.f2fs -q -f metadata.test
+if (( reject_ext4 ));then
+    # A disposable incompatible metadata volume. No change to the ROM or fstab.
+    mkfs.ext4 -qF -b4096 -L metadata metadata.test
+else
+    mkfs.f2fs -q -f metadata.test
+fi
 drives=(-drive if=none,id=os,format=raw,file=boot.raw,snapshot=on -device virtio-blk-device,drive=os)
 if (( factory_soc ));then
     if (( factory_split ));then
@@ -829,6 +839,7 @@ if (( standalone ));then
     if (( factory_split ));then cp lu4.raw.table lu5.raw.table "$logs/";fi
 fi
 if [[ $slot == b && $ufs_test == 1 ]];then cases=(wrong-slot "${cases[@]}");fi
+if (( reject_ext4 ));then cases=(signed);fi
 for test in "${cases[@]}";do
     cat >args <<CONFIG
 uke.vm_test = "isolated-android17"
@@ -942,7 +953,12 @@ CONFIG
         [[ $controller =~ ^[a-f0-9]+\.virtio_mmio$ ]]
         continue
     fi
-    grep -Fq 'target=/metadata,type=f2fs)=0: Success' normalized
+    if (( reject_ext4 ));then
+        grep -Fq "Invalid f2fs superblock on '/dev/block/by-name/metadata'" normalized
+        if grep -Eq 'target=/(metadata|data),type=.*\)=0: Success' normalized;then exit 1;fi
+    else
+        grep -Fq 'target=/metadata,type=f2fs)=0: Success' normalized
+    fi
     for part in "${logical[@]}";do grep -Fq "Created logical partition ${part}_$slot on device /dev/block/dm-" normalized;done
     if [[ $slot == b ]] && grep -Eq 'Created logical partition .*_a on device' normalized;then exit 1;fi
     if [[ $test == signed ]];then
@@ -991,7 +1007,14 @@ CONFIG
                         grep -Fq 'Calling: /system/bin/vdc checkpoint needsCheckpoint' normalized
                         grep -Fq 'Calling: /system/bin/vdc cryptfs mountFstab /dev/block/bootdevice/by-name/userdata /data' normalized
                         if grep -Eq "IsSlotMarkedSuccessful.*failed|gpt-utils: .*Failed|bootcontrolhal: .*Failed to get disk info|prng_seeder: (Hanging forever|launch terminated)|init: Service 'prng_seeder' |HWRNG read failed" normalized;then exit 1;fi
-                        echo 'PASS signed factory guest reached the encrypted data mount request'
+                        if (( reject_ext4 ));then
+                            grep -Fq 'vold: Failed to create /metadata/vold: Read-only file system' normalized
+                            grep -Fq 'vold: read_key failed in mountFstab' normalized
+                            grep -Eq 'vdc: Command: cryptfs mountFstab .* /data .*Failed:' normalized
+                            echo 'PASS negative test only. Ext4 metadata rejected and encrypted data unavailable.'
+                        else
+                            echo 'PASS signed factory guest reached the encrypted data mount request'
+                        fi
                     fi
                     echo 'PASS six isolated mounts and Boot Control registration. No physical slot result.'
                 fi
