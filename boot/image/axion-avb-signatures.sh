@@ -23,7 +23,7 @@ verify_avb_rsa() {
     read -r value < <(od -An -t u4 -N4 --endian=big -- "$public_key")
     [[ $value == "$bits" ]]
     modulus=$(dd if="$public_key" iflag=skip_bytes,count_bytes skip=8 count="$((bits / 8))" status=none |
-        xxd -p -c512)
+        od -An -v -tx1 | tr -d '[:space:]')
     [[ $modulus =~ ^[a-f0-9]+$ && ${#modulus} -eq $((bits / 4)) ]]
     printf 'asn1=SEQUENCE:rsa\n[rsa]\nmodulus=INTEGER:0x%s\nexponent=INTEGER:65537\n' "$modulus" > "$work/rsa.cnf"
     openssl asn1parse -noout -genconf "$work/rsa.cnf" -out "$work/rsa.der"

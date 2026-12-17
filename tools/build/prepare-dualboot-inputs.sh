@@ -4,7 +4,14 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
-[[ $# == 2 ]] || { echo "Usage: ${0##*/} RPM_TOPDIR NEW_OUTPUT" >&2; exit 2; }
+penguin=
+if [[ ${1:-} == --penguin ]];then
+    penguin=$(realpath -e "$2")
+    input_pin=$3
+    [[ -d $penguin && $input_pin =~ ^[0-9a-f]{64}$ ]]
+    shift 3
+fi
+[[ $# == 2 ]] || { echo "Usage: ${0##*/} [--penguin INPUT_DIR INPUT_PIN] RPM_TOPDIR NEW_OUTPUT" >&2; exit 2; }
 base=$(realpath -e -- "$1")
 parent=$(realpath -e -- "$(dirname -- "$2")")
 dest=$parent/$(basename -- "$2")
@@ -85,6 +92,29 @@ pack() {
         -C "$top" -cf - "$@" | xz -T1 -6 > "result/$archive"
 }
 pack . "$recipe" boot-recipe
+extra=()
+if [[ -n $penguin ]];then
+    # Keep ROM files out of the source tree and include only the three
+    # reviewed inputs, even if the caller has other files in this directory.
+    mkdir rom
+    for input in SHA256SUMS init fstab.qcom vbmeta_system.img;do
+        [[ -f $penguin/$input && ! -L $penguin/$input && $(stat -c%s "$penguin/$input") -le 33554432 ]]
+        install -m644 "$penguin/$input" rom/
+    done
+    (cd rom
+     [[ $(sha256sum <SHA256SUMS | cut -d' ' -f1) == "$input_pin" ]]
+     sha256sum init fstab.qcom vbmeta_system.img | cmp - SHA256SUMS
+     grep -Fxq 'cc64f4adc5796f1c5f681d69e2fc76f904c1859c8148264f7ae95fce1c642691  fstab.qcom' SHA256SUMS
+     file init | grep -q 'ARM aarch64.*statically linked.*Android 37'
+     [[ $(stat -c%s vbmeta_system.img) -le 8192 && $(head -c4 vbmeta_system.img) == AVB0 ]])
+    child_pin=$(sha256sum <rom/vbmeta_system.img | cut -d' ' -f1)
+    extra=(uke-shared-penguin-inputs.tar.xz)
+    pack rom "${extra[0]}" .
+    git -C "$repo" archive "$rev" boot/image/axion-avb-signatures.sh \
+        boot/initramfs/android/{build-penguin-first-stage.sh,uke-android17.modules} \
+        kernel/configs/features/uke-android17.config \
+        tools/build/{stage-boot-modules.rs,prepare-android-first-stage.rs} |tar -xf - -C shared
+fi
 pack shared "$producer" .
 # Add the Android cpuset and wakeup interfaces to the dual-boot recipe.
 # The layer also projects the exact prior config for historical checks.
@@ -106,6 +136,12 @@ cat "$fragment" >> "$layer/axion.config"
     for file in axion.config axion-config.sh shared.patch;do
         sed -i "s/^.*  $file\$/$(sha256sum "$file")/" SHA256SUMS
     done
+    if [[ -n $penguin ]];then
+        # Apply the compatibility overlays first. Only replace the builder
+        # used by the shared initramfs, leaving the legacy proof independent.
+        echo 'install -m755 "$boot/android/build-penguin-first-stage.sh" "$boot/android/build-systemd-first-stage.sh"' >>stage.sh
+        sed -i "s/^.*  stage.sh\$/$(sha256sum stage.sh)/" SHA256SUMS
+    fi
     sha256sum --strict --quiet -c SHA256SUMS
 )
 pack . "$layer.tar.xz" "$layer"
@@ -117,6 +153,10 @@ mkdir overlay
 tar -xJpf "result/$layer.tar.xz" -C overlay
 diff -qr "$layer" "overlay/$layer"
 bash "overlay/$layer/stage.sh" proof check
+if [[ -n $penguin ]];then
+    cmp check/boot/initramfs/android/{build-penguin-first-stage.sh,build-systemd-first-stage.sh}
+    bash -n check/boot/initramfs/android/build-systemd-first-stage.sh
+fi
 dispatcher=check/boot/initramfs/uke-boot-dispatch.cpp
 grep -Fq 'check_android_crypto(partitions[1]);' "$dispatcher"
 [[ $(grep -Fc 'check_android_layout(partitions);' "$dispatcher") == 4 ]]
@@ -139,9 +179,20 @@ for value in "$old_pin" "$old_commit" "$old_layer"; do
     [[ $(grep -Fc "$value" "inputs/$spec") == 1 ]]
 done
 sed -e "s/$old_pin/$pin/" -e "s/$old_commit/$rev/" -e "s/$old_layer/$layer_pin/" "inputs/$spec" > updated.spec
+if [[ -n $penguin ]];then
+    old_inputs=4d4692caac564052e3c26d5572288cb406502f1e678ead5461e0e2b7271ca2fc
+    old_child=c6087a6faf9485577cca422b86317117bb7c51783149c0dbe936e5fab20287a0
+    for value in "$old_inputs" "UKE_SHARED_ANDROID_VBMETA_SHA256=$old_child" 'Source644: uke-shared-axion-inputs.tar.xz';do
+        [[ $(grep -Fc "$value" updated.spec) == 1 ]]
+    done
+    inputs_sha=$(sha256sum <"result/${extra[0]}" |cut -d' ' -f1)
+    sed -i -e 's/shared_axion_inputs/shared_penguin_inputs/g;s/uke-shared-axion-inputs/uke-shared-penguin-inputs/g' \
+        -e "s/$old_inputs/$inputs_sha/" \
+        -e "s/UKE_SHARED_ANDROID_VBMETA_SHA256=$old_child/UKE_PENGUIN_INPUT_SHA256=$input_pin UKE_SHARED_ANDROID_VBMETA_SHA256=$child_pin/" updated.spec
+fi
 diff -u --label "a/SPECS/$spec" --label "b/SPECS/$spec" "inputs/$spec" updated.spec \
     > result/dualboot-inputs.patch || [[ $? == 1 ]]
 git -C inputs apply -p2 --check "$tmp/result/dualboot-inputs.patch"
-(cd result; sha256sum "$recipe" boot-payload.json "$producer" "$layer.tar.xz" dualboot-inputs.patch > SHA256SUMS)
+(cd result; sha256sum "$recipe" boot-payload.json "$producer" "$layer.tar.xz" "${extra[@]}" dualboot-inputs.patch > SHA256SUMS)
 mv -nT -- result "$dest"
 [[ ! -d result ]]
