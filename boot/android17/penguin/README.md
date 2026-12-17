@@ -174,6 +174,23 @@ Android image set, verified AVB handoff and shared initramfs composition.
 Never flash a standalone ramdisk. The command leaves the RPM and
 installed boot entries unchanged.
 
+To include the system and display modules from the same signed core,
+provide the PenguinOS product directory with its raw system.img and
+trusted framework.sha256. Install e2fsprogs and e2fsdroid on the PC.
+
+```bash
+boot/android17/penguin/core-first-stage.sh --inspect --dlkm "$PRODUCT_OUT" \
+    "${inputs[@]}" "$NEW_REPORT"
+tests/boot-dispatch/android17-penguin-core.sh --dlkm "$PRODUCT_OUT" "${inputs[@]}"
+```
+
+The combined check verifies the dependency order and signatures of all
+60 modules before separating the 35 early, 3 system and 22 display
+drivers. Each image uses the framework's SELinux contexts. Inspection
+retains only the receipts and inventories. Omit `--inspect` with a new
+output path to keep the ramdisk, system_dlkm.img and vendor_dlkm.img
+together. These raw images still require AVB integration. Do not flash them.
+
 ## Local system and vendor module images
 
 Use the same development output, verified module tree and raw system

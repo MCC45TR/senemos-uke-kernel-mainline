@@ -7,8 +7,14 @@ export LC_ALL=C
 umask 077
 inspect=false
 if [[ ${1:-} == --inspect ]];then inspect=true;shift;fi
+product=
+if [[ ${1:-} == --dlkm ]];then
+    product=$(realpath -e "${2:?Missing PRODUCT_OUT}")
+    [[ -f $product/system.img && -f $product/framework.sha256 ]]
+    shift 2
+fi
 [[ $# == 10 ]] || {
-    echo "Usage: $0 [--inspect] RPMDB CORE_RPM CORE_SHA256 KERNEL_TREE GEN_INIT_CPIO INSPECTOR INIT INIT_SHA256 FSTAB NEW_OUTPUT" >&2
+    echo "Usage: $0 [--inspect] [--dlkm PRODUCT_OUT] RPMDB CORE_RPM CORE_SHA256 KERNEL_TREE GEN_INIT_CPIO INSPECTOR INIT INIT_SHA256 FSTAB NEW_OUTPUT" >&2
     exit 2
 }
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -101,6 +107,57 @@ jq -e --slurpfile storage storage.json --rawfile missing missing --arg kind "$ki
         metadata_encryption:"wrappedkey_v0"}
 ' android/android-ramdisk.json >result/android-ramdisk.json
 cp staged/{modules,ramdisk}.sha256 result/
+if [[ -n $product ]];then
+    source "$repo/boot/android17/penguin/dlkm-image.sh"
+    # Verify the complete dependency graph against the same RPM and
+    # certificate before splitting it at Android's two load boundaries.
+    sed 's/\.zst$//' "$android/uke-android17.modules" >early
+    dlkm_list system_dlkm >system
+    dlkm_list vendor_dlkm >late
+    cat early system late >order
+    [[ $(wc -l <order) == 60 ]]
+    sed 's/$/.zst/' order >all.modules
+    bash "$android/prepare-first-stage-modules.sh" --wrapped-keys "$tree" \
+        "$tree/native-profile/tests/kernel-module-signatures-contract.sh" "$modules" "$inventory" "$cert" \
+        storage.json all.modules complete
+    all=$work/complete/ramdisk/$prefix
+    cmp order "$all/modules.load"
+    cmp options "$all/modules.options"
+    (cd "$all";sha256sum --strict --quiet -c "$work/staged/modules.sha256")
+    check_module_order 60 order "$all/modules.dep"
+    {
+        echo "release=$release"
+        echo "$3  core.rpm"
+        sha256sum storage.json complete/modules.sha256 staged/ramdisk.sha256 early system late
+    } >source.txt
+    cp complete/modules.sha256 result/all-modules.sha256
+    for partition in system_dlkm vendor_dlkm;do
+        mkdir "$partition"
+        (
+            cd "$partition"
+            dest=fs/lib/modules
+            if [[ $partition == vendor_dlkm ]];then dest+=/uke-display;fi
+            dlkm_list "$partition" >inventory
+            install -Dm644 inventory "$dest/modules.load"
+            while read -r path;do
+                install -Dm644 "$all/$path" "$dest/$path"
+                (cd "$all";sha256sum "$path") >>verified
+            done <inventory
+            # Earlier groups are already loaded. Keep all local edges.
+            awk 'NR==FNR {keep[$1]=1;next}
+                 {p=$1;sub(/:$/,"",p);if(keep[p]) {
+                     printf "%s",$1;for(i=2;i<=NF;i++) if(keep[$i]) printf " %s",$i;print ""
+                 }}' inventory "$all/modules.dep" >"$dest/modules.dep"
+            touch "$dest"/modules.{alias,blocklist,options,preloaded,softdep}
+            dlkm_image "$partition" "$product" "$kind" "$work/source.txt"
+            cd result
+            sha256sum --strict --quiet -c SHA256SUMS
+            receipt=${partition/_/-}.txt
+            { cat "$receipt";sha256sum "$partition.img"; } >"$work/result/$receipt"
+            if [[ $inspect == false ]];then mv "$partition.img" "$work/result/";fi
+        )
+    done
+fi
 (cd result;sha256sum * >SHA256SUMS)
 mv -nT result "$out"
 [[ ! -e result ]]
