@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: MIT
+// PC only. Receive one Zstandard frame of offline e2image -ra data.
+// The expected length and digest must come from an independent measurement.
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <charconv>
+#include <cstdint>
+#include <cstring>
+#include <fcntl.h>
+#include <iostream>
+#include <memory>
+#include <openssl/evp.h>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+#include <zstd.h>
+
+namespace {
+constexpr std::uint64_t gib = 1ULL << 30;
+constexpr std::size_t block = 4096;
+constexpr std::size_t batch = 1 << 20;
+
+void require(bool ok, const char* reason) {
+    if (!ok) throw std::runtime_error(reason);
+}
+
+std::uint64_t size_arg(std::string_view value) {
+    std::uint64_t bytes{};
+    const auto end = value.data() + value.size();
+    const auto result = std::from_chars(value.data(), end, bytes);
+    require(result.ec == std::errc{} && result.ptr == end && bytes && bytes <= 512 * gib &&
+            bytes % block == 0, "Expected a positive 4 KiB aligned size up to 512 GiB");
+    return bytes;
+}
+
+void space(int fd, std::uint64_t required) {
+    struct statvfs st{};
+    require(fstatvfs(fd, &st) == 0 && st.f_frsize &&
+            st.f_bavail > (required + 8 * gib) / st.f_frsize, "Insufficient space and recovery reserve");
+}
+
+ssize_t input(void* buffer, std::size_t length) {
+    ssize_t got;
+    do { got = read(STDIN_FILENO, buffer, length); } while (got < 0 && errno == EINTR);
+    require(got >= 0, "Cannot read transfer");
+    return got;
+}
+
+struct SparseFile {
+    int fd;
+    std::uint64_t limit, stored = 0, offset = 0, next_check = 0;
+
+    void append(const unsigned char* data, std::size_t size) {
+        static constexpr std::array<unsigned char, block> empty{};
+        require(size % block == 0, "Partial final block");
+        std::size_t start = 0;
+        for (std::size_t i = 0; i <= size; i += block) {
+            if (i < size && std::memcmp(data + i, empty.data(), block)) continue;
+            if (start < i) {
+                require(i - start <= limit - stored, "Nonzero data exceeds the backup budget");
+                if (stored >= next_check) {
+                    space(fd, limit - stored);
+                    next_check = stored + 64 * batch;
+                }
+                stored += i - start;
+                while (start < i) {
+                    const auto n = pwrite(fd, data + start, i - start, static_cast<off_t>(offset + start));
+                    if (n < 0 && errno == EINTR) continue;
+                    require(n > 0, "Writing backup failed");
+                    start += static_cast<std::size_t>(n);
+                }
+            }
+            start = i + block;
+        }
+        offset += size;
+    }
+};
+
+void receive(SparseFile& image, std::uint64_t bytes) {
+    std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> decoder(ZSTD_createDCtx(), ZSTD_freeDCtx);
+    require(decoder && !ZSTD_isError(ZSTD_DCtx_setParameter(decoder.get(), ZSTD_d_windowLogMax, 26)),
+            "Cannot bound the Zstandard decoder");
+    std::array<unsigned char, 131072> compressed{};
+    auto raw = std::make_unique<unsigned char[]>(batch);
+    ZSTD_outBuffer out{raw.get(), batch, 0};
+    std::size_t remaining = 1;
+    while (remaining) {
+        const auto count = input(compressed.data(), compressed.size());
+        require(count > 0, "Truncated Zstandard frame");
+        ZSTD_inBuffer in{compressed.data(), static_cast<std::size_t>(count), 0};
+        while (in.pos < in.size) {
+            remaining = ZSTD_decompressStream(decoder.get(), &out, &in);
+            require(!ZSTD_isError(remaining), "Invalid Zstandard stream");
+            require(image.offset + out.pos <= bytes, "Oversized filesystem");
+            if (!remaining || out.pos == batch) {
+                image.append(raw.get(), out.pos);
+                out.pos = 0;
+            }
+            if (!remaining) {
+                require(in.pos == in.size && input(compressed.data(), 1) == 0, "Trailing data after frame");
+                break;
+            }
+        }
+    }
+    require(image.offset == bytes, "Wrong expanded length");
+}
+
+std::string readback(int fd, std::uint64_t bytes) {
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    require(hash && EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) == 1, "SHA-256 unavailable");
+    auto raw = std::make_unique<unsigned char[]>(batch);
+    for (std::uint64_t offset = 0; offset < bytes;) {
+        const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(batch, bytes - offset));
+        const auto got = pread(fd, raw.get(), size, static_cast<off_t>(offset));
+        if (got < 0 && errno == EINTR) continue;
+        require(got == static_cast<ssize_t>(size), "Incomplete backup readback");
+        if (!offset) {
+            const auto* sb = raw.get() + 1024;
+            const auto word = [sb](std::size_t at) {
+                std::uint64_t value = 0;
+                for (unsigned i = 0; i < 4; ++i)
+                    value |= std::uint64_t(sb[at + i]) << (8 * i);
+                return value;
+            };
+            constexpr std::array<char, 16> label{'U','K','E','_','L','I','N','U','X'};
+            require(sb[56] == 0x53 && sb[57] == 0xef && sb[58] == 1 && sb[59] == 0 &&
+                    !(sb[96] & 4) && word(24) == 2 && word(4) == bytes / block && !word(0x150) &&
+                    !std::memcmp(sb + 120, label.data(), label.size()),
+                    "Expected clean UKE_LINUX ext4 with 4 KiB blocks");
+        }
+        require(EVP_DigestUpdate(hash.get(), raw.get(), size) == 1, "Hash update failed");
+        offset += size;
+    }
+    std::array<unsigned char, 32> digest{};
+    unsigned length = 0;
+    require(EVP_DigestFinal_ex(hash.get(), digest.data(), &length) == 1 && length == digest.size(),
+            "Hash finalization failed");
+    std::string result;
+    constexpr char digits[] = "0123456789abcdef";
+    for (auto c : digest) { result += digits[c >> 4]; result += digits[c & 15]; }
+    return result;
+}
+} // namespace
+
+int main(int argc, char** argv) try {
+    require(argc == 5 && geteuid() != 0,
+            "Usage: receive-fedora-dualboot BYTES SHA256 MAX_NONZERO_BYTES PRIVATE_DIRECTORY < BACKUP.zst");
+    const auto bytes = size_arg(argv[1]);
+    const std::string_view expected(argv[2]);
+    const auto limit = size_arg(argv[3]);
+    require(limit <= bytes && expected.size() == 64 && expected.find_first_not_of("0123456789abcdef") ==
+            std::string_view::npos, "Invalid transfer limits or digest");
+    const int dir = open(argv[4], O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    struct stat info{};
+    require(dir >= 0 && fstat(dir, &info) == 0 && info.st_uid == geteuid() &&
+            (info.st_mode & 07777) == 0700, "Expected an owned private directory");
+    constexpr char name[] = "fedora.ext4";
+    require(fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT, "Destination exists");
+    space(dir, limit);
+    const int fd = openat(dir, ".", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+    require(fd >= 0, "Anonymous regular file required");
+    SparseFile image{fd, limit};
+    receive(image, bytes);
+    require(ftruncate(fd, static_cast<off_t>(bytes)) == 0 && fchmod(fd, 0400) == 0 && fsync(fd) == 0,
+            "Cannot seal backup");
+    require(readback(fd, bytes) == expected, "Backup SHA-256 mismatch");
+    space(dir, 0);
+    const auto source = "/proc/self/fd/" + std::to_string(fd);
+    require(linkat(AT_FDCWD, source.c_str(), dir, name, AT_SYMLINK_FOLLOW) == 0, "Cannot publish backup");
+    require(fsync(dir) == 0, "Published backup directory sync failed");
+    std::cout << "Verified transfer bytes=" << bytes << " nonzero=" << image.stored << '\n';
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+}

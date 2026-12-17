@@ -115,6 +115,40 @@ and checks both copies at the end. An explicit resume can continue from
 an exact checkpoint of the same transaction. The host fixture tool
 rehearses the transaction on a regular file.
 
+### Receive a private Fedora backup on the PC
+
+Use an unprivileged account on the x86_64 Linux PC. The receiver uses
+libzstd, OpenSSL and an owned mode 0700 directory on a filesystem that
+supports anonymous temporary files and hard links. The input is a single
+Zstandard frame containing a complete raw `e2image -ra` stream. Use
+an authenticated private transport and a separately verified offline
+source. This program reads standard input only. It cannot put the tablet
+in recovery or establish that the source was offline.
+
+Verify that the original Fedora root is unmounted and clean with
+`e2fsck -fn` before capture. Pin the uncompressed byte length and SHA-256
+of the allocated-block stream independently. The digest of a raw device
+with stale free blocks can differ. Budget a multiple of 4096 bytes for
+all nonzero blocks, additional filesystem overhead, concurrent work and
+at least 8 GiB of free space. Use a Zstandard window of at most 64 MiB.
+
+```sh
+c++ -std=c++17 -O2 tools/boot/receive-fedora-dualboot.cpp \
+  -lzstd -lcrypto -o receive-fedora-dualboot
+mkdir -m 0700 "$PRIVATE_BACKUP"
+./receive-fedora-dualboot "$BYTES" "$BACKUP_SHA256" "$MAX_NONZERO_BYTES" \
+  "$PRIVATE_BACKUP" < "$COMPRESSED_BACKUP"
+BACKUP="$PRIVATE_BACKUP/fedora.ext4"
+e2fsck -fn "$BACKUP"
+```
+
+The receiver checks the declared size, basic ext4 header and digest
+by reading back the sparse output. It publishes the file with mode
+0400 without replacing an existing entry. A matching digest proves
+transfer integrity only. Keep an independent backup and rehearse a
+restore before changing partitions. Run
+`tests/boot-dispatch/fedora-dualboot-receive.sh` for a synthetic transfer.
+
 ### Rehearse migration from a Fedora-only root
 
 Use a private x86_64 Linux PC with e2fsprogs, fuse2fs, fusermount3,
