@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 package org.senemos.session;
 
+import android.app.Flags;
 import android.app.KeyguardManager;
 
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -21,6 +22,11 @@ final class WindowLock implements KeyguardManager.KeyguardLockedStateListener,
     void start(KeyguardManager service) {
         if (service == null || manager != null || blocked.get())
             throw new IllegalStateException("keyguard unavailable");
+        // Android 17 silently ignores registration when this flag is off.
+        if (!Flags.deviceUnlockListener()) {
+            blocked.set(true);
+            throw new IllegalStateException("device lock listener disabled");
+        }
         service.addKeyguardLockedStateListener(Runnable::run, this);
         try {
             service.addDeviceLockedStateListener(Runnable::run, this);

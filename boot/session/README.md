@@ -140,6 +140,33 @@ Keep the native method names on `org.senemos.session.FrameStream` and
 APIs and check its Shell listener signatures. The standalone public SDK
 build excludes this adapter. Never include the PC test source tree.
 
+For PenguinOS, generate both patches from the synchronized Git projects
+on the PC. Use a separate hosted checkout with clean component trees.
+Check and apply each patch in its own repository. Keep the standalone
+product unchanged.
+
+```sh
+bash boot/session/penguin-shell.sh "$ANDROID_BUILD_TOP/.repo/projects" "$NEW_PATCH_DIR"
+(cd "$NEW_PATCH_DIR" && sha256sum -c SHA256SUMS)
+git -C "$ANDROID_BUILD_TOP/frameworks/base" apply --check "$NEW_PATCH_DIR/frameworks-base.patch"
+git -C "$ANDROID_BUILD_TOP/packages/apps/PenguinSystemUI" apply --check "$NEW_PATCH_DIR/penguin-systemui.patch"
+```
+
+Use absolute paths. Repeat the two Git commands without `--check` to
+apply. The generator verifies three input file digests and refuses to
+replace an existing destination. Recheck the platform APIs and both
+build targets before updating the digests. The Shell patch adds the
+adapter to the production source group. The app patch keeps the existing
+JNI library and adds the frame library and optimizer rules to PenguinSystemUI.
+The session owner must still supply the authorized channel, policy and
+per-user lifecycle. Applying the patches alone starts no processes.
+
+Run `bash tests/session/penguin-shell.sh REPO_PROJECTS BPFMT` on the PC
+for patch application, reversal and Blueprint formatting. Run
+`bash tests/session/window-lock.sh` with JAVA_HOME for simulated registration.
+Verify that the merged APK requests the subscription permission. The
+window adapter rejects a disabled device unlock listener before registering.
+
 Use an Android 17 platform with both KeyguardManager lock listeners.
 The trusted Shell process needs SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE.
 Register both listeners before opening application windows. A lock

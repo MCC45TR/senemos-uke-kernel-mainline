@@ -30,5 +30,8 @@ cc_library_shared {
     ],
     compile_multilib: "64",
     system_ext_specific: true,
-    visibility: ["//frameworks/base/packages/SystemUI:__pkg__"],
+    visibility: [
+        "//frameworks/base/packages/SystemUI:__pkg__",
+        "//packages/apps/PenguinSystemUI:__pkg__",
+    ],
 }
