@@ -7,10 +7,12 @@ umask 077
 [[ $# == 8 ]] || {
     echo "Usage: $0 GEN_INIT_CPIO INSPECTOR DEV MODULE_TREE PRODUCT_OUT FSTAB VBMETA_SYSTEM NEW_OUTPUT" >&2
     echo "       $0 --payload-only GEN_INIT_CPIO INSPECTOR DEV MODULE_TREE PRODUCT_OUT FSTAB NEW_OUTPUT" >&2
+    echo "       $0 --split-v4 GEN_INIT_CPIO INSPECTOR DEV MODULE_TREE PRODUCT_OUT FSTAB NEW_OUTPUT" >&2
     exit 2
 }
 kind=local-vm
 if [[ $1 == --payload-only ]];then kind=local-payload;shift;fi
+if [[ $1 == --split-v4 ]];then kind=split-v4;shift;fi
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 generator=$(realpath -e "$1")
@@ -81,6 +83,20 @@ awk -F/ '{p=$1; print p; for (i=2;i<NF;i++) {p=p "/" $i; print p}}' expected | s
 "$generator" -t 0 archive.list >archive
 bash "$repo/boot/initramfs/android/prepare-first-stage.sh" combined "$inspector" archive "$(digest archive)" result
 files=(first-stage.cpio.gz android-ramdisk.json)
+if [[ $kind == split-v4 ]];then
+    grep -Fxq 'boot_profile=penguin-standalone-v4' "$tree/senemos.txt"
+    grep -Fxq 'CONFIG_CMDLINE=""' "$dev/config"
+    for option in RD_GZIP BOOT_CONFIG QCOM_UKE_ABL_DT BLK_DEV_INITRD;do
+        grep -Fxq "CONFIG_$option=y" "$dev/config"
+    done
+    # ABL concatenates platform before generic. The latter only adds init.
+    grep -v '^file /init ' archive.list >platform.list
+    grep '^file /init ' archive.list >generic.list
+    for part in platform generic;do
+        "$generator" -t 0 "$part.list" |gzip -n -9 >"result/$part.cpio.gz"
+        files+=("$part.cpio.gz")
+    done
+fi
 if [[ $kind == local-vm ]];then
     payload=result/first-stage.cpio.gz
     printf 'uke-android-first-stage 1\n%s\n%s %s %s\n%s %s\n' "$release" \

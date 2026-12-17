@@ -96,6 +96,31 @@ filesystems and vendor and ODM fixtures. The guest uses temporary AVB
 keys. The test excludes ABL, physical UFS and fastboot installation.
 Keep these development outputs off the tablet.
 
+### Standalone header v4
+
+Use a private Uke vendor boot reference with the reviewed DT bundle and
+board configuration. Supply the measured geometry JSON with product
+`uke` and byte capacities in `partitions` for both slots. The composer
+checks room for AVB metadata and reads back the three unsigned images.
+It takes no command line, ramdisk or kernel from the reference.
+
+```bash
+"$pg/standalone-v4.sh" "$GEN_INIT_CPIO" "$INSPECTOR" "$dev" "$MODULES" \
+    "$PRODUCT_OUT" "$fstab" "$UKE_VENDOR_BOOT" "$GEOMETRY" "$V4_DIR"
+"$SENEMOS/tests/boot-dispatch/android17-penguin-init.sh" --standalone --full \
+    --framework "$PRODUCT_OUT" "$dev" "$MODULES" "$PRODUCT_OUT/ramdisk/init" \
+    "$fstab" "$INSPECTOR" "$V4_DIR" "$NEW_LOGS"
+```
+
+The full test requires the vendor build output and rechecks the QTEE
+and storage inventory. It uses both actual vendor images in the guest.
+Omit `--full` for the framework test with fixtures. Both modes compare
+the unpacked kernel and ramdisks with the local inputs and feed the
+platform archive followed by generic init to the guest. The guest
+supplies its own boot configuration. Neither mode authorizes a flash.
+The Android fstab expects dedicated encrypted data. A Fedora root on
+userdata is incompatible with that layout.
+
 ## Android userspace
 
 Start with a dedicated clean checkout of the

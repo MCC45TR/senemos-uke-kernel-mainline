@@ -291,7 +291,9 @@ make_vm_chain() {
     done
     avbtool extract_public_key --key child.pem --output child.avbpubkey
     for part in "${logical[@]}"; do
-        if [[ ${1:-} == --penguin-framework && $mode == --signed && $part =~ ^(system|system_ext|product)$ ]];then
+        if [[ ${1:-} == --penguin-framework && $mode == --signed &&
+              ( $part =~ ^(system|system_ext|product)$ ||
+                ( ${penguin_full:-0} == 1 && $part =~ ^(vendor|odm)$ ) ) ]];then
             [[ -L $part.img && -f $part.img && $(readlink "$part.img") == "$scratch/$part.img" ]]
         elif [[ $part == system && $mode != --signed ]]; then
             check "$inputs/logical/system.img" "$(jq -er .logical_partitions.system "$profile")"

@@ -16,12 +16,14 @@ allocator_support=
 softpipe=
 penguin_images=
 standalone=0
+penguin_full=0
 if [[ ${1:-} == --standalone ]];then
     shift
     standalone=1
+    if [[ ${1:-} == --full ]];then penguin_full=1;shift;fi
     [[ ( ${1:-} == --framework && $# == 9 ) ||
        ( ${1:-} == --slot-b && ${2:-} == --framework && $# == 10 ) ]] || {
-        echo 'Use --standalone [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
+        echo 'Use --standalone [--full] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
         exit 2
     }
 fi
@@ -108,11 +110,26 @@ if (( standalone ));then
     grep -Fxq 'boot_profile=penguin-standalone-v4' "$modules/senemos.txt"
     grep -Fxq 'CONFIG_CMDLINE=""' "$dev/config"
     (cd "$launcher";sha256sum --strict --quiet -c SHA256SUMS)
-    bash "$repo/boot/android17/penguin/first-stage.sh" --payload-only "${GEN_INIT_CPIO:?}" \
+    profile=--payload-only
+    if [[ -e $launcher/boot.img ]];then profile=--split-v4;fi
+    if (( penguin_full ));then [[ $profile == --split-v4 ]];fi
+    bash "$repo/boot/android17/penguin/first-stage.sh" "$profile" "${GEN_INIT_CPIO:?}" \
         "$inspector" "$dev" "$modules" "$penguin_images" "$fstab" packed
-    cmp packed/first-stage.cpio.gz "$launcher/first-stage.cpio.gz"
     cmp packed/android-ramdisk.json "$launcher/android-ramdisk.json"
-    launcher=$PWD/packed/first-stage.cpio.gz
+    if [[ $profile == --split-v4 ]];then
+        for part in boot init_boot vendor_boot;do
+            unpack_bootimg --boot_img "$launcher/$part.img" --out "$part" >"$logs/$part.header"
+        done
+        cmp "$dev/Image" boot/kernel
+        cmp packed/platform.cpio.gz vendor_boot/vendor_ramdisk00
+        cmp packed/generic.cpio.gz init_boot/ramdisk
+        cat vendor_boot/vendor_ramdisk00 init_boot/ramdisk >packed/abl.cpio.gz
+        cmp packed/abl.cpio.gz "$launcher/abl.cpio.gz"
+        launcher=$PWD/packed/abl.cpio.gz
+    else
+        cmp packed/first-stage.cpio.gz "$launcher/first-stage.cpio.gz"
+        launcher=$PWD/packed/first-stage.cpio.gz
+    fi
     cp packed/android-ramdisk.json "$logs/"
 fi
 sha256sum "$init" "$launcher" "$inspector" "$fstab" "$dev/Image" > "$logs/inputs"
@@ -308,7 +325,14 @@ if [[ -n $penguin_images ]];then
     scratch=$(mktemp -d "$logs/scratch.XXXXXXXX")
     (cd "$penguin_images"; sha256sum --strict --quiet -c framework.sha256 -c init.sha256)
     cmp "$init" "$penguin_images/ramdisk/init"
-    for part in system system_ext product;do
+    partitions=(system system_ext product)
+    if (( penguin_full ));then
+        (cd "$penguin_images"; sha256sum --strict --quiet -c vendor.sha256)
+        bash "$repo/boot/android17/penguin/verify-storage.sh" --qtee "$penguin_images" >"$logs/vendor-storage.json"
+        cmp "$penguin_images/vendor-storage.json" "$logs/vendor-storage.json"
+        partitions+=(vendor odm)
+    fi
+    for part in "${partitions[@]}";do
         src=$penguin_images/$part.img
         [[ -f $src && ! -L $src ]]
         if [[ $(od -An -N4 -tx4 "$src"|tr -d ' ') == ed26ff3a ]];then
