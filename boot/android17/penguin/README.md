@@ -209,6 +209,14 @@ remain in tmpfs. The test requires enforcing SELinux, second-stage init
 and rejection of an invalid boot digest. It does not test graphical login,
 encrypted userdata or the board-specific HALs.
 
+To exercise slot B, insert `--slot-b` before `--framework` and choose
+a fresh log directory. This virtio case needs lpdump. It creates a
+10.5 GiB sparse super partition and two pairs of 128 KiB vbmeta
+partitions. It applies the pinned Xiaomi group limit of 8,317,304,832
+bytes, leaves the A partitions empty and requires all seven B mappings.
+The partition sizes describe the test fixture. The UFS storage and
+Boot Control tests below use slot A.
+
 For a separate storage test, add `--storage "$UKE_REFERENCE"` directly
 after `--framework "$PRODUCT_OUT"`. Provide the private services and
 bootctl directories matching the two VM checksum tables. This adds the

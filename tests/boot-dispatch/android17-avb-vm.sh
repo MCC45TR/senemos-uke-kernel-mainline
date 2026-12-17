@@ -274,8 +274,16 @@ check_policy_pair() {
 }
 
 make_vm_chain() {
-    local part key size
+    local part key size slot=${2:-a} group=
     local -a child=() root=() lp=()
+    if [[ $slot == b ]]; then
+        [[ $1 == --penguin-framework && $mode == --signed && $super_mb == 10752 ]]
+        # Retain the pinned SM8635 group limit on the larger Uke device.
+        group=:xiaomi_dynamic_partitions_b
+        lp+=(-g xiaomi_dynamic_partitions_b:8317304832 -g xiaomi_dynamic_partitions_a:8317304832)
+    else
+        [[ $slot == a ]]
+    fi
     for key in root child; do
         local bits=2048
         if [[ $key == root ]]; then bits=4096; fi
@@ -329,7 +337,10 @@ make_vm_chain() {
             *) root+=(--include_descriptors_from_image "$part.img");;
         esac
         size=$(stat -Lc%s "$part.img")
-        lp+=(-p "${part}_a:readonly:$size" -i "${part}_a=$part.img")
+        if [[ $slot == b ]]; then
+            lp+=(-p "${part}_a:readonly:0:xiaomi_dynamic_partitions_a")
+        fi
+        lp+=(-p "${part}_$slot:readonly:$size$group" -i "${part}_$slot=$part.img")
     done
     if [[ $mode == --policy || $mode == --services ]]; then check_policy_pair; fi
     avbtool make_vbmeta_image --key child.pem --algorithm SHA256_RSA2048 \

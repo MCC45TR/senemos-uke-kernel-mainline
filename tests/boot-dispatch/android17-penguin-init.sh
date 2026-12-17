@@ -15,6 +15,15 @@ graphics_rc=0
 allocator_support=
 softpipe=
 penguin_images=
+slot=a
+if [[ ${1:-} == --slot-b ]];then
+    [[ ${2:-} == --framework && $# == 10 ]] || {
+        echo 'Use --slot-b with the framework-only virtio test' >&2
+        exit 2
+    }
+    slot=b
+    shift
+fi
 if [[ ${1:-} == --framework ]];then
     penguin_images=$(realpath -e "$2")
     shift 2
@@ -321,7 +330,20 @@ if [[ -n $penguin_images ]];then
     ln -s "$scratch/boot.raw" boot.raw
     ln -s "$scratch/super.test" super.test
 fi
-if [[ -n $penguin_images ]];then make_vm_chain --penguin-framework;else make_vm_chain;fi
+if [[ $slot == b ]];then
+    # Exercise the measured Uke super capacity and both vbmeta pairs.
+    # This is still a disposable virtio disk, without the UFS boot HAL.
+    super_mb=10752
+    make_vm_chain --penguin-framework b
+    lpdump --slot=1 super.test >"$logs/super-b.txt"
+    grep -Fxq '  Size: 11274289152 bytes' "$logs/super-b.txt"
+    grep -Fxq '  Maximum size: 8317304832 bytes' "$logs/super-b.txt"
+    [[ $(grep -Fc '  Group: xiaomi_dynamic_partitions_b' "$logs/super-b.txt") == 7 ]]
+    for part in "${logical[@]}";do
+        grep -Eq "^super: .*: ${part}_b " "$logs/super-b.txt"
+    done
+    if grep -Eq '^super: .*: .*_a ' "$logs/super-b.txt";then exit 1;fi
+elif [[ -n $penguin_images ]];then make_vm_chain --penguin-framework;else make_vm_chain;fi
 if (( ufs_test ));then
     # No loose Android /init, fstab or modules on the virtio launcher.
     # Bind the archive to the actual child built for these seven volumes.
@@ -387,7 +409,17 @@ truncate -s "${boot_mb}M" boot.raw
 {
     echo 'label: gpt'
     echo 'start=2048, size=196608, type=L, name=linux'
-    if (( !ufs_test ));then
+    if [[ $slot == b ]];then
+        echo 'size=64M, name=metadata'
+        echo "size=${super_mb}M, name=super"
+        for suffix in a b;do
+            for part in boot dtbo init_boot recovery vendor_boot;do
+                echo "size=4M, name=${part}_$suffix"
+            done
+            echo "size=128K, name=vbmeta_$suffix"
+            echo "size=128K, name=vbmeta_system_$suffix"
+        done
+    elif (( !ufs_test ));then
         for part in boot_a dtbo_a init_boot_a metadata recovery_a vbmeta_a vbmeta_system_a vendor_boot_a super;do
             case $part in metadata) size=64;; super) size=$super_mb;; *) size=4;; esac
             echo "size=${size}M, name=$part"
@@ -417,7 +449,7 @@ for disk in "${disks[@]}";do
     sfdisk --sector-size "$block_size" -J "$disk" >"$disk.table"
 done
 fat_state=()
-images=(metadata super vbmeta_a vbmeta_system_a)
+images=(metadata super "vbmeta_$slot" "vbmeta_system_$slot")
 if (( ufs_test ));then
     for part in fedora_fixture persist;do
         mkdir "$part.fixture"
@@ -433,7 +465,7 @@ if (( ufs_test ));then
 fi
 for part in "${images[@]}";do
     case $part in
-        vbmeta_a|vbmeta_system_a) src=${part%_a}.img;;
+        vbmeta_* ) src=${part%_*}.img;;
         *) src=$part.test;;
     esac
     disk=boot.raw
@@ -513,7 +545,7 @@ for test in discover mismatch signed;do
 uke.vm_test = "isolated-android17"
 kernel.printk.devkmsg = "on"
 androidboot.hardware = "qcom"
-androidboot.slot_suffix = "_a"
+androidboot.slot_suffix = "_$slot"
 androidboot.fstab_suffix = "qcom"
 CONFIG
     if (( ufs_test ));then
@@ -589,7 +621,8 @@ CONFIG
         continue
     fi
     grep -Fq 'target=/metadata,type=f2fs)=0: Success' normalized
-    for part in "${logical[@]}";do grep -Fq "Created logical partition ${part}_a on device /dev/block/dm-" normalized;done
+    for part in "${logical[@]}";do grep -Fq "Created logical partition ${part}_$slot on device /dev/block/dm-" normalized;done
+    if [[ $slot == b ]] && grep -Eq 'Created logical partition .*_a on device' normalized;then exit 1;fi
     if [[ $test == signed ]];then
         if grep -E 'Built verity table: .*check_at_most_once' normalized;then exit 1;fi
         if [[ -n $penguin_images ]];then
