@@ -176,6 +176,29 @@ empty. Never apply it to a running installation or use it in the
 dual-boot RPM. Keep recovery intact. The development outputs have no
 approved root signature, rollback floor or device installation plan.
 
+### Measure a recovery partition for the selected slot
+
+On an unprivileged x86_64 Linux PC, use a private 0600 file named
+`recovery_a.img` or `recovery_b.img` and the SHA-256 of a separate
+read of that whole partition. Use the same slot for measurement and
+the subsequent signing request. Allow 1 GiB free.
+
+```bash
+boot/android17/penguin/recovery-prefix.sh b "$PRIVATE/recovery_b.img" \
+    "$PARTITION_SHA256" "$NEW_MEASUREMENT"
+(cd "$NEW_MEASUREMENT" && sha256sum --strict -c SHA256SUMS)
+RECOVERY_PREFIX="$NEW_MEASUREMENT/recovery.prefix"
+RECOVERY_SHA=$(jq -er .prefix_sha256 "$NEW_MEASUREMENT/measurement.json")
+```
+
+The measurement checks the full copy, Android boot magic and the
+in-place SHA-256 hash descriptor before extracting the original boot
+image. It supports a single recovery hash with zero flags and a
+4 KiB-aligned prefix. An unsigned footer can prove consistency only.
+Keep both the source and measured files private. Check again after any
+recovery change. The boot chain uses the prefix bytes without importing
+recovery build properties or changing the installed recovery.
+
 ### Standalone root signing request
 
 The offline signer accepts the measured prefix of the **existing**
