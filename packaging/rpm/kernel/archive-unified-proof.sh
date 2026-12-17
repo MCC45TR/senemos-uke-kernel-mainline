@@ -27,6 +27,7 @@ git -C "$repo" archive --format=tar "$source" \
     boot/initramfs/dracut/unified \
     boot/initramfs/make-initramfs-cpio.sh \
     boot/initramfs/uke-boot-dispatch.cpp \
+    boot/initramfs/partition-readonly.h \
     boot/initramfs/unified-payload.cpp \
     boot/initramfs/unified-payload.h \
     kernel/patches/boot/uke-unified-bootargs-737 \

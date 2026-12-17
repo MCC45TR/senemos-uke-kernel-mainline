@@ -70,7 +70,8 @@ resolve_partition() {
     number=$(stat -c '%Hr:%Lr' "$node") || return 1
     sysfs=$(readlink -f "/sys/dev/block/$number") || return 1
     case "$sysfs" in /sys/devices/*/1d84000.ufshc/*/block/*) ;; *) return 1;; esac
-    [ -r "$sysfs/partition" ] && grep -Fxq "PARTNAME=$label" "$sysfs/uevent" || return 1
+    [ -r "$sysfs/partition" ] && grep -Fxq "PARTNAME=$label" "$sysfs/uevent" &&
+        grep -Fxq "PARTUUID=$id" "$sysfs/uevent" || return 1
     count=0
     for metadata in /sys/class/block/*/uevent; do
         if [ -r "$metadata" ] && grep -Fxq "PARTNAME=$label" "$metadata"; then count=$((count + 1)); fi
@@ -86,6 +87,9 @@ shared_boot_probe_fedora() {
 
 shared_boot_probe_android() {
     trusted_file "$android" 0:0:755 || return 1
+    # The adapter will protect this partition even if the Fedora probe
+    # failed. Never accept a replacement partition by its name alone.
+    protected_root=$(resolve_partition "$fedora_id" linux) || return 1
     data_device=$(resolve_partition "$android_id" userdata) || return 1
     super_device=$(resolve_partition "$super_id" super) || return 1
     "$android" probe "$data_device" "$super_device" "$release"
@@ -118,6 +122,10 @@ shared_boot_publish() {
 }
 
 shared_boot_prepare_android() {
+    # Revalidate after the menu wait and before changing any block flags.
+    [ "$protected_root" = "$(resolve_partition "$fedora_id" linux)" ] &&
+        [ "$data_device" = "$(resolve_partition "$android_id" userdata)" ] &&
+        [ "$super_device" = "$(resolve_partition "$super_id" super)" ] || return 1
     "$android" prepare "$data_device" "$super_device" "$release" /sysroot.android &&
         grep -Eq ' /sysroot\.android [^ ]+ (.* )?- tmpfs ' /proc/self/mountinfo &&
         { trusted_file /sysroot.android/init 0:0:750 || trusted_file /sysroot.android/init 0:0:755; }

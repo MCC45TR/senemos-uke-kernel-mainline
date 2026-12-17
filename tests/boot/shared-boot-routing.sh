@@ -52,3 +52,46 @@ run_case 'normal profile settle registration fedora android rescue counted selec
 run_case 'normal profile settle registration fedora android rescue select:100' npsgf android 1
 run_case 'normal profile settle registration fedora android rescue select:001 rescue-prepare rescue-switch' npsgrh rescue 1
 echo 'Initramfs routing preserves non-normal boot and blocks fall-through after Android or rescue preparation.'
+
+# Exercise the real probe and prepare functions with no device access.
+(
+    work=$(mktemp -d)
+    trap 'rm -f "$work/functions" "$work/calls";rmdir "$work"' EXIT
+    sed -n '/^shared_boot_probe_android() {$/,/^}$/p
+            /^shared_boot_prepare_android() {$/,/^}$/p' "${1%/*}/shared-boot-initrd.sh" >"$work/functions"
+    . "$work/functions"
+    fedora_id=f android_id=a super_id=s android=adapter release=fixture
+    trusted_file() { return 0; }
+    resolve_partition() {
+        case "$1:$2" in f:linux|a:userdata|s:super) ;; *) return 1;; esac
+        case "$1" in
+            "$absent") return 1;;
+            "$changed") echo /dev/other;;
+            *) echo "/dev/$2";;
+        esac
+    }
+    # A failed adapter invocation must not reach the mountinfo check.
+    adapter() {
+        echo "$*" >>"$work/calls"
+        [ "$1" = probe ]
+    }
+    changed=''
+    for absent in f a s;do
+        if shared_boot_probe_android;then exit 1;fi
+    done
+    [ ! -e "$work/calls" ]
+    absent=''
+    shared_boot_probe_android
+    for changed in f a s;do
+        if shared_boot_prepare_android;then exit 1;fi
+    done
+    changed=''
+    for absent in f a s;do
+        if shared_boot_prepare_android;then exit 1;fi
+    done
+    absent=''
+    if shared_boot_prepare_android;then exit 1;fi
+    [ "$(cat "$work/calls")" = "probe /dev/userdata /dev/super fixture
+prepare /dev/userdata /dev/super fixture /sysroot.android" ]
+)
+echo 'Android handoff rejects missing or changed registered partitions after menu selection.'

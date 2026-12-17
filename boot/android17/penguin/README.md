@@ -188,11 +188,22 @@ SENEMOS_SOURCE="$LINUX_SOURCE" SENEMOS_CONFIG="$GUEST_CONFIG" ./senemos-derle.sh
 ```
 
 This variant requires QEMU UFS, mkfs.fat and sfdisk with 4096-byte sector
-support. Only the virtio launcher has the kernel's required `linux` GPT
+support. Rebuild the static ARM64 launcher from
+`tests/boot-dispatch/android17-vm-init.cpp` when updating the guard.
+It exercises the partition read-only ioctl used by the dispatcher,
+closes the original descriptors and checks write refusal for the Fedora
+and persist fixtures. The parent LU and userdata must remain writable.
+Only the virtio launcher has the kernel's required `linux` GPT
 name. On UFS LU 0 the separate `fedora_fixture` partition contains a
 synthetic ext4 filesystem labeled UKE_LINUX. This tests preservation of
 its contents, not the physical boot selector. Never use a real root or
 calibration image in the guest.
+
+On the registered shared boot path, the selector rechecks the Fedora,
+userdata and super identities after the menu. Only Android preparation
+requests read-only protection on the Fedora and persist partitions.
+These kernel flags are scoped to the current boot. They do not protect
+against privileged changes to the flags or writes through a whole disk.
 
 The guest first checks the failure when a boot UUID selects only LU 4.
 With the discovered controller it requires six individual vendor mounts,

@@ -412,7 +412,9 @@ androidboot.hardware = "qcom"
 androidboot.slot_suffix = "_a"
 androidboot.fstab_suffix = "qcom"
 CONFIG
-    if (( ufs_test ));then echo 'androidboot.bootdevice = "qemu.ufshc"' >>args;fi
+    if (( ufs_test ));then
+        printf '%s\n' 'androidboot.bootdevice = "qemu.ufshc"' 'uke.vm_guard = "isolated-ufs"' >>args
+    fi
     if [[ $test == discover && $ufs_test == 1 ]];then
         uuid=$(sfdisk --sector-size "$unit" --part-uuid lu4.raw 1)
         printf 'androidboot.boot_part_uuid = "%s"\n' "${uuid,,}" >>args
@@ -449,6 +451,9 @@ CONFIG
     sha256sum --quiet -c disk.sha256
     tr -d '\r' <"$logs/$test.log" >normalized
     grep -Fxq "vm-init: kernel $release, executing /init as PID 1" normalized
+    if (( ufs_test ));then
+        grep -Fxq 'vm-init: Fedora and persist writes refused, userdata and LU writable' normalized
+    fi
     grep -Fq 'init: init first stage started!' normalized
     grep -Fq "init: Loaded 35 modules from /lib/modules/$release" normalized
     # Check the actual argument passed by Android init, including the

@@ -34,7 +34,7 @@ $old_layer  $layer.tar.xz
 PINS
 )
 git -C "$repo" archive "$rev" boot/image/boot-selector \
-    boot/initramfs/{uke-boot-dispatch.cpp,unified-payload.cpp,unified-payload.h} \
+    boot/initramfs/{uke-boot-dispatch.cpp,partition-readonly.h,unified-payload.cpp,unified-payload.h} \
     tests/boot/{boot-selector.cpp,boot-selector.sh,shared-boot-trial.cpp,shared-boot-routing.sh} \
     kernel/patches/boot/uke-axion-memory-738 kernel/configs/features/uke-android17.config | tar -xf - -C branch
 tar -xJpf "inputs/$recipe"

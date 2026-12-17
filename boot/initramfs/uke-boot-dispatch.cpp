@@ -35,6 +35,8 @@
 #error "The QEMU fixture input is only available on the x86_64 test host."
 #endif
 
+#include "partition-readonly.h"
+
 namespace {
 
 using uke::boot::Entry;
@@ -456,10 +458,10 @@ void check_android_filesystems(int linux_fd, int userdata_fd, int metadata_fd)
         throw std::runtime_error("metadata is missing the required F2FS filesystem signature");
 }
 
-int open_partition(const Partition& partition, const char* dev = input_mount)
+int open_partition(const Partition& partition, const char* dev = input_mount, bool exclusive = false)
 {
     const std::string path = std::string(dev) + "/" + partition.name;
-    File file{open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+    File file{open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (exclusive ? O_EXCL : 0))};
     require(file.fd >= 0, "open partition read-only");
     struct stat status {};
     require(fstat(file.fd, &status) == 0, "stat partition device");
@@ -468,16 +470,17 @@ int open_partition(const Partition& partition, const char* dev = input_mount)
     return std::exchange(file.fd, -1);
 }
 
+void protect_android_partition(const Partition& partition, const char* dev)
+{
+    const File device{open_partition(partition, dev, true)};
+    if (!uke::boot::set_partition_readonly(device.fd))
+        throw std::runtime_error("cannot protect partition before Android boot: " + partition.name);
+}
+
 void protect_android_persist(const Partition& persist, const char* dev = input_mount)
 {
-    const File device{open_partition(persist, dev)};
-    int readonly = 1;
     // Android fs_mgr can run fsck on dirty ext4 even without the fstab check flag.
-    require(ioctl(device.fd, BLKROSET, &readonly) == 0, "protect persist from writes");
-    readonly = 0;
-    require(ioctl(device.fd, BLKROGET, &readonly) == 0, "read persist write protection");
-    if (readonly != 1)
-        throw std::runtime_error("persist block device remains writable");
+    protect_android_partition(persist, dev);
 }
 
 void load_android_storage_module(const std::string& directory, const char* module,
@@ -525,6 +528,7 @@ void guard_android_storage(std::string_view release)
         const File super{open_partition(partitions[3])};
         check_android_filesystems(linux.fd, userdata.fd, metadata.fd);
     }
+    protect_android_partition(partitions[0], input_mount);
     protect_android_persist(partitions.back());
     require(umount(input_mount) == 0, "unmount selector devtmpfs");
     require(umount(storage_sysfs) == 0, "unmount selector sysfs");
@@ -1053,6 +1057,10 @@ void systemd_android(int argc, char** argv)
             throw std::runtime_error("super is missing Android logical partition geometry");
         verify_vbmeta(avb.fd, manifest);
     }
+    // The shared selector also probes Android before booting Fedora.
+    // Take ownership only after selection, with recovery on failure.
+    if (prepare)
+        protect_android_partition(partitions[0], "/dev");
     if (!prepare) {
         const auto candidate = uke::boot::load_payload(artifact, manifest.payload);
         systemd_android_entries(candidate);
