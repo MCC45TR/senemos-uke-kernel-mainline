@@ -143,6 +143,50 @@ the running root classifier or establish backup recoverability.
 Verify an independent restore and the separate Android storage,
 boot state, signed boot chain and recovery before any device change.
 
+### Export a private Linux partition image on the PC
+
+Use the Fedora builder's host `android-sparse` codec with the `compare`
+operation. The verified copy directory must remain private (mode 0700).
+Supply the recorded digest of `copy.json` and the original setup plan
+digest. Use a separate output directory on the same reflink-capable
+filesystem. Budget the raw image length, 12 bytes per block, a 28-byte
+header and 8 GiB of free space.
+
+```sh
+tools/boot/export-fedora-dualboot.sh "$ANDROID_SPARSE" "$COPY_DIR" \
+  "$COPY_JSON_SHA256" "$PLAN_SHA256" "$NEW_OUTPUT"
+(cd "$NEW_OUTPUT" && sha256sum --strict -c SHA256SUMS)
+```
+
+The tool snapshots the input, checks the Linux profile, runs a
+read-only ext4 check and verifies the root UUID, read-only persist mount
+and service masks. It compares every decoded block against the snapshot.
+Keep `linux.img`, `linux.json` and `SHA256SUMS` private. The
+image contains personal files. Never replace a member of a signed ZIP
+or point this image at Android userdata.
+
+The PC fixture uses disposable files and requires a host dispatcher
+with storage fixture support. Set `UKE_ANDROID_SPARSE` to the absolute
+codec path to test export and independent Android decoder readback.
+
+```sh
+UKE_ANDROID_SPARSE="$ANDROID_SPARSE" \
+  tests/boot-dispatch/fedora-dualboot-copy.sh "$PC_DISPATCHER"
+```
+
+For a separate capacity rehearsal, use a private disk-backed
+`TMPDIR` with at least 96 GiB available and a pinned geometry file
+containing the Uke partition sizes in bytes. The fixture creates a
+sparse regular file matching the userdata capacity, shrinks a disposable
+Fedora copy to 48 GiB and grows it to 64 GiB. File content is synthetic.
+The example sizes do not determine the required capacity of an actual
+backup. Allow time for multiple full-length SHA-256 reads.
+
+```sh
+TMPDIR="$PRIVATE_WORK" tests/boot-dispatch/fedora-dualboot-copy.sh \
+  "$PC_DISPATCHER" --geometry "$GEOMETRY" "$GEOMETRY_SHA256"
+```
+
 ### Fedora root observation
 
 In the unified Fedora layer, `initrd-root-fs.target` starts

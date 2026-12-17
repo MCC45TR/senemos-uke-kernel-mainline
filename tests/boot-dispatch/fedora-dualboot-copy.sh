@@ -99,6 +99,51 @@ verify() {
     done
 }
 verify "$image"
+# Optional PC export. Interoperate with the Android platform decoder in
+# the small fixture without allocating another tablet-sized raw image.
+if [[ -n ${UKE_ANDROID_SPARSE:-} ]];then
+    export_tool=$here/../../tools/boot/export-fedora-dualboot.sh
+    cp_pin=$(digest output/copy.json)
+    "$export_tool" "$UKE_ANDROID_SPARSE" output "$cp_pin" "$layout" sparse
+    (cd sparse;sha256sum -c --strict --quiet SHA256SUMS)
+    jq -e --arg p "$layout" --arg c "$cp_pin" --arg s "$(digest sparse/linux.img)" \
+        --slurpfile r output/copy.json '
+        .scope=="offline-fedora-sparse" and .partition=="linux" and .flash_targets==[] and
+        .plan_sha256==$p and .copy_receipt_sha256==$c and .sha256==$s and
+        .raw_sha256==$r[0].image_sha256 and .expanded_bytes==$r[0].image_bytes and
+        .linux_partition_bytes==$r[0].linux_partition_bytes' sparse/linux.json >/dev/null
+    if (( $# == 1 ));then
+        simg2img sparse/linux.img android.raw
+        cmp android.raw "$image"
+        for args in "$cp_pin $pin" "$layout $layout";do
+            read -r a b <<<"$args"
+            if "$export_tool" "$UKE_ANDROID_SPARSE" output "$a" "$b" bad >reason 2>&1;then exit 1;fi
+            [[ ! -e bad ]]
+        done
+        cp -a --reflink=always output modified
+        printf X >>modified/linux.ext4
+        if "$export_tool" "$UKE_ANDROID_SPARSE" modified "$cp_pin" "$layout" bad >reason 2>&1;then exit 1;fi
+        grep -Fxq 'Fedora copy digest or length mismatch' reason
+        [[ ! -e bad && ! -L bad ]]
+        # Even a new receipt for a structurally valid image cannot
+        # authorize an old mount policy or an unmasked updater.
+        for fault in mounts mask;do
+            cp -a --reflink=always output "$fault"
+            if [[ $fault == mounts ]];then
+                printf 'rm /etc/fstab\nwrite root/etc/fstab /etc/fstab\n' >break-policy
+                expected_error='Unexpected restored mount policy'
+            else
+                printf 'rm %s/uke-userdata-update.service\n' "$units" >break-policy
+                expected_error='Missing mask for uke-userdata-update'
+            fi
+            debugfs -w -f break-policy "$fault/linux.ext4" >debug-log 2>&1
+            jq --arg d "$(digest "$fault/linux.ext4")" '.image_sha256=$d' output/copy.json >"$fault/copy.json"
+            if "$export_tool" "$UKE_ANDROID_SPARSE" "$fault" "$(digest "$fault/copy.json")" "$layout" bad >reason 2>&1;then exit 1;fi
+            grep -Fxq "$expected_error" reason
+            [[ ! -e bad && ! -L bad ]]
+        done
+    fi
+fi
 cp --sparse=always "$image" restored
 # Match the planned Linux partition on a sparse file. Keep the
 # original and restored copies separate throughout the replay.
