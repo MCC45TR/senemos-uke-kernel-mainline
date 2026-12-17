@@ -73,6 +73,12 @@ for label in linux userdata metadata super persist vbmeta_system_a vbmeta_a boot
 done
 echo "PARTUUID=$uuid" >> sys/class/block/sda8/uevent
 echo "PARTUUID=$other" >> sys/class/block/sda13/uevent
+crypto=sys/devices/1d84000.ufshc/block/sda/queue/crypto
+mkdir -p "$crypto/modes"
+printf 'supported\n' > "$crypto/hw_wrapped_keys"
+printf '64\n' > "$crypto/max_dun_bits"
+printf '64\n' > "$crypto/num_keyslots"
+printf '0x1fe00\n' > "$crypto/modes/AES-256-XTS"
 slot=androidboot.slot_suffix=_a
 id=androidboot.boot_part_uuid
 controller=androidboot.boot_devices=soc/1d84000.ufshc
@@ -125,6 +131,15 @@ for n in {7..12}; do
 done
 "${scan[@]}" "$platform" ''
 refuse "$slot $id=$uuid" '' 'other UFS logical units'
+# Follow userdata to its own LU even if the original queue is capable.
+mv sys/devices/1d84000.ufshc/block/{sda/sda2,sde/sde2}
+unlink sys/class/block/sda2
+ln -s "$PWD/sys/devices/1d84000.ufshc/block/sde/sde2" sys/class/block/sde2
+refuse "$platform" '' 'hw_wrapped_keys'
+mv sys/devices/1d84000.ufshc/block/{sde/sde2,sda/sda2}
+unlink sys/class/block/sde2
+ln -s "$PWD/sys/devices/1d84000.ufshc/block/sda/sda2" sys/class/block/sda2
+"${scan[@]}" "$platform" ''
 refuse "$platform" "$id = \"$uuid\"" 'other UFS logical units'
 sed -i "s/$other/$uuid/" sys/class/block/sda13/uevent
 refuse "$slot $id=$uuid" '' 'ambiguous or belongs to another partition'

@@ -385,7 +385,45 @@ bool find_partitions(std::string_view sysfs, const std::array<std::string_view, 
     });
 }
 
-void check_partition_ranges(std::span<const Partition> partitions)
+// A requested ICE mode is not proof of the queue capabilities on this LU.
+// Use the physical parent resolved from userdata, never a guessed disk name.
+void check_android_crypto(const Partition& userdata)
+{
+    const auto queue = userdata.disk + "/queue/crypto/";
+    const auto attribute = [&](const char* name) {
+        Stream input(fopen((queue + name).c_str(), "re"));
+        std::array<char, 64> buffer{};
+        const auto count = input ? fread(buffer.data(), 1, buffer.size(), input.get()) : 0;
+        if (count < 2 || count == buffer.size() || ferror(input.get()) || buffer[count - 1] != '\n')
+            throw std::runtime_error(std::string("unavailable userdata crypto attribute: ") + name);
+        return std::string(buffer.data(), count - 1);
+    };
+    const auto number = [&](const char* name, int base = 10) {
+        const auto text = attribute(name);
+        std::string_view digits(text);
+        if (base == 16 && digits.starts_with("0x"))
+            digits.remove_prefix(2);
+        else if (base == 16)
+            throw std::runtime_error(std::string("missing userdata crypto mask prefix: ") + name);
+        unsigned int value{};
+        const auto [end, error] = std::from_chars(digits.begin(), digits.end(), value, base);
+        if (error != std::errc{} || end != digits.end())
+            throw std::runtime_error(std::string("invalid userdata crypto attribute: ") + name);
+        return value;
+    };
+    if (attribute("hw_wrapped_keys") != "supported")
+        throw std::runtime_error("userdata requires hw_wrapped_keys support");
+    if (!number("num_keyslots"))
+        throw std::runtime_error("userdata num_keyslots is zero");
+    // inlinecrypt_optimized selects IV_INO_LBLK_64. The blk-crypto
+    // mode bitmap uses byte sizes, including the 4096-byte data unit.
+    if (number("max_dun_bits") < 64)
+        throw std::runtime_error("userdata max_dun_bits is below 64");
+    if (!(number("modes/AES-256-XTS", 16) & 4096U))
+        throw std::runtime_error("userdata modes/AES-256-XTS lacks 4096-byte units");
+}
+
+void check_android_layout(std::span<const Partition> partitions)
 {
     for (std::size_t i = 0; i < partitions.size(); ++i) {
         const auto& left = partitions[i];
@@ -396,6 +434,7 @@ void check_partition_ranges(std::span<const Partition> partitions)
                 throw std::runtime_error("Android and Fedora partition roles overlap");
         }
     }
+    check_android_crypto(partitions[1]);
 }
 
 template <std::size_t N>
@@ -498,7 +537,7 @@ void guard_android_storage(std::string_view release)
     require(mkdir(storage_sysfs, 0700) == 0, "create selector sysfs mountpoint");
     require(mount("sysfs", storage_sysfs, "sysfs", flags | MS_NODEV, nullptr) == 0, "mount selector sysfs");
 
-    // The AxionOS fstab uses wrapped keys. Select the mode before UFS probes ICE.
+    // Select the Android wrapped-key mode before UFS probes ICE.
     const std::string module_root = "/lib/modules/" + std::string(release) + "/kernel/drivers/";
     load_android_storage_module(module_root, "phy/qualcomm/phy-qcom-qmp-ufs.ko", "");
     load_android_storage_module(module_root, "soc/qcom/qcom_ice.ko", "use_wrapped_keys=1");
@@ -507,7 +546,7 @@ void guard_android_storage(std::string_view release)
         const Stream mode(fopen(path.c_str(), "re"));
         if (!mode || fgetc(mode.get()) != 'Y' || fgetc(mode.get()) != '\n' ||
             fgetc(mode.get()) != EOF || ferror(mode.get()))
-            throw std::runtime_error("AxionOS requires the ICE hardware-wrapped key setting");
+            throw std::runtime_error("Android requires the ICE hardware-wrapped key setting");
     }
     load_android_storage_module(module_root, "ufs/host/ufs-qcom.ko", "");
 
@@ -520,7 +559,7 @@ void guard_android_storage(std::string_view release)
         partitions = {};
         sleep(1);
     }
-    check_partition_ranges(partitions);
+    check_android_layout(partitions);
     {
         const File linux{open_partition(partitions[0])};
         const File userdata{open_partition(partitions[1])};
@@ -1047,7 +1086,7 @@ void systemd_android(int argc, char** argv)
     SharedPartitions partitions;
     if (!find_partitions("/sys", labels, partitions))
         throw std::runtime_error("required shared Android storage is unavailable");
-    check_partition_ranges(partitions);
+    check_android_layout(partitions);
     const std::string dev = "/dev/";
     if (argv[2] != dev + partitions[1].name || argv[3] != dev + partitions[3].name)
         throw std::runtime_error("Android data and super differ from the registered UFS devices");
@@ -1205,7 +1244,7 @@ int main(int argc, char** argv)
             SharedPartitions partitions;
             if (!find_partitions(argv[2], shared_labels(argv[3], argv[4]), partitions))
                 throw std::runtime_error("required shared Android storage is unavailable");
-            check_partition_ranges(partitions);
+            check_android_layout(partitions);
             return 0;
         }
         if (argc == 3 && command == "--check-shared-handoff-fixture") {
@@ -1238,7 +1277,7 @@ int main(int argc, char** argv)
             AndroidPartitions partitions;
             if (!find_partitions(argv[2], android_partition_labels, partitions))
                 throw std::runtime_error(missing_android_partitions);
-            check_partition_ranges(partitions);
+            check_android_layout(partitions);
             const File linux{open(argv[3], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
             const File userdata{open(argv[4], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
             const File metadata{open(argv[5], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};

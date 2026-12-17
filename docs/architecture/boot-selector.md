@@ -184,9 +184,15 @@ The builder emits both Fastboot boot wrappers and their checksums under
 `provisioning-images/`. The normal kernel image is linked again using
 the original shared-profile configuration after the two exports.
 
-At startup the adapter checks the registered
-UFS devices, the wrapped-key ICE profile and the active slot's
-`vbmeta_system` digest. Preparation verifies the ramdisk again, stages
+At startup the adapter checks the registered UFS devices, the
+wrapped-key ICE profile and the active slot's `vbmeta_system` digest.
+The physical disk containing `userdata` must report hardware-wrapped
+key support, at least one keyslot, at least 64 data unit number bits
+and 4096-byte AES-256-XTS units under `queue/crypto`. The adapter
+reads those attributes during probe and preparation. This check does
+not provision a key or unlock user data.
+
+Preparation verifies the ramdisk again, stages
 Android's root in tmpfs and makes the physical persist device read-only
 before handing control to Android init.
 

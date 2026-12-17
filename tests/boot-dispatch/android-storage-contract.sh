@@ -25,6 +25,12 @@ make_partition 2 userdata 264192 262144
 make_partition 3 metadata 526336 131072
 make_partition 4 super 657408 524288
 make_partition 5 persist 1181696 16384
+crypto=$disk/queue/crypto
+mkdir -p "$crypto/modes"
+printf 'supported\n' > "$crypto/hw_wrapped_keys"
+printf '64\n' > "$crypto/num_keyslots"
+printf '64\n' > "$crypto/max_dun_bits"
+printf '0x1fe00\n' > "$crypto/modes/AES-256-XTS"
 
 truncate -s 64M fedora userdata metadata
 mkfs.ext4 -q -L UKE_LINUX fedora
@@ -41,6 +47,31 @@ reject() {
     grep -Fq -- "$message" "$name.log"
 }
 
+# A software fallback and the module setting cannot establish that
+# userdata itself supports the Android wrapped-key profile.
+mv "$crypto/hw_wrapped_keys" saved
+printf 'supported\n' > "$crypto/raw_keys"
+reject raw-only 'hw_wrapped_keys'
+mv saved "$crypto/hw_wrapped_keys"
+for field in hw_wrapped_keys num_keyslots max_dun_bits modes/AES-256-XTS; do
+    mv "$crypto/$field" saved
+    case "$field" in
+        hw_wrapped_keys) printf 'unsupported\n';;
+        num_keyslots) printf '0\n';;
+        max_dun_bits) printf '32\n';;
+        modes/*) printf '0x1ee00\n';;
+    esac > "$crypto/$field"
+    reject "incompatible-${field##*/}" "$field"
+    cat saved saved > "$crypto/$field"
+    reject "repeated-${field##*/}" "$field"
+    mv saved "$crypto/$field"
+done
+for bad in '-1' '64garbage' '4294967296' '0x40'; do
+    printf '%s\n' "$bad" > "$crypto/max_dun_bits"
+    reject "invalid-dun-$bad" 'max_dun_bits'
+done
+printf '64\n' > "$crypto/max_dun_bits"
+"${check[@]}"
 mv -- "$blocks/sda1" linux-link
 reject missing-fedora 'separate linux, userdata, metadata, super and persist partitions are required'
 mv -- linux-link "$blocks/sda1"
