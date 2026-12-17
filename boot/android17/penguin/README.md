@@ -204,6 +204,33 @@ not authenticate the installed AVB chain, choose rollback indexes,
 write a device or test physical recovery. Keep separate backups of
 super, GPT and user files before considering any layout change.
 
+### Check the offline Fedora backup profile
+
+Use a verified capture-only initramfs, the ARM64 Fedora transfer program,
+ARM64 e2image and the signed ARM64 uke-control RPM. Supply independent
+SHA-256 pins and a dedicated RPM database containing the trusted signing
+key. The private profile uses the manual USB serial commands from Control.
+It leaves the original initramfs USB service unchanged.
+
+Run the following on an unprivileged x86_64 Linux PC with a static ARM64
+user emulator, Bubblewrap and at least 512 MiB available on /dev/shm.
+
+```bash
+SENEMOS_QEMU="$EMU" SENEMOS_QEMU_SHA256="$EMU_SHA" \
+    bash tests/boot-dispatch/fedora-dualboot-profile.sh \
+    "$CAPTURE" "$CAPTURE_SHA" "$SOURCE" "$SOURCE_SHA" "$E2IMAGE" "$E2IMAGE_SHA" \
+    "$CONTROL_RPMDB" "$CONTROL_RPM" "$CONTROL_SHA"
+```
+
+This checks the private member, service definitions, board identity
+command and USB command handling in isolation. It creates a temporary
+pair and removes it on exit. It does not read a tablet or back up files.
+With forced built-in initramfs and command line, a one-time RAM boot
+needs a separate kernel link with both members and the flags printed by
+`stage-fedora-backup.sh`. Keep the host key on the PC. Keep the device
+key and all derived objects in private temporary memory. Never include
+them in a distributable image, RPM or build cache.
+
 ### Measure a recovery partition for the selected slot
 
 On an unprivileged x86_64 Linux PC, use a private 0600 file named

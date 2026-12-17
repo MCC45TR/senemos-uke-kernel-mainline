@@ -12,6 +12,6 @@ Conflicts=uke-cdc-shell.service sysroot.mount initrd-switch-root.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=/usr/bin/udevadm settle --timeout=10
-ExecStart=/usr/libexec/senemos-uke/uke-usb-network manual-on
-ExecStop=/usr/libexec/senemos-uke/uke-usb-network manual-off
+ExecStart=/usr/libexec/uke-fedora-acm manual-on
+ExecStop=/usr/libexec/uke-fedora-acm manual-off
 TimeoutStartSec=20
