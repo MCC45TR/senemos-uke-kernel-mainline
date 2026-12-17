@@ -220,6 +220,51 @@ while selecting an EGL configuration returns status 3 after the AVB
 tests. A missing service lookup, unexpected crash or SELinux denial in
 the display path fails the test.
 
+### Virtual display with the software renderer
+
+The optional `--softpipe` argument follows `--graphics GRAPHICS_OUT
+ALLOCATOR_SUPPORT`. Use it only with the PC VKMS guest. The test
+replaces the four EGL, GLES and Gallium files in the disposable
+filesystem after verifying the original graphics build. The Android
+product and tablet continue to use their own graphics providers.
+
+Build on Linux x86_64 with the original synchronized Mesa and libdrm
+Git objects, Android NDK r28c Linux ZIP, pkg-config, Ninja, GNU patch
+and a temporary host environment with Meson 1.9.1, Mako 1.3.10,
+MarkupSafe 3.0.4, PLY 3.11, packaging 25.0 and PyYAML 6.0.5. Allow
+4 GiB of additional scratch space. No network access is required
+once these inputs are available.
+
+```bash
+"$SENEMOS/tests/boot-dispatch/android17-penguin-softpipe.sh" \
+    "$ANDROID_ROOT" "$NDK_ZIP" "$UKE_REFERENCE" "$NEW_LIBDIR"
+"$SENEMOS/tests/boot-dispatch/android17-penguin-minigbm.sh" \
+    "$MINIGBM_SOURCE" "$MESA_TEST" "$ANDROID_HEADERS" "$BIONIC" \
+    "$ANDROID_RUNTIME" "$NEW_LIBDIR"
+(cd "$NEW_LIBDIR" && sha256sum --strict -c softpipe.sha256)
+```
+
+The allocator helper reuses the private Android 17 r2 minigbm source,
+the prepared Mesa test directory with gbm objects, Android graphics
+headers, Bionic sysroot and extracted Android runtime. Use the original
+Clang and LLD environment. The helper verifies the original library
+before replacing the device selection object. Both EGL and minigbm
+release DRM master when opening VKMS so the composer can own it.
+
+Pass `--softpipe "$NEW_LIBDIR"` to `android17-penguin-init.sh`.
+The guest adapter checks the DRM driver name before selecting the VKMS
+primary node for KMS software rendering. The loader cannot enumerate
+a render node on that virtual device. The host exports no Android stub
+libraries. Never stage these CPU renderer binaries in a ROM.
+
+The guest checks the graphics services and the boot animation under
+SELinux enforcement. Separate shell commands query SurfaceFlinger
+for an HWC display, a BootAnimation layer, two presented layer updates
+and at least two distinct
+positive presentation timestamps from the Qualcomm frame timeline
+interface. An incomplete query fails this test. The test cannot verify
+the physical panel, boot completion, user unlock or the launcher.
+
 ## Private vendor and ODM build
 
 The optional `vendor` command adds the two device image targets to the
@@ -279,3 +324,23 @@ For the split UFS guest, set `PRODUCT_OUT` to the new directory and use
 `--ufs --qtee "$TRANSPORT"`. This offline test uses the checked reference
 HIDL library, original PenguinOS framework and a newly compiled guest
 policy. It does not build Android vendor or ODM images.
+
+### Check DRM device labels
+
+The vendor build assigns the Android GPU label to the DRM directory
+and renderD128. The primary and control devices retain the separate
+graphics label. The build temporarily transforms the pinned Qualcomm
+file contexts and checks the generated vendor labels.
+
+On the PC, use the matching Android libsepol headers and static library,
+g++ and matchpathcon to query the compiled policy.
+
+```bash
+"$SENEMOS/tests/boot-dispatch/android17-penguin-render.sh" \
+    "$ANDROID_ROOT" "$PRODUCT_OUT" "$ANDROID_LIBSEPOL_DIR"
+```
+
+For the two known framework-only inputs this test models the proposed
+labels. For a vendor build it requires the actual generated labels.
+The test checks SELinux access vectors. It cannot check the board's
+device enumeration, per-ioctl restrictions or GPU operation.

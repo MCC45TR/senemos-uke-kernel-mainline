@@ -1,0 +1,12 @@
+--- a/cros_gralloc/cros_gralloc_driver.cc
++++ b/cros_gralloc/cros_gralloc_driver.cc
+@@ -113,0 +114,9 @@
++	if (idx == 0) {
++		drmVersionPtr version = drmGetVersion(fd);
++		const bool is_vkms = version && version->name && !strcmp(version->name, "vkms");
++		if (version) drmFreeVersion(version);
++		if (is_vkms && drmIsMaster(fd) && drmDropMaster(fd)) {
++			close(fd);
++			return NULL;
++		}
++	}

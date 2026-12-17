@@ -1,0 +1,4 @@
+    exec u:r:shell:s0 shell shell graphics -- /system/bin/sh -c "sleep 24 && dumpsys -t 18 SurfaceFlinger --display-id | grep -q 'HWC display'"
+    exec u:r:shell:s0 shell shell graphics -- /system/bin/sh -c "dumpsys -t 18 SurfaceFlinger --list | grep -q BootAnimation"
+    exec u:r:shell:s0 shell shell graphics -- /system/bin/sh -c "sleep 20 && dumpsys -t 18 SurfaceFlinger --frametimeline -presenttime | sed -n '/^Layer - .*BootAnimation/{n;p;}' | grep -xE 'Layer present time: [1-9][0-9]{6,15}' | sort -u | sed -n 2p | grep -q ."
+    exec u:r:shell:s0 shell shell graphics -- /system/bin/sh -c "dumpsys -t 18 SurfaceFlinger --frametimeline -all | grep -A6 'Layer - .*BootAnimation' | grep 'Present State : Presented' | sed -n 2p | grep -q ."

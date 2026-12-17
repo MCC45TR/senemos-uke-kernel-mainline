@@ -13,3 +13,6 @@
 (allow hal_graphics_allocator_default vendor_uke_vkms_device (chr_file (getattr open read write ioctl map)))
 (allow hal_graphics_composer_default vendor_uke_vkms_device (chr_file (getattr open read write ioctl map)))
 (allow surfaceflinger_202604 vendor_uke_vkms_device (chr_file (getattr open read write ioctl map)))
+; The system boot animation imports its own gralloc buffers through EGL.
+(allow bootanim_202604 vendor_uke_vkms_dir (dir (getattr open read search)))
+(allow bootanim_202604 vendor_uke_vkms_device (chr_file (getattr open read write ioctl map)))

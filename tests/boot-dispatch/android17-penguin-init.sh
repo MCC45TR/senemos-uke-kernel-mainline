@@ -10,7 +10,9 @@ tee_overlay=
 userdata_mb=0
 ufs_test=0
 graphics_out=
+graphics_rc=0
 allocator_support=
+softpipe=
 penguin_images=
 if [[ ${1:-} == --framework ]];then
     penguin_images=$(realpath -e "$2")
@@ -31,12 +33,16 @@ if [[ ${1:-} == --framework ]];then
                     graphics_out=$(realpath -e "$2")
                     allocator_support=$(realpath -e "$3")
                     shift 3
+                    if [[ ${1:-} == --softpipe ]];then
+                        softpipe=$(realpath -e "$2")
+                        shift 2
+                    fi
                 fi
             fi
         fi
     fi
 fi
-[[ $# == 7 ]] || { echo "Usage: $0 [--framework PRODUCT_OUT [--storage UKE_REFERENCE [--ufs [--qtee TRANSPORT [--graphics GRAPHICS_OUT ALLOCATOR_SUPPORT]]]]] DEV MODULES INIT FSTAB INSPECTOR LAUNCHER NEW_LOG_DIR" >&2; exit 2; }
+[[ $# == 7 ]] || { echo "Usage: $0 [--framework PRODUCT_OUT [--storage UKE_REFERENCE [--ufs [--qtee TRANSPORT [--graphics GRAPHICS_OUT ALLOCATOR_SUPPORT [--softpipe LIBDIR]]]]]] DEV MODULES INIT FSTAB INSPECTOR LAUNCHER NEW_LOG_DIR" >&2; exit 2; }
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 dev=$(realpath -e "$1")
 modules=$(realpath -e "$2")
@@ -334,6 +340,7 @@ CONFIG
     rc=0
     limit=30
     if [[ $test == signed && -n $services ]];then limit=55;fi
+    if [[ $test == signed && -n $softpipe ]];then limit=160;fi
     (ulimit -f 4096;exec timeout -k 3 "$limit" "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1536M \
         -accel tcg -no-reboot -nodefaults -display none -monitor none -serial stdio -nic none \
         -kernel "$dev/Image" -initrd cfg "${drives[@]}") >"$logs/$test.log" 2>&1 || rc=$?
@@ -387,6 +394,10 @@ CONFIG
                     grep -Fq "servicemanager: get${hal}HalManifest: Successfully processed VINTF information" normalized
                 done
                 if (( ufs_test ));then
+                    if [[ -n $graphics_out ]];then
+                        check_penguin_graphics || graphics_rc=$?
+                        if (( graphics_rc ));then echo "Graphics test failed ($graphics_rc)" >&2;fi
+                    fi
                     check_vm_bootctl
                 else
                     check_vm_bootctl --mount-all
@@ -404,7 +415,4 @@ CONFIG
     fi
 done
 sha256sum --quiet -c "$logs/inputs"
-if [[ -n $graphics_out ]];then
-    tr -d '\r' <"$logs/signed.log" >normalized
-    check_penguin_graphics
-fi
+exit "$graphics_rc"

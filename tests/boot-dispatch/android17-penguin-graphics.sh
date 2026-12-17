@@ -75,6 +75,7 @@ ed3a5a7956ae984a2429394e10c2fd919e548f32642b2cd43ba8c50ce7ef480c same_process_ha
 84c750101c40305411b6ef10fc608352e7751972b51f2273a37f172f2e5ee160 vendor_configs_file etc/vintf/manifest/allocator.xml
 f0ac3ccce6dc2c0e9e129cad271c92192f7e19d8b3efa7c8f88e2eb80574819f vendor_configs_file etc/vintf/manifest/mapper.minigbm.xml
 SUPPORT
+    if [[ -n ${softpipe:-} ]];then penguin_softpipe_files;fi
     check_penguin_libraries
     mkdir installed
     ln -s ../vendor.fs installed/vendor
@@ -82,6 +83,10 @@ SUPPORT
     (cd installed;sha256sum -c --strict --quiet ../runtime.sha256)
     printf '\n%s\n' ro.hardware.gralloc=minigbm ro.hardware.egl=mesa ro.hardware.vulkan=freedreno >>vendor.fs/build.prop
     sed -i '/^    mount_all /i\    start vendor.graphics.allocator\n    start vendor.hwcomposer-3\n    start surfaceflinger' vendor.fs/etc/init/vm-storage.rc
+    if [[ -n ${softpipe:-} ]];then
+        printf '\n%s\n' ro.surface_flinger.max_graphics_width=640 ro.surface_flinger.max_graphics_height=480 >>vendor.fs/build.prop
+        sed -i "\|^    start surfaceflinger|r $repo/tests/boot-dispatch/android17-penguin-vkms.rc" vendor.fs/etc/init/vm-storage.rc
+    fi
 }
 
 penguin_vkms_policy() {
@@ -155,5 +160,61 @@ check_penguin_graphics() {
     fi
     if grep -Eq 'DEBUG: signal |DEBUG: Abort message:|Since .android.hardware.graphics.*could not be found' normalized;then return 1;fi
     grep -Fq "Caller(pid=$sf,uid=1000,sid=u:r:surfaceflinger:s0) Found android.hardware.graphics.composer3.IComposer/default in device VINTF manifest." normalized || return 1
+    if [[ -n ${softpipe:-} ]];then check_penguin_animation "$sf" "$composer";return;fi
     echo 'graphics: SurfaceFlinger requested DRM composer. No frame or UI proof.'
+}
+
+# Apply the PC-built CPU renderer only to the disposable guest vendor
+# tree. Leave the original Mesa files and the physical product intact.
+penguin_softpipe_files() {
+    local name file target
+    check "$softpipe/softpipe.sha256" 4b71d6162498b59842af0de702b9e1832c7eea24cfa0eff4d756e9b67eed0bd2
+    (cd "$softpipe";sha256sum --strict --quiet -c softpipe.sha256)
+    file=libminigbm_gralloc.so
+    check "$softpipe/$file" 46bf0d0a1ed88a2949de729ddd7eefdc1eb3aebab799027a4f95307b75f50d22
+    install -m644 "$softpipe/$file" "vendor.fs/lib64/$file"
+    cmp "$softpipe/$file" "vendor.fs/lib64/$file"
+    sha256sum "$softpipe/$file" >> "$logs/inputs"
+    for name in gallium_dri EGL GLESv1_CM GLESv2;do
+        file=lib$name.so
+        target=lib64/egl/lib${name}_mesa.so
+        if [[ $name == gallium_dri ]];then target=lib64/$file;fi
+        [[ -f $softpipe/$file && ! -L $softpipe/$file ]]
+        cmp "$graphics_out/vendor/$target" "vendor.fs/$target"
+        install -m644 "$softpipe/$file" "vendor.fs/$target"
+        cmp "$softpipe/$file" "vendor.fs/$target"
+        sha256sum "$softpipe/$file" >> "$logs/inputs"
+    done
+}
+
+# Require a separate shell process and its successful exit for each
+# observation. A log of the command being started is not its result.
+check_penguin_probe() {
+    local cmd=$1 job pid
+    job=$(awk -v cmd="$cmd" 'index($0, "SVC_EXEC service ") && index($0, cmd) {
+        sub(/^.*SVC_EXEC service /,"")
+        if (sub(/ [(]uid 2000 gid 2000[+]1 context u:r:shell:s0[)] started;.*/,"")) print
+    }' normalized)
+    [[ -n $job && $job != *$'\n'* ]] || return 1
+    [[ $job =~ ^\'exec\ [0-9]+\ \(.+\)\'\ pid\ ([1-9][0-9]*)$ ]] || return 1
+    pid=${BASH_REMATCH[1]}
+    grep -Fq "init: Service ${job% pid *} (pid $pid) exited with status 0 waiting" normalized || { echo "Failed guest query: $cmd" >&2;return 1; }
+}
+
+check_penguin_animation() {
+    local sf=$1 composer=$2 animation probe
+    animation=$(awk "/started service 'bootanim' has pid /{print \$NF}" normalized)
+    [[ $animation =~ ^[1-9][0-9]*$ && $animation != "$sf" && $animation != "$composer" ]] || return 1
+    grep -Fq "Control message: Processed ctl.start for 'bootanim' from pid: $sf (/system/bin/surfaceflinger)" normalized || return 1
+    for probe in "$sf,uid=1000,sid=u:r:surfaceflinger" "$composer,uid=1000,sid=u:r:hal_graphics_composer_default" "$animation,uid=1003,sid=u:r:bootanim";do
+        grep -Fq "Caller(pid=$probe:s0) Found mapper/minigbm in device VINTF manifest." normalized || return 1
+    done
+    if grep -Eq "Service 'bootanim' [(]pid |avc: +denied.*(bootanim|BootAnimation)|DEBUG: Cmdline: /system/bin/bootanimation" normalized;then return 1;fi
+    check_penguin_probe 'SurfaceFlinger --display-id' || return 1
+    check_penguin_probe 'SurfaceFlinger --list | grep -q BootAnimation' || return 1
+    echo 'graphics: SurfaceFlinger reported an HWC display and a BootAnimation layer.'
+    check_penguin_probe "SurfaceFlinger --frametimeline -all" || return 1
+    echo "graphics: SurfaceFlinger marked at least two BootAnimation layer updates as presented."
+    check_penguin_probe "SurfaceFlinger --frametimeline -presenttime" || return 1
+    echo 'graphics: boot animation reported distinct frame presentation times. No SystemUI proof.'
 }
