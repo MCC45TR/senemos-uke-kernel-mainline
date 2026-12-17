@@ -203,6 +203,10 @@ any slot suffix supplied by both sources.
 Before advertising Android, the adapter requires the active slot's
 `boot`, `dtbo`, `init_boot`, `recovery`, `vendor_boot`, `vbmeta` and
 `vbmeta_system` partitions and the shared `misc` partition on Uke UFS.
+The Uke vendor path also requires the selected slot's `modem`, `dsp`
+and `bluetooth` partitions and the shared `qmcs`, `spunvm` and `ssd`
+partitions. The selector reads their sysfs identity and geometry only.
+Missing or overlapping roles prevent an Android handoff.
 Use `androidboot.boot_devices=soc/1d84000.ufshc` and
 `androidboot.bootdevice=1d84000.ufshc` for the multi-LU Uke layout.
 The first property identifies the controller to Android and the second
@@ -214,7 +218,9 @@ Android 17 gives `androidboot.boot_part_uuid` precedence over the
 controller and limits boot device discovery to one SCSI logical unit.
 For a UUID handoff, the lowercase Linux PARTUUID must uniquely match
 the active `boot` partition and all required Android partitions must
-be on that logical unit. The adapter declines Android on a split layout
+be on that logical unit. Vendor init still requires the UFS alias to
+create `/dev/block/bootdevice`. Any supplied controller must match Uke.
+The adapter declines Android on a split layout
 with a UUID, even when the controller is also specified. It never edits
 the bootloader's partition identity.
 

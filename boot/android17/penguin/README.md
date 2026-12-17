@@ -33,7 +33,8 @@ the tablet hardware require separate validation.
 The kernel check covers both native and hosted profiles, the Image, DTB,
 embedded configuration, module signatures, ABI and load order. It
 requires the ABL handoff functions, UFS and USB overlays and panel
-selection table in System.map. The standalone DTB identifies the board.
+selection table in System.map. It checks for the SCM entry points,
+QTEE platform binding and UFS BSG support needed by the listener. The standalone DTB identifies the board.
 Keep the bootloader-supplied hardware description for the kernel's
 early transformation. Do not substitute the standalone DTB.
 The output contains a first-stage module tree and a display module
@@ -290,9 +291,18 @@ rest of Xiaomi init and cannot prove firmware requests from real hardware.
 Optionally append `--qtee "$TRANSPORT"` after the UFS options.
 Supply the private output of `boot/initramfs/android/prepare-android17-qtee.sh`
 and the matching Uke qtee inputs. The guest keeps the PenguinOS compiled
-policy. This test expects the KeyMint process to start, the listener to
-exit and the encrypted mount to remain pending on a VM without Qualcomm
-secure hardware. It cannot establish KeyMint registration or data access.
+policy. Rebuild the packed launcher above and use a guest kernel with
+CONFIG_FTRACE_SYSCALLS enabled. The test adds a blank 128 KiB synthetic
+ssd partition and verifies it remains unchanged. The virtual controller
+uses its discovered PCI path for the on-init bootdevice symlink and a
+separate UFS name for the Qualcomm Boot Control service.
+
+Only the signed disposable guest traces the listener process. Keep its
+console log private. The first process must open the SSD alias and its
+startup libraries, switch to UID 1000, read the empty TEE class and exit
+without publishing readiness. A second attempt cannot complete a partial
+first attempt. The VM cannot establish listener registration, hardware
+KeyMint operation or encrypted data access.
 
 ## Early graphics guest
 

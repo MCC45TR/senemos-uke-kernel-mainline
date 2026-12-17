@@ -61,7 +61,7 @@ other=20000000-0000-4000-8000-0000000000cd
 scan=("$dispatcher" --check-android-partitions-fixture sys)
 mkdir -p sys/class/block
 n=0
-for label in linux userdata metadata super persist vbmeta_system_a vbmeta_a boot_a dtbo_a init_boot_a recovery_a vendor_boot_a boot_b misc; do
+for label in linux userdata metadata super persist vbmeta_system_a vbmeta_a boot_a dtbo_a init_boot_a recovery_a vendor_boot_a boot_b misc modem_a dsp_a bluetooth_a qmcs spunvm ssd; do
     ((++n))
     dir=sys/devices/1d84000.ufshc/block/sda/sda$n
     mkdir -p "$dir"
@@ -80,8 +80,8 @@ alias_arg=androidboot.bootdevice=1d84000.ufshc
 platform="$slot $controller $alias_arg"
 "${scan[@]}" "$platform" ''
 "${scan[@]}" "$slot $alias_arg" 'androidboot.boot_device = "soc/1d84000.ufshc"'
-"${scan[@]}" "$slot $id=$uuid" "$id = \"$uuid\""
-"${scan[@]}" "$slot" "$id = \"$uuid\""
+"${scan[@]}" "$slot $alias_arg $id=$uuid" "$id = \"$uuid\""
+"${scan[@]}" "$slot $alias_arg" "$id = \"$uuid\""
 refuse() {
     if "${scan[@]}" "$1" "$2" >err 2>&1; then echo 'Incorrect first-stage admission' >&2; exit 1; fi
     grep -Fq "$3" err
@@ -94,15 +94,27 @@ refuse "$slot $id=$uuid $id=$uuid" '' 'empty or repeated Android boot property'
 refuse "$slot $id=00000000-0000-0000-0000-000000000000" '' 'lowercase Linux PARTUUID'
 refuse "$slot $id=30000000-0000-4000-8000-0000000000ef" '' 'absent from partition events'
 refuse 'androidboot.slot_suffix=_b' '' 'required shared Android storage'
+refuse "$slot $id=$uuid" '' 'vendor bootdevice alias'
+refuse "$slot $id=$uuid androidboot.bootdevice=other" '' 'vendor bootdevice alias'
+refuse "$slot $id=$uuid $alias_arg androidboot.boot_devices=soc/other" '' 'Uke UFS controller'
 refuse "$slot $controller" '' 'vendor bootdevice alias'
 refuse "$slot $alias_arg" '' 'Uke UFS controller'
 refuse "$slot $alias_arg androidboot.boot_devices=soc/other" '' 'Uke UFS controller'
 refuse "$platform" 'androidboot.boot_device = "other"' 'conflicting Android boot controllers'
-for n in {6..12} 14; do
+for n in {6..12} {14..20}; do
     mv "sys/class/block/sda$n" detached
     refuse "$slot" '' 'required shared Android storage'
     mv detached "sys/class/block/sda$n"
 done
+# The vendor listener and writable FAT volumes must not overlap Fedora.
+for n in 18 19 20; do
+    echo 2048 > "sys/class/block/sda$n/start"
+    refuse "$platform" '' 'partition roles overlap'
+    echo $((n*2048)) > "sys/class/block/sda$n/start"
+done
+sed -i 's/PARTNAME=modem_a/PARTNAME=modem_b/' sys/class/block/sda15/uevent
+refuse "$platform" '' 'required shared Android storage'
+sed -i 's/PARTNAME=modem_b/PARTNAME=modem_a/' sys/class/block/sda15/uevent
 # The fitted layout groups the slot images separately from super and
 # vbmeta_system. A UUID still takes precedence when both fields exist.
 mkdir -p sys/devices/1d84000.ufshc/block/sde

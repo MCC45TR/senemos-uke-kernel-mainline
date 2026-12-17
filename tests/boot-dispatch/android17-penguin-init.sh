@@ -72,6 +72,9 @@ release=$(<"$dev/kernel.release")
 [[ $release == 7.3.9-uke-local ]]
 (cd "$dev";sha256sum --strict --quiet -c SHA256SUMS)
 if (( ufs_test ));then
+    if [[ -n $tee_overlay ]];then
+        grep -Fxq CONFIG_FTRACE_SYSCALLS=y "$dev/config"
+    fi
     for key in SCSI_UFSHCD_PCI BLK_DEV_SD PCI_HOST_GENERIC;do
         grep -Fxq "CONFIG_$key=y" "$dev/config" || { echo "Need built-in $key in guest kernel" >&2;exit 1; }
     done
@@ -151,7 +154,24 @@ on fs\
         # Map only the synthetic PCI UFS aliases to the product's existing
         # platform partition types. Do not introduce new access rights.
         local contexts=vendor.fs/etc/selinux/vendor_file_contexts name label
-        for name in persist modem_a dsp_a bluetooth_a qmcs spunvm;do
+        local labels=(persist modem_a dsp_a bluetooth_a qmcs spunvm)
+        if [[ -n $tee_overlay ]];then
+            labels+=(ssd)
+            # Preserve the product import order and its on-init alias.
+            # The VM controller lives under platform instead of platform/soc.
+            # Use the discovered PCI path for the symlink and keep the
+            # UFS alias for the Qualcomm boot control disk selection.
+            sed -i '1,2d' vendor.fs/etc/init/vm-storage.rc
+            install -d -m755 vendor.fs/etc/init/hw
+            echo 'import /vendor/etc/init/hw/init.target.rc' >vendor.fs/etc/init/hw/init.qcom.rc
+            cat >vendor.fs/etc/init/hw/init.target.rc <<'RC'
+on init
+    wait /dev/block/platform/${ro.boot.boot_devices}
+    symlink /dev/block/platform/${ro.boot.boot_devices} /dev/block/bootdevice
+RC
+            chmod 0644 vendor.fs/etc/init/hw/init.{qcom,target}.rc
+        fi
+        for name in "${labels[@]}";do
             label=$(matchpathcon -n -f "$contexts" "/dev/block/platform/soc/1d84000.ufshc/by-name/$name")
             [[ $label =~ ^u:object_r:vendor_[a-z_]+_block_device:s0$ ]]
             printf '\n/dev/block/by-name/%s %s\n' "$name" "$label" >>"$contexts"
@@ -338,6 +358,7 @@ if (( ufs_test ));then
         for part in modem_a dsp_a bluetooth_a qmcs spunvm;do
             echo "size=32M, name=$part"
         done
+        if [[ -n $tee_overlay ]];then echo 'size=32, name=ssd';fi
     } | sfdisk -q --sector-size "$unit" --no-reread --no-tell-kernel lu0.raw
     {
         echo 'label: gpt'
@@ -460,6 +481,15 @@ if (( ufs_test ));then
     for offset in "${fat_state[@]}";do
         printf '\x01' | dd of=write-layer/expected.raw bs=1 seek="$offset" conv=notrunc status=none
     done
+    if [[ -n $tee_overlay ]];then
+        ssd=$(jq -er '.partitiontable.partitions[12] | select(.name=="ssd" and .size==32) | .start' lu0.raw.table)
+        (( ssd*unit > persist_start ))
+        dd if=lu0.raw bs="$unit" skip="$ssd" count=32 status=none |cmp -n 131072 - /dev/zero
+        cp --reflink=auto --sparse=always write-layer/expected.raw write-layer/active.raw
+        printf X | dd of=write-layer/active.raw bs=1 seek="$((ssd*unit))" conv=notrunc status=none
+        if check_lu0 signed;then echo 'Undetected synthetic SSD change' >&2;exit 1;fi
+        rm write-layer/active.raw
+    fi
     (( meta_start > 0 && meta_end <= misc*unit && ab_offset+64 < linux_start && linux_start < persist_start ))
     for start in "$linux_start" "$persist_start";do
         # Corrupt one byte of ext4 magic and prove the comparison notices.
@@ -479,7 +509,11 @@ androidboot.slot_suffix = "_a"
 androidboot.fstab_suffix = "qcom"
 CONFIG
     if (( ufs_test ));then
-        printf '%s\n' 'androidboot.bootdevice = "qemu.ufshc"' 'uke.vm_guard = "isolated-ufs"' >>args
+        echo 'androidboot.bootdevice = "qemu.ufshc"' >>args
+        echo 'uke.vm_guard = "isolated-ufs"' >>args
+    fi
+    if [[ $test == signed && -n $tee_overlay ]];then
+        printf '%s\n' 'kernel.tp_printk = 1' 'uke.vm_listener = "isolated-ssd"' >>args
     fi
     if [[ $test == discover && $ufs_test == 1 ]];then
         uuid=$(sfdisk --sector-size "$unit" --part-uuid lu4.raw 1)
@@ -574,6 +608,9 @@ CONFIG
                     grep -Fq "servicemanager: get${hal}HalManifest: Successfully processed VINTF information" normalized
                 done
                 if (( ufs_test ));then
+                    if [[ -n $tee_overlay ]];then
+                        bash "$repo/tests/boot-dispatch/android17-penguin-listener.sh" "$logs/$test.log"
+                    fi
                     loader=vendor.uke-display-modules
                     if [[ -n $vendor_shell ]];then loader=vendor.modprobe;fi
                     bash "$repo/tests/boot-dispatch/android17-penguin-modprobe.sh" "$loader" dlkm/modules.load "$logs/$test.log"

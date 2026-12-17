@@ -787,7 +787,10 @@ struct SharedLabels {
     std::string controller;
     std::string alias;
 };
-using SharedPartitions = std::array<Partition, android_partition_labels.size() + 8>;
+// In addition to AVB and slot metadata the Uke vendor boot uses three
+// firmware mounts, two writable FAT volumes and the QTEE SSD listener.
+// Check their identities and ranges through sysfs only. Never open them here.
+using SharedPartitions = std::array<Partition, android_partition_labels.size() + 14>;
 
 SharedLabels shared_labels(std::string_view cmdline, std::string_view config)
 {
@@ -815,7 +818,9 @@ bool find_partitions(std::string_view sysfs, const SharedLabels& request, Shared
 {
     const auto& [slot, uuid, controller, alias] = request;
     const std::array names{"vbmeta_system" + slot, "vbmeta" + slot, "boot" + slot, "dtbo" + slot,
-                           "init_boot" + slot, "recovery" + slot, "vendor_boot" + slot, std::string("misc")};
+                           "init_boot" + slot, "recovery" + slot, "vendor_boot" + slot, std::string("misc"),
+                           "modem" + slot, "dsp" + slot, "bluetooth" + slot,
+                           std::string("qmcs"), std::string("spunvm"), std::string("ssd")};
     std::array<std::string_view, android_partition_labels.size() + names.size()> labels{};
     auto next = std::copy(android_partition_labels.begin(), android_partition_labels.end(), labels.begin());
     std::copy(names.begin(), names.end(), next);
@@ -827,7 +832,10 @@ bool find_partitions(std::string_view sysfs, const SharedLabels& request, Shared
         for (std::size_t i = 1; i < partitions.size(); ++i)
             if (partitions[i].disk != boot.disk)
                 throw std::runtime_error("Android boot UUID hides required partitions on other UFS logical units");
-    } else if (controller != "soc/1d84000.ufshc" || alias != "1d84000.ufshc") {
+    }
+    // UUID discovery cannot provide the alias expanded by vendor init.
+    if (alias != "1d84000.ufshc" ||
+        ((uuid.empty() || !controller.empty()) && controller != "soc/1d84000.ufshc")) {
         throw std::runtime_error("missing or incorrect Uke UFS controller or vendor bootdevice alias");
     }
     return true;

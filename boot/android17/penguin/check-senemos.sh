@@ -25,13 +25,15 @@ bash "$repo/tools/boot/audit-android-kernel.sh" "$linux" "$work" both >&2
 release=$(<kernel.release)
 [[ $release =~ ^7\.3\.[0-9]+-uke-local$ ]]
 for key in CONFIG_QCOM_UKE_ABL_DT=y CONFIG_FW_LOADER=y CONFIG_BOOT_CONFIG=y CONFIG_BOOT_CONFIG_FORCE=y CONFIG_INITRAMFS_FORCE=y \
+           CONFIG_TEE=y CONFIG_QCOM_SCM=y CONFIG_QCOMTEE=m CONFIG_BLK_DEV_BSG=y CONFIG_SCSI_UFS_BSG=y \
            CONFIG_MODULE_SIG_FORCE=y CONFIG_SECURITY_SELINUX=y CONFIG_IKCONFIG_PROC=y; do
     grep -Fxq "$key" config || { echo "Missing $key" >&2;exit 1; }
 done
 grep -Fxq 'CONFIG_INITRAMFS_SOURCE=""' config
 # The small standalone DTB identifies the board. The real boot path
 # transforms the bootloader FDT and selects a fitted panel in the kernel.
-for sym in uke_abl_prepare_fdt uke_abl_prepare_cmdline;do
+for sym in uke_abl_prepare_fdt uke_abl_prepare_cmdline tee_device_alloc \
+           qcom_scm_qtee_invoke_smc qcom_scm_qtee_callback_response;do
     grep -Eq "^[[:xdigit:]]+ T $sym$" System.map
 done
 for sym in uke_ufs_overlay uke_usb_overlay uke_native_panels;do
@@ -69,6 +71,12 @@ while IFS= read -r path; do
     loaded[$path]=yes
     sha256sum "$file" >>modules.verified
 done <selected
+# The stock Uke RPMB listener uses UFS BSG. QTEE binds to the
+# platform device created by SCM on a supported board.
+qtee=kernel/drivers/tee/qcomtee/qcomtee.ko
+grep -Fxq "$qtee" early
+modinfo -F alias "$prefix/$qtee" | grep -Fxq platform:qcomtee
+echo 'Verified QTEE platform binding, SCM functions and UFS BSG support.' >&2
 # MSM requests basenames under qcom/. The touch driver declares full
 # firmware paths for both panel vendors in its module metadata.
 strings "$prefix/kernel/drivers/gpu/drm/msm/msm.ko" >gpu.names

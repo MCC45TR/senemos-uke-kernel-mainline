@@ -188,6 +188,19 @@ mv "vendor/$keymaster" ../original
 cp vendor/lib64/android.hardware.keymaster@4.0.so "vendor/$keymaster"
 reject bash "$here/qtee.sh" verify .
 mv ../original "vendor/$keymaster"
+for path in etc/init/qseecomd.rc lib64/libQSEEComAPI.so lib64/libqtikeymint.so \
+            lib64/libminkdescriptor.so lib64/hw/libqtigatekeeper.so;do
+    cp "vendor/$path" ../original
+    echo X >>"vendor/$path"
+    reject bash "$here/qtee.sh" verify .
+    grep -Fq "$path: FAILED" refusal
+    mv ../original "vendor/$path"
+done
+ctx=vendor/etc/selinux/vendor_file_contexts
+cp "$ctx" ../original
+sed -i '/1d84000[.]ufshc.*by-name.*ssd /d' "$ctx"
+reject bash "$here/qtee.sh" verify .
+mv ../original "$ctx"
 sha256sum -c --strict --quiet policy.sha256
 bash "$here/qtee.sh" verify .
 echo 'PASS matching base policy, new Android policy and wrong Keymaster refusal'

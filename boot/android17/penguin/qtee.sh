@@ -156,8 +156,19 @@ verify_output() (
     readelf -dW "$keymaster" | grep -Fq 'Shared library: [android.hardware.keymaster@4.0.so]'
     readelf --dyn-syms --wide "$keymaster" | awk '$7!="UND" && $8 ~ /keymaster4V4_116IKeymasterDevice8castFrom/ {found=1} END{exit !found}'
     readelf -dW vendor/lib64/libqtikeymint.so | grep -Fq 'Shared library: [android.hardware.keymaster@4.1.so]'
-    jq -er '.transport.listener_files|to_entries[]|.value+"  vendor/lib64/"+.key' "$lock" |
+    # These remain Xiaomi inputs. Verify installed files after Soong,
+    # including the init service and the runtime-loaded listener providers.
+    jq -er '.transport |
+        (.vendor_files|to_entries[]|select(.key=="etc/init/qseecomd.rc" or
+            (.key|startswith("bin/hw/")) or .key=="lib64/libQSEEComAPI.so" or
+            .key=="lib64/libminkdescriptor.so" or .key=="lib64/libqtikeymint.so" or
+            .key=="lib64/hw/libqtigatekeeper.so")|.value+"  vendor/"+.key),
+        (.listener_files|to_entries[]|.value+"  vendor/lib64/"+.key)' "$lock" |
         sha256sum --strict -c --quiet -
+    awk '$1=="/dev/block/platform/soc/1d84000.ufshc/by-name/ssd" {
+             if ($2!="u:object_r:vendor_ssd_block_device:s0") exit 1
+             seen++
+         } END {if (seen!=1) exit 1}' "$ctx"
     grep -Eq '^/dev/tee\[0-9\][+] +u:object_r:tee_device:s0$' vendor/etc/selinux/vendor_file_contexts
     grep -Eq '^vendor[.]sys[.]listeners[.]registered +u:object_r:vendor_tee_listener_prop:s0$' vendor/etc/selinux/vendor_property_contexts
     grep -Fxq '(allow tee_202604 vendor_tee_listener_prop (property_service (set)))' "$policy"

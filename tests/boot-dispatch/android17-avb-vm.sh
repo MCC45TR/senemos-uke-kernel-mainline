@@ -388,7 +388,7 @@ check_vm_bootctl() {
     fi
     if (( ufs_test )); then
         grep -Eq 'vdc checkpoint needsCheckpoint.*exited with status 1 ' normalized
-        if grep -Eq 'IsSlotMarkedSuccessful.*failed|gpt-utils: .*Failed' normalized; then return 1; fi
+        if grep -Eq 'IsSlotMarkedSuccessful.*failed|gpt-utils: .*Failed|bootcontrolhal: .*Failed to get disk info' normalized; then return 1; fi
         echo 'ufs: vold requested a checkpoint on the pending virtual slot.'
         if (( data_test )); then check_vm_data; fi
         return
