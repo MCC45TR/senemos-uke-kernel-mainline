@@ -417,6 +417,25 @@ For a development run, insert `--source` before the RPM database.
 The guest then uses a freshly cross-compiled selector with the libraries
 from the signed core. Repeat without this option to test a packaged build.
 
+### Inspect the running Fedora storage and QTEE drivers
+
+Run this read-only check from the PC with the accepted Fedora kernel
+release and slot. Supply the SHA-256 values of `config` and the compressed
+`qcomtee.ko.zst` from that verified kernel RPM. The SSH helper must accept
+`admin /dev/stdin` and run the supplied Bash program on the tablet.
+
+```bash
+tests/boot-dispatch/android17-penguin-fedora-storage.sh \
+    "$SSH_HELPER" "$RELEASE" "$SLOT" "$CONFIG_SHA256" "$QCOMTEE_ZST_SHA256"
+```
+
+The JSON describes the running Fedora kernel, module binding, ICE
+capabilities on the actual userdata parent, root role, missing or
+ambiguous partition names and metadata type reported by udev. A successful
+observation can still show an unusable layout. If Fedora occupies userdata,
+preserve it and stop before any Android installation. The check makes
+no key requests and cannot qualify Android KeyMint or authorize a flash.
+
 ### Matching a physical RAM test to a Fedora return
 
 Use the same SSH helper as the USB observer. Keep the observation file
