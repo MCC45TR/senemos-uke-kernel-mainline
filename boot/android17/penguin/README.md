@@ -292,7 +292,7 @@ Optionally append `--qtee "$TRANSPORT"` after the UFS options.
 Supply the private output of `boot/initramfs/android/prepare-android17-qtee.sh`
 and the matching Uke qtee inputs. The guest keeps the PenguinOS compiled
 policy. Rebuild the packed launcher above and use a guest kernel with
-CONFIG_FTRACE_SYSCALLS enabled. The test adds a blank 128 KiB synthetic
+CONFIG_FTRACE_SYSCALLS enabled. The test adds a blank 32 KiB synthetic
 ssd partition and verifies it remains unchanged. The virtual controller
 uses its discovered PCI path for the on-init bootdevice symlink and a
 separate UFS name for the Qualcomm Boot Control service.
@@ -457,7 +457,22 @@ For the split UFS guest, set `PRODUCT_OUT` to the new directory and use
 HIDL library, original PenguinOS framework and a newly compiled guest
 policy. It does not build Android vendor or ODM images.
 
-### Check DRM device labels
+### Check DRM enumeration and device labels
+
+The vendor build temporarily patches the pinned drm_hwcomposer source.
+The default search checks primary minors 0 through 63, including nodes
+after a gap. Only KMS devices contribute to display port numbering.
+Explicit device paths keep their original behavior. Use GNU patch and
+unzip on the builder. The build checks the composer in the staged APEX
+and compares the APEX with the copy in the vendor filesystem.
+
+Run the enumeration test against the synchronized source store. Supply
+the Linux r28c NDK ZIP and put Clang on PATH to compile the full ARM64
+translation unit as well. This check does not link the service.
+
+```bash
+"$SENEMOS/tests/boot-dispatch/android17-penguin-primary.sh" "$ANDROID_ROOT" "$NDK_ZIP"
+```
 
 The vendor build assigns the Android GPU label to the DRM directory
 and renderD128. The primary and control devices retain the separate
@@ -472,7 +487,7 @@ g++ and matchpathcon to query the compiled policy.
     "$ANDROID_ROOT" "$PRODUCT_OUT" "$ANDROID_LIBSEPOL_DIR"
 ```
 
-For the two known framework-only inputs this test models the proposed
+For known framework and offline test inputs this test models the proposed
 labels. For a vendor build it requires the actual generated labels.
 The test checks SELinux access vectors. It cannot check the board's
 device enumeration, per-ioctl restrictions or GPU operation.

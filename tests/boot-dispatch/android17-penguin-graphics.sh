@@ -82,7 +82,7 @@ SUPPORT
     bash "$repo/boot/android17/penguin/graphics-runtime.sh" installed >runtime.sha256
     (cd installed;sha256sum -c --strict --quiet ../runtime.sha256)
     printf '\n%s\n' ro.hardware.gralloc=minigbm ro.hardware.egl=mesa ro.hardware.vulkan=freedreno >>vendor.fs/build.prop
-    sed -i '/^    mount_all /i\    start vendor.graphics.allocator\n    start vendor.hwcomposer-3\n    start surfaceflinger' vendor.fs/etc/init/vm-storage.rc
+    sed -i '/^    mount_all .* --late$/i\    start vendor.graphics.allocator\n    start vendor.hwcomposer-3\n    start surfaceflinger' vendor.fs/etc/init/vm-storage.rc
     if [[ -n ${softpipe:-} ]];then
         printf '\n%s\n' ro.surface_flinger.max_graphics_width=640 ro.surface_flinger.max_graphics_height=480 >>vendor.fs/build.prop
         sed -i "\|^    start surfaceflinger|r $repo/tests/boot-dispatch/android17-penguin-vkms.rc" vendor.fs/etc/init/vm-storage.rc

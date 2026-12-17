@@ -1,0 +1,51 @@
+--- a/drm/ResourceManager.cpp
++++ b/drm/ResourceManager.cpp
+@@ -19,6 +19,7 @@
+ #include <android-base/strings.h>
+ #include <sys/stat.h>
+ 
++#include <cerrno>
+ #include <ctime>
+ #include <sstream>
+ 
+@@ -52,8 +53,8 @@
+   color_pipeline_enabled_ = Properties::UseColorPipeline();
+   force_p3_support_ = Properties::ForceP3Support();
+ 
+-  // Could be a valid path or it can have at the end of it the wildcard %
+-  // which means that it will try open all devices until an error is met.
++  // Keep explicit paths and custom wildcards. Primary DRM minors may
++  // have gaps after the firmware framebuffer hands over to MSM.
+   std::string path_pattern = Properties::GetDevicePath();
+   if (path_pattern.empty()) {
+     path_pattern = "/dev/dri/card%";
+@@ -64,17 +65,26 @@
+       drms_.emplace_back(std::move(dev));
+     }
+   } else {
++    const bool primary_nodes = path_pattern == "/dev/dri/card%";
++    constexpr int kPrimaryMinors = 64;
+     path_pattern.resize(path_pattern.size() - 1);
+-    for (int idx = 0;; ++idx) {
++    for (int idx = 0; !primary_nodes || idx < kPrimaryMinors; ++idx) {
+       std::ostringstream path;
+       path << path_pattern << idx;
+ 
+       struct stat buf {};
+-      if (stat(path.str().c_str(), &buf) != 0)
++      if (stat(path.str().c_str(), &buf) != 0) {
++        if (primary_nodes && errno == ENOENT)
++          continue;
+         break;
++      }
+ 
+-      auto dev = DrmDevice::CreateInstance(path.str(), this, idx);
++      // Port identity follows the KMS devices, independent of GPU-only nodes.
++      const auto group = primary_nodes ? static_cast<uint32_t>(drms_.size())
++                                       : static_cast<uint32_t>(idx);
++      auto dev = DrmDevice::CreateInstance(path.str(), this, group);
+       if (dev) {
++        ALOGI("DRM KMS primary %s in port group %u", path.str().c_str(), group);
+         drms_.emplace_back(std::move(dev));
+       }
+     }

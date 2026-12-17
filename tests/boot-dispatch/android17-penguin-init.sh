@@ -358,7 +358,7 @@ if (( ufs_test ));then
         for part in modem_a dsp_a bluetooth_a qmcs spunvm;do
             echo "size=32M, name=$part"
         done
-        if [[ -n $tee_overlay ]];then echo 'size=32, name=ssd';fi
+        if [[ -n $tee_overlay ]];then echo 'size=8, name=ssd';fi
     } | sfdisk -q --sector-size "$unit" --no-reread --no-tell-kernel lu0.raw
     {
         echo 'label: gpt'
@@ -482,9 +482,9 @@ if (( ufs_test ));then
         printf '\x01' | dd of=write-layer/expected.raw bs=1 seek="$offset" conv=notrunc status=none
     done
     if [[ -n $tee_overlay ]];then
-        ssd=$(jq -er '.partitiontable.partitions[12] | select(.name=="ssd" and .size==32) | .start' lu0.raw.table)
+        ssd=$(jq -er '.partitiontable.partitions[12] | select(.name=="ssd" and .size==8) | .start' lu0.raw.table)
         (( ssd*unit > persist_start ))
-        dd if=lu0.raw bs="$unit" skip="$ssd" count=32 status=none |cmp -n 131072 - /dev/zero
+        dd if=lu0.raw bs="$unit" skip="$ssd" count=8 status=none |cmp -n 32768 - /dev/zero
         cp --reflink=auto --sparse=always write-layer/expected.raw write-layer/active.raw
         printf X | dd of=write-layer/active.raw bs=1 seek="$((ssd*unit))" conv=notrunc status=none
         if check_lu0 signed;then echo 'Undetected synthetic SSD change' >&2;exit 1;fi

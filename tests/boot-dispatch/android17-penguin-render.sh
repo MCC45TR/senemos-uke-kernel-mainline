@@ -28,6 +28,7 @@ else
     [[ ! -e $product/vendor.img && ! -e $product/vendor.sha256 ]]
     case $(sha256sum <"$ctx") in
         "16f5f43a76b7e23ea81fbb8f10242dbdbfa78dfa5cf7ec1cd48a26d4ceb9c2b9  -"|\
+        "175a95bdc39b1fa8beb364097663c2d4b5784696a74c3acc90c216a708312a04  -"|\
         "9645273f7ef6df6018a12dd9c05ef94f6127fd1341b2717c9d4adb55f04c907e  -") ;;
         *) exit 1;;
     esac
@@ -36,15 +37,22 @@ else
     sed '/^\/dev\/dri\/renderD128 /d' "$ctx" >candidate
     grep -E '^/dev/dri( |/renderD128 )' new >>candidate
 fi
-bash "$helper" verify candidate
+bash "$helper" installed candidate
+sed '\|^/dev/dri/card\[0-9\] |d' candidate >missing
+if bash "$helper" installed missing;then exit 1;fi
+cp candidate incorrect
+echo '/dev/dri/card2 u:object_r:device:s0' >>incorrect
+if bash "$helper" installed incorrect;then exit 1;fi
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$lib/include" \
     "$repo/tests/boot-dispatch/android17-penguin-render.cpp" "$lib/src/libsepol.a" -o decisions
 check_contexts() {
-    local dir gpu primary
+    local dir gpu primary node
     dir=$(matchpathcon -n -f "$1" /dev/dri)
     gpu=$(matchpathcon -n -f "$1" /dev/dri/renderD128)
-    primary=$(matchpathcon -n -f "$1" /dev/dri/card0)
-    ./decisions "$policy" "$dir" "$gpu" "$primary"
+    for node in card0 card1 card2;do
+        primary=$(matchpathcon -n -f "$1" "/dev/dri/$node") || return 1
+        ./decisions "$policy" "$dir" "$gpu" "$primary" || return 1
+    done
 }
 check_contexts candidate
 for node in card0 renderD128;do

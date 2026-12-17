@@ -125,7 +125,7 @@ int main()
             load_guest_ramdisk(os.release);
             if (matches("/proc/bootconfig", "uke.vm_listener = \"isolated-ssd\"")) {
                 if (!matches("/sys/class/block/sda13/uevent", "PARTNAME=ssd\n") ||
-                    !matches("/sys/class/block/sda13/size", "256\n"))
+                    !matches("/sys/class/block/sda13/size", "64\n"))
                     throw std::runtime_error("missing synthetic SSD extent");
                 trace_guest_listener();
                 std::fprintf(stderr, "vm-init: observing guest listener opens\n");

@@ -43,6 +43,8 @@ debugfs -R "ea_get -f $work/label $loader security.selinux" "$work/vendor.img" 2
 printf 'u:object_r:vendor_modinstall-sh_exec:s0\0' | cmp - "$work/label"
 debugfs -R "cat $loader" "$work/vendor.img" 2>>"$work/loader.log" | cmp - "$here/vendor_modprobe.sh"
 bash "$here/display-firmware.sh" image "$work/vendor.img"
+composer=apex/com.android.hardware.graphics.composer.drm_hwcomposer.apex
+debugfs -R "cat /$composer" "$work/vendor.img" 2>>"$work/loader.log" | cmp - "vendor/$composer"
 jq --arg kernel "$(bash "$here/display-firmware.sh" init-hash)" \
     --arg vendor "${raw[vendor]}" --arg odm "${raw[odm]}" \
     '.second_stage.product["vendor/etc/init/hw/init.qti.kernel.rc"]=$kernel |

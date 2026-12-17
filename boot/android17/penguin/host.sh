@@ -249,6 +249,11 @@ if [[ $1 == vendor ]];then
     targets+=("$contexts")
     bash "$here/render-contexts.sh" prepare "$contexts" >"$save/31.next"
     bash "$here/render-contexts.sh" verify "$save/31.next"
+    composer=external/drm_hwcomposer
+    [[ $(git -C "$composer" rev-parse HEAD) == e186b6405faab51a4fc2ee912b9d88c6c1a6ff28 ]]
+    targets+=("$composer/drm/ResourceManager.cpp")
+    bash "$here/drm-primary.sh" prepare "${targets[32]}" >"$save/32.next"
+    [[ $(sha256sum <"$save/32.next") == '3e9be102002c1fafbcb5accba70336eb04b420e1ca757924f5e4398a80561e1e  -' ]]
     partitions+=(vendor odm)
     command -v debugfs >/dev/null || die 'Missing e2fsprogs debugfs'
     more_images+=(vendorimage odmimage simg2img)
@@ -321,7 +326,8 @@ sha256sum system.img system_ext.img product.img > framework.sha256
 sha256sum "${graphics[@]}" > graphics.sha256
 if [[ $1 == vendor ]];then
     bash "$here/qtee.sh" verify .
-    bash "$here/render-contexts.sh" verify vendor/etc/selinux/vendor_file_contexts
+    bash "$here/drm-primary.sh" verify "${graphics[0]}"
+    bash "$here/render-contexts.sh" installed vendor/etc/selinux/vendor_file_contexts
     bash "$here/graphics-runtime.sh" . >graphics-runtime.sha256.tmp
     mv -fT graphics-runtime.sha256.tmp graphics-runtime.sha256
     PATH="${avbtool%/*}:$PATH" bash "$here/verify-storage.sh" . >vendor-storage.json.tmp
