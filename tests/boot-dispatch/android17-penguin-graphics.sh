@@ -84,8 +84,20 @@ SUPPORT
     printf '\n%s\n' ro.hardware.gralloc=minigbm ro.hardware.egl=mesa ro.hardware.vulkan=freedreno >>vendor.fs/build.prop
     sed -i '/^    mount_all .* --late$/i\    start vendor.graphics.allocator\n    start vendor.hwcomposer-3\n    start surfaceflinger' vendor.fs/etc/init/vm-storage.rc
     if [[ -n ${softpipe:-} ]];then
-        printf '\n%s\n' ro.surface_flinger.max_graphics_width=640 ro.surface_flinger.max_graphics_height=480 >>vendor.fs/build.prop
+        # VKMS planes require 1:1 scanout. Keep the actual preferred mode
+        # and compile shaders on demand under CPU emulation.
+        echo service.sf.prime_shader_cache=false >>vendor.fs/build.prop
         sed -i "\|^    start surfaceflinger|r $repo/tests/boot-dispatch/android17-penguin-vkms.rc" vendor.fs/etc/init/vm-storage.rc
+        cat >>vendor.fs/etc/init/vm-storage.rc <<'RC'
+
+service vm-graphics-log /system/bin/sh -c "echo VM-GRAPHICS && logcat -d -v brief -b main -s drmhwc:I SurfaceFlinger:V BootAnimation:V GraphicBufferAllocator:E | grep -E 'renderer  :|Found Backend|Attaching pipeline|Connecting display|Enter boot animation|bootanimation.zip is loaded|Failed to allocate' | head -n 24; echo VM-GRAPHICS-END"
+    disabled
+    oneshot
+    console
+    user shell
+    group shell log
+    seclabel u:r:shell:s0
+RC
     fi
 }
 
@@ -210,6 +222,7 @@ check_penguin_animation() {
         grep -Fq "Caller(pid=$probe:s0) Found mapper/minigbm in device VINTF manifest." normalized || return 1
     done
     if grep -Eq "Service 'bootanim' [(]pid |avc: +denied.*(bootanim|BootAnimation)|DEBUG: Cmdline: /system/bin/bootanimation" normalized;then return 1;fi
+    check_penguin_pipeline "$sf" "$composer" "$animation" || return 1
     check_penguin_probe 'SurfaceFlinger --display-id' || return 1
     check_penguin_probe 'SurfaceFlinger --list | grep -q BootAnimation' || return 1
     echo 'graphics: SurfaceFlinger reported an HWC display and a BootAnimation layer.'
@@ -217,4 +230,28 @@ check_penguin_animation() {
     echo "graphics: SurfaceFlinger marked at least two BootAnimation layer updates as presented."
     check_penguin_probe "SurfaceFlinger --frametimeline -presenttime" || return 1
     echo 'graphics: boot animation reported distinct frame presentation times. No SystemUI proof.'
+}
+
+# The client can report a display even in headless fallback. Require
+# output from the compositor, the actual DRM server and the animation.
+check_penguin_pipeline() {
+    local sf=$1 composer=$2 animation=$3
+    awk -v sf="$sf" -v hwc="$composer" -v anim="$animation" '
+        /^VM-GRAPHICS$/ {if (started++) exit 1; next}
+        /^VM-GRAPHICS-END$/ {if (!started || done++) exit 1; next}
+        !started || done {next}
+        $0 ~ "^I/drmhwc +[(] *" hwc "[)]: " {
+            if (index($0,"Found Backend \047generic\047 for \047Virtual-1\047 and driver \047vkms\047")) backend=1
+            if (backend && index($0,"Attaching pipeline \047Virtual-1\047 to the display #0 (Primary)")) connected=1
+        }
+        $0 ~ "^I/SurfaceFlinger[(] *" sf "[)]: " {
+            if (/renderer +: softpipe$/) cpu=1
+            if (/Connecting display 0[(]HAL ID 0[)]$/ && connected) attached=1
+            if (/Enter boot animation$/ && attached) entered=1
+        }
+        $0 ~ "^D/BootAnimation[(] *" anim "[)]: " && index($0,"/product/media/bootanimation.zip is loaded successfully") {zip=1}
+        END {if (!done || !cpu || !entered || !zip) exit 1}
+    ' normalized || return 1
+    grep -Eq "init: Service 'vm-graphics-log' [(]pid [0-9]+[)] exited with status 0 " normalized || return 1
+    echo 'graphics: matching services reported the VKMS pipeline, softpipe and product boot animation.'
 }

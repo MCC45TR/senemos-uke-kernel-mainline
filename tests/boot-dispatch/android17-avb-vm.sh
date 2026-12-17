@@ -472,6 +472,16 @@ check_vm_data() {
         grep -Eq "init: .*started service '$service' has pid [1-9]" normalized
         if grep -Eq "Service '$service' .* (received|exited)" normalized; then return 1; fi
     done
+    # A blocked mount_all can prevent init from logging service death.
+    # Preserve the evidence even if the earlier frame checks succeeded.
+    if grep -Eq 'avc: +denied .*ptrace.*scontext=u:r:crash_dump:s0 tcontext=u:r:keystore:s0|DEBUG: Cmdline: /system/bin/keystore2' normalized;then
+        echo 'BLOCKED Keystore crash diagnostics observed. Cannot confirm service health or encrypted data access.' >&2
+        return 1
+    fi
+    if grep -F 'Too many pending control messages' normalized |grep -F 'android.security.maintenance' >/dev/null;then
+        echo 'BLOCKED Android init dropped maintenance service requests.' >&2
+        return 1
+    fi
     grep -Fq 'init: processing action (late-fs) from (/vendor/etc/init/vm-storage.rc:' normalized
     grep -Fq 'init: Calling: /system/bin/vdc cryptfs mountFstab /dev/block/bootdevice/by-name/userdata /data false' normalized
     grep -Fq "sid=u:r:vold:s0) Since 'android.security.maintenance' could not be found" normalized

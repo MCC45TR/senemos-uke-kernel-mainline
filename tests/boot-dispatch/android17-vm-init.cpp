@@ -25,14 +25,17 @@ static void trace_guest_listener()
     require(mount("tracefs", root, "tracefs", MS_NOSUID | MS_NOEXEC | MS_NODEV, nullptr) == 0,
             "mount guest tracefs");
     for (const auto* event : {"sys_enter_openat", "sys_exit_openat", "sys_enter_setuid", "sys_exit_setuid",
-                              "sys_enter_getdents64", "sys_exit_getdents64"}) {
+                              "sys_enter_getdents64", "sys_exit_getdents64", "sys_exit_epoll_create1"}) {
         const auto path = std::string(root) + "/events/syscalls/" + event;
         const auto set = [&path](const char* name, std::string_view value) {
             const File file{open((path + name).c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW)};
             require(file.fd >= 0 && write(file.fd, value.data(), value.size()) == ssize_t(value.size()),
                     "configure guest listener event");
         };
-        set("/filter", "COMM == \"qseecomd\"\n");
+        // Observe only event loop creation for the seeder. No entropy or
+        // socket traffic is traced.
+        set("/filter", std::string_view(event) == "sys_exit_epoll_create1"
+                           ? "COMM == \"prng_seeder\"\n" : "COMM == \"qseecomd\"\n");
         set("/enable", "1\n");
     }
     require(umount(root) == 0, "unmount guest tracefs");
@@ -127,6 +130,9 @@ int main()
                 if (!matches("/sys/class/block/sda13/uevent", "PARTNAME=ssd\n") ||
                     !matches("/sys/class/block/sda13/size", "64\n"))
                     throw std::runtime_error("missing synthetic SSD extent");
+                if (!matches("/sys/class/misc/hw_random/rng_current", "virtio_rng.0\n"))
+                    throw std::runtime_error("missing virtual hardware RNG");
+                std::fprintf(stderr, "vm-init: VirtIO hardware RNG selected\n");
                 trace_guest_listener();
                 std::fprintf(stderr, "vm-init: observing guest listener opens\n");
             }

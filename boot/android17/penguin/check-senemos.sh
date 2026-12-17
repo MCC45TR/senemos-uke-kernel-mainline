@@ -25,6 +25,7 @@ bash "$repo/tools/boot/audit-android-kernel.sh" "$linux" "$work" both >&2
 release=$(<kernel.release)
 [[ $release =~ ^7\.3\.[0-9]+-uke-local$ ]]
 for key in CONFIG_QCOM_UKE_ABL_DT=y CONFIG_FW_LOADER=y CONFIG_BOOT_CONFIG=y CONFIG_BOOT_CONFIG_FORCE=y CONFIG_INITRAMFS_FORCE=y \
+           CONFIG_HW_RANDOM=y CONFIG_HW_RANDOM_ARM_SMCCC_TRNG=y \
            CONFIG_TEE=y CONFIG_QCOM_SCM=y CONFIG_QCOMTEE=m CONFIG_BLK_DEV_BSG=y CONFIG_SCSI_UFS_BSG=y \
            CONFIG_MODULE_SIG_FORCE=y CONFIG_SECURITY_SELINUX=y CONFIG_IKCONFIG_PROC=y; do
     grep -Fxq "$key" config || { echo "Missing $key" >&2;exit 1; }
@@ -36,6 +37,7 @@ for sym in uke_abl_prepare_fdt uke_abl_prepare_cmdline tee_device_alloc \
            qcom_scm_qtee_invoke_smc qcom_scm_qtee_callback_response;do
     grep -Eq "^[[:xdigit:]]+ T $sym$" System.map
 done
+grep -Eq '^[[:xdigit:]]+ [tT] smccc_trng_read$' System.map
 for sym in uke_ufs_overlay uke_usb_overlay uke_native_panels;do
     grep -Eq "^[[:xdigit:]]+ [dr] $sym$" System.map
 done

@@ -74,6 +74,7 @@ release=$(<"$dev/kernel.release")
 if (( ufs_test ));then
     if [[ -n $tee_overlay ]];then
         grep -Fxq CONFIG_FTRACE_SYSCALLS=y "$dev/config"
+        grep -Fxq CONFIG_HW_RANDOM_VIRTIO=y "$dev/config"
     fi
     for key in SCSI_UFSHCD_PCI BLK_DEV_SD PCI_HOST_GENERIC;do
         grep -Fxq "CONFIG_$key=y" "$dev/config" || { echo "Need built-in $key in guest kernel" >&2;exit 1; }
@@ -334,6 +335,12 @@ fi
 truncate -s 64M metadata.test
 mkfs.f2fs -q -f metadata.test
 drives=(-drive if=none,id=os,format=raw,file=boot.raw,snapshot=on -device virtio-blk-device,drive=os)
+if [[ -n $tee_overlay ]];then
+    # No SMCCC firmware in this VM. Android prng_seeder needs /dev/hwrng
+    # before logd and the Android data filesystem are available.
+    drives+=(-object rng-random,filename=/dev/urandom,id=entropy
+             -device virtio-rng-device,rng=entropy)
+fi
 disks=(boot.raw)
 unit=512
 boot_mb=$((super_mb+224+userdata_mb))
@@ -500,7 +507,7 @@ if (( ufs_test ));then
     done
 fi
 sha256sum "${disks[@]}" >disk.sha256
-for test in discover signed mismatch;do
+for test in discover mismatch signed;do
     cat >args <<CONFIG
 uke.vm_test = "isolated-android17"
 kernel.printk.devkmsg = "on"
@@ -530,7 +537,7 @@ CONFIG
     rc=0
     limit=30
     if [[ $test == signed && -n $services ]];then limit=55;fi
-    if [[ $test == signed && -n $softpipe ]];then limit=160;fi
+    if [[ $test == signed && -n $softpipe ]];then limit=220;fi
     if (( ufs_test ));then
         cp -L --reflink=auto --sparse=always lu0.raw write-layer/active.raw
         cp --sparse=always lu4.raw write-layer/slots.raw

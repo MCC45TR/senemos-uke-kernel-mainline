@@ -34,7 +34,10 @@ The kernel check covers both native and hosted profiles, the Image, DTB,
 embedded configuration, module signatures, ABI and load order. It
 requires the ABL handoff functions, UFS and USB overlays and panel
 selection table in System.map. It checks for the SCM entry points,
-QTEE platform binding and UFS BSG support needed by the listener. The standalone DTB identifies the board.
+QTEE platform binding and UFS BSG support needed by the listener.
+It also checks for built-in SMCCC TRNG support so that early Android
+services can use hardware randomness before vendor module loading.
+The standalone DTB identifies the board.
 Keep the bootloader-supplied hardware description for the kernel's
 early transformation. Do not substitute the standalone DTB.
 The output contains a first-stage module tree and a display module
@@ -292,7 +295,11 @@ Optionally append `--qtee "$TRANSPORT"` after the UFS options.
 Supply the private output of `boot/initramfs/android/prepare-android17-qtee.sh`
 and the matching Uke qtee inputs. The guest keeps the PenguinOS compiled
 policy. Rebuild the packed launcher above and use a guest kernel with
-CONFIG_FTRACE_SYSCALLS enabled. The test adds a blank 32 KiB synthetic
+`CONFIG_FTRACE_SYSCALLS=y` and `CONFIG_HW_RANDOM_VIRTIO=y`. The VM
+uses QEMU's VirtIO RNG backed by the host's urandom source. The
+test checks device selection and event loop creation in Android's
+`prng_seeder` after setup. It never logs entropy or socket payloads.
+The test adds a blank 32 KiB synthetic
 ssd partition and verifies it remains unchanged. The virtual controller
 uses its discovered PCI path for the on-init bootdevice symlink and a
 separate UFS name for the Qualcomm Boot Control service.
@@ -368,13 +375,16 @@ primary node for KMS software rendering. The loader cannot enumerate
 a render node on that virtual device. The host exports no Android stub
 libraries. Never stage these CPU renderer binaries in a ROM.
 
-The guest checks the graphics services and the boot animation under
-SELinux enforcement. Separate shell commands query SurfaceFlinger
-for an HWC display, a BootAnimation layer, two presented layer updates
-and at least two distinct
-positive presentation timestamps from the Qualcomm frame timeline
-interface. An incomplete query fails this test. The test cannot verify
-the physical panel, boot completion, user unlock or the launcher.
+The CPU renderer uses the preferred VKMS mode without plane scaling.
+The guest compiles shaders on demand. This setting is confined to
+the disposable vendor filesystem. The test waits for Android's
+`bootanim` service, then queries SurfaceFlinger for an HWC display,
+the BootAnimation layer, two presented updates and distinct positive
+presentation timestamps. Bounded retries accommodate emulation speed.
+The test also matches the service PIDs against selected logcat lines
+for the VKMS pipeline, renderer and product animation. Keep the
+serial log private. A graphics result does not verify the physical
+panel, boot completion, user unlock or the launcher.
 
 ## Private vendor and ODM build
 

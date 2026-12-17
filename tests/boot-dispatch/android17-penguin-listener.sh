@@ -5,6 +5,24 @@
 set -Eeuo pipefail
 export LC_ALL=C
 [[ $# == 1 ]] || { echo "Usage: $0 SIGNED_LOG" >&2;exit 2; }
+# The Android seeder parks indefinitely if conditioner setup fails.
+# Only the successful setup path constructs the Tokio event loop.
+tr -d '\r' <"$1" | awk '
+    /^vm-init: VirtIO hardware RNG selected$/ {rng++}
+    /init: starting service \047prng_seeder\047/ {if (rng!=1 || start++) exit 1}
+    /init: Created socket \047\/dev\/socket\/prng_seeder\047/ {if (!start || socket++) exit 1}
+    /started service \047prng_seeder\047 has pid / {
+        if (!socket || pid || $NF !~ /^[1-9][0-9]*$/) exit 1
+        pid=$NF
+    }
+    / sys_epoll_create1 -> / {
+        if (!socket || $NF !~ /^0x[1-9a-f][0-9a-f]*$/ || length($NF)>9) exit 1
+        reactor++
+    }
+    /prng_seeder: (Hanging forever|launch terminated)|init: Service \047prng_seeder\047 / {exit 1}
+    END {if (rng!=1 || !pid || !reactor) exit 1}
+'
+echo 'PASS Android prng_seeder advanced past VirtIO RNG setup to event loop creation.'
 tr -d '\r' <"$1" | awk '
     BEGIN {
         ssd="/dev/block/bootdevice/by-name/ssd"
