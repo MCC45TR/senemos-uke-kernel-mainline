@@ -298,7 +298,8 @@ Optionally append `--qtee "$TRANSPORT"` after the UFS options.
 Supply the private output of `boot/initramfs/android/prepare-android17-qtee.sh`
 and the matching Uke qtee inputs. The guest keeps the PenguinOS compiled
 policy. Rebuild the packed launcher above and use a guest kernel with
-`CONFIG_FTRACE_SYSCALLS=y` and `CONFIG_HW_RANDOM_VIRTIO=y`. The VM
+`CONFIG_FTRACE_SYSCALLS=y`, `CONFIG_HW_RANDOM_VIRTIO=y` and
+`CONFIG_PM_WAKELOCKS=y`. The VM
 uses QEMU's VirtIO RNG backed by the host's urandom source. The
 test checks device selection and event loop creation in Android's
 `prng_seeder` after setup. It never logs entropy or socket payloads.
@@ -392,6 +393,13 @@ The test also matches the service PIDs against selected logcat lines
 for the VKMS pipeline, renderer and product animation. Keep the
 serial log private. A graphics result does not verify the physical
 panel, boot completion, user unlock or the launcher.
+
+The guest also samples the system and main log buffers after the
+initial KeyMint wait. Only selected startup phrases and Rust panic
+locations are reported between `VM-KEYSTORE` and `VM-KEYSTORE-END`.
+The data check fails if Keystore cannot initialize the required TEE
+security level, even when the frame checks pass. This guest has no
+Qualcomm secure endpoint. It cannot validate hardware-backed keys.
 
 ## Private vendor and ODM build
 

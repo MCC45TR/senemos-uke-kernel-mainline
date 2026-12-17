@@ -468,8 +468,30 @@ check_vm_data() {
         if grep -Eq "Service 'vendor[.]keymint-qti' .* (received|exited)|CANNOT LINK EXECUTABLE|avc: +denied.*(tee:s0|vendor_hal_keymint_qti|qseecomd)|vendor[.]sys[.]listeners[.]registered.*true" normalized; then return 1; fi
         echo 'qtee: KeyMint started and the listener exited on the guest without secure hardware. No registration proof.'
     fi
+    if grep -Eq 'cryptfs encryptFstab|mountFstab .* /data true|target=/data,type=.*Success|prepareCheckpoint.*exited' normalized; then
+        echo 'BLOCKED Unexpected formatting, mount or checkpoint operation on the blank guest volume.' >&2
+        return 1
+    fi
+    # Only fixed strings selected by the isolated guest may reach the report.
+    if grep -Eq "^VM-KEYSTORE|init: starting service 'vm-keystore-log'" normalized;then
+        if [[ $(grep -Fxc VM-KEYSTORE normalized) != 1 || $(grep -Fxc VM-KEYSTORE-END normalized) != 1 ]];then
+            echo 'BLOCKED Incomplete or repeated Keystore probe.' >&2
+            return 1
+        fi
+        sed -n '/^VM-KEYSTORE$/,/^VM-KEYSTORE-END$/p' normalized >keystore.probe
+        grep -Fxq VM-KEYSTORE-END keystore.probe || return 1
+        grep -Fxq 'Keystore2 is starting' keystore.probe || return 1
+        if grep -Fxq 'Failed to construct mandatory security level TEE' keystore.probe;then
+            echo 'BLOCKED Keystore could not initialize the mandatory TEE security level.' >&2
+            return 1
+        fi
+        if grep -Eq '^(Terminating due to |Failed to |panicked at )' keystore.probe;then
+            echo 'BLOCKED Keystore reported a startup failure in the guest system log.' >&2
+            return 1
+        fi
+    fi
     for service in hwservicemanager keystore2; do
-        grep -Eq "init: .*started service '$service' has pid [1-9]" normalized
+        grep -Eq "init: .*started service '$service' has pid [1-9]" normalized || return 1
         if grep -Eq "Service '$service' .* (received|exited)" normalized; then return 1; fi
     done
     # A blocked mount_all can prevent init from logging service death.
@@ -482,13 +504,10 @@ check_vm_data() {
         echo 'BLOCKED Android init dropped maintenance service requests.' >&2
         return 1
     fi
-    grep -Fq 'init: processing action (late-fs) from (/vendor/etc/init/vm-storage.rc:' normalized
-    grep -Fq 'init: Calling: /system/bin/vdc cryptfs mountFstab /dev/block/bootdevice/by-name/userdata /data false' normalized
-    grep -Fq "sid=u:r:vold:s0) Since 'android.security.maintenance' could not be found" normalized
-    grep -Fq 'Waited one second for android.security.maintenance ' normalized
-    if grep -Eq 'cryptfs encryptFstab|mountFstab .* /data true|target=/data,type=.*Success|prepareCheckpoint.*exited' normalized; then
-        return 1
-    fi
+    grep -Fq 'init: processing action (late-fs) from (/vendor/etc/init/vm-storage.rc:' normalized || return 1
+    grep -Fq 'init: Calling: /system/bin/vdc cryptfs mountFstab /dev/block/bootdevice/by-name/userdata /data false' normalized || return 1
+    grep -Fq "sid=u:r:vold:s0) Since 'android.security.maintenance' could not be found" normalized || return 1
+    grep -Fq 'Waited one second for android.security.maintenance ' normalized || return 1
     echo 'data: no-format mount requested, waiting for android.security.maintenance. No data mount or encryption proof.'
     if (( graphics_test )); then check_vm_graphics; fi
     if [[ -n $minigbm ]]; then check_minigbm; fi

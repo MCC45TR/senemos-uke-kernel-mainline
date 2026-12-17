@@ -75,6 +75,7 @@ if (( ufs_test ));then
     if [[ -n $tee_overlay ]];then
         grep -Fxq CONFIG_FTRACE_SYSCALLS=y "$dev/config"
         grep -Fxq CONFIG_HW_RANDOM_VIRTIO=y "$dev/config"
+        grep -Fxq CONFIG_PM_WAKELOCKS=y "$dev/config"
     fi
     for key in SCSI_UFSHCD_PCI BLK_DEV_SD PCI_HOST_GENERIC;do
         grep -Fxq "CONFIG_$key=y" "$dev/config" || { echo "Need built-in $key in guest kernel" >&2;exit 1; }

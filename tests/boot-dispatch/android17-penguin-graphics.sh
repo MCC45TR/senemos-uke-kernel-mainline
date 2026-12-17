@@ -90,6 +90,16 @@ SUPPORT
         sed -i "\|^    start surfaceflinger|r $repo/tests/boot-dispatch/android17-penguin-vkms.rc" vendor.fs/etc/init/vm-storage.rc
         cat >>vendor.fs/etc/init/vm-storage.rc <<'RC'
 
+# Read only fixed diagnostic phrases from the disposable guest after
+# Keystore's initial service wait. Never export full system or crash logs.
+service vm-keystore-log /system/bin/sh -c "sleep 80; echo VM-KEYSTORE; logcat -d -v brief -b system -b main -s keystore2:V UkeQteeListener:E | grep -Eo 'Keystore2 is starting|Starting thread pool now|open QTEE for listener|register with QTEE for listener|Failed to construct mandatory security level TEE|Does the device have a /default Keymaster or KeyMint instance|Failed to create service android.system.keystore2.IKeystoreService/default|Terminating due to (unavailability of apex info|inaccessibility of apexd.status property|KeyMint not accepting module info|failure to set keystore.module_hash.sent property)|Failed to open database for Keystore|Failed to register service android.security.maintenance|panicked at [a-zA-Z0-9_/.-]+[.]rs:[0-9]+' | sort -u | head -n 16; echo VM-KEYSTORE-END"
+    disabled
+    oneshot
+    console
+    user shell
+    group shell log
+    seclabel u:r:shell:s0
+
 service vm-graphics-log /system/bin/sh -c "echo VM-GRAPHICS && logcat -d -v brief -b main -s drmhwc:I SurfaceFlinger:V BootAnimation:V GraphicBufferAllocator:E | grep -E 'renderer  :|Found Backend|Attaching pipeline|Connecting display|Enter boot animation|bootanimation.zip is loaded|Failed to allocate' | head -n 24; echo VM-GRAPHICS-END"
     disabled
     oneshot

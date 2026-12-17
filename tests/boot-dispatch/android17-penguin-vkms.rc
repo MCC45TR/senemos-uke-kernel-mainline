@@ -1,3 +1,4 @@
+    start vm-keystore-log
     wait_for_prop init.svc.bootanim running
     exec u:r:shell:s0 shell shell graphics -- /system/bin/sh -c "dumpsys -t 18 SurfaceFlinger --display-id | grep -q 'HWC display'"
     exec u:r:shell:s0 shell shell graphics -- /system/bin/sh -c "for i in 1 2 3 4 5 6 7 8; do sleep 2; dumpsys -t 18 SurfaceFlinger --list | grep -q BootAnimation && exit 0; done; exit 1"
