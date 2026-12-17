@@ -176,6 +176,34 @@ empty. Never apply it to a running installation or use it in the
 dual-boot RPM. Keep recovery intact. The development outputs have no
 approved root signature, rollback floor or device installation plan.
 
+### Check Fedora rollback copies before a shared boot trial
+
+This PC check supports the 96 MiB header-v4 Fedora boot profile with
+the root on userdata. Use a private 0700 directory with full 0600
+partition copies. For each slot include `boot`, `init_boot`, `vendor_boot`,
+`dtbo`, `recovery`, `vbmeta` and `vbmeta_system`, named like `boot_a.img`.
+Supply a standard SHA-256 list for these fourteen basenames from
+independent reads of the inactive devices and the running boot chain.
+Verify that the active slot, update state and hashes stayed unchanged
+throughout capture. Keep all copies private.
+
+Use each slot's original `linux.img` file digest from its verified Fedora
+kernel RPM, and the reviewed Uke DTBO payload and digest. Allow 2 GiB of
+temporary space. The script compares the deployed command line separately
+and checks the remaining boot image bytes against the RPM. The saved
+copies retain their exact arguments and padding.
+
+```bash
+tests/boot-dispatch/android17-penguin-fedora-backup.sh \
+    "$PRIVATE_COPIES" "$MEASURED_SUMS" "$RPM_A_SHA256" "$RPM_B_SHA256" \
+    "$DTBO" "$DTBO_SHA256"
+```
+
+This verifies file identity, header and prefix consistency. It does
+not authenticate the installed AVB chain, choose rollback indexes,
+write a device or test physical recovery. Keep separate backups of
+super, GPT and user files before considering any layout change.
+
 ### Measure a recovery partition for the selected slot
 
 On an unprivileged x86_64 Linux PC, use a private 0600 file named
