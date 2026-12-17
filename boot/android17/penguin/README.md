@@ -191,6 +191,40 @@ retains only the receipts and inventories. Omit `--inspect` with a new
 output path to keep the ramdisk, system_dlkm.img and vendor_dlkm.img
 together. These raw images still require AVB integration. Do not flash them.
 
+## Signing the PenguinOS framework on the PC
+
+Use a trusted external avbtool signing helper and a public RSA PEM
+(2048 or 4096 bits). Obtain the SHA-256 of framework.sha256 from the
+approved build record and the SHA-256 of the binary AVB public key
+from the signing policy. Supply a positive rollback index qualified
+against the device and release history. Do not infer it from a test
+build. Keep the private key with the signer.
+
+The helper needs avbtool, OpenSSL, debugfs and jq. Allow space for
+private copies of the three raw images plus 2 GiB free. Use a fresh
+output directory under a trusted parent.
+
+```bash
+boot/android17/penguin/sign-framework.sh "$PRODUCT_OUT" "$FRAMEWORK_SHA256" \
+    "$PUBLIC_PEM" "$AVBPUBKEY_SHA256" "$ROLLBACK_INDEX" "$SIGNING_HELPER" \
+    "$NEW_SIGNED_DIR"
+(cd "$NEW_SIGNED_DIR" && sha256sum --strict -c SHA256SUMS)
+```
+
+Review child.json and record the verified vbmeta_system.img digest in
+the signing record. This child covers system, system_ext and product.
+The root must chain vbmeta_system at rollback location 1 with the same
+approved key. The child header uses location 0. Root signing, device
+trust and vendor coverage still require separate verification.
+
+To test with disposable keys on a PC, use an executable tmpfs at
+/dev/shm and a TMPDIR with 12 GB free. This test calls only its own
+local signing helper and discards the resulting images.
+
+```bash
+tests/boot-dispatch/android17-penguin-child.sh "$PRODUCT_OUT" "$fstab" "$INIT_SHA256"
+```
+
 ## Shared Senemos build inputs
 
 For the pinned Dev recipe, use the raw framework images, ramdisk init
