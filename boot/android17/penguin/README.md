@@ -696,6 +696,45 @@ It still needs an authorized root AVB chain, rollback checks, an inactive
 slot allocation and verified storage separation before deployment.
 Never use the standalone super image for this workflow.
 
+### Verify shared boot images and AVB on the PC
+
+Supply the same signed RPM, trusted local RPM database, prelink inputs
+and generator used to verify the linked kernel. BOARD_DIR contains
+the pinned Uke dtb and bootconfig from the unpacked vendor boot. DTBO
+is the reviewed Uke overlay. The output is an offline test directory.
+
+```bash
+boot/android17/penguin/shared-v4.sh "$RPMDB" "$CORE_RPM" "$CORE_SHA256" \
+    "$ROM_INPUTS" "$INPUT_PIN" "$GEN_INIT_CPIO" "$BOARD_DIR" "$DTBO" \
+    "$GEOMETRY" "$SHARED_V4"
+```
+
+The complete 96 MiB boot image stays byte-identical to the signed RPM
+payload. The auxiliary images use the embedded PenguinOS init, fstab
+and 35 early modules from that kernel. A readback compares the complete
+split archive with the embedded files. The shared kernel still starts
+its own systemd initramfs. The four detached AVB hashes do not
+authorize a device boot.
+
+Supply the SHA-256 of each directory's SHA256SUMS and an independently
+measured recovery prefix. Keep the two directories on the same
+reflink-capable filesystem. DISPATCHER is the native PC build of
+uke-boot-dispatch. Allow 16 GiB free.
+
+```bash
+tests/boot-dispatch/android17-penguin-shared-avb.sh \
+    "$SHARED_V4" "$SHARED_V4_PIN" "$LOGICAL" "$LOGICAL_PIN" \
+    "$RECOVERY_PREFIX" "$RECOVERY_SHA" "$DISPATCHER"
+```
+
+This test signs a temporary root, verifies all five boot hashes,
+seven logical partitions and the system chain, and checks the
+unpadded handoff against the dispatcher. The guest root and its
+private key are discarded. The legacy boot header carries the August
+2026 compatibility value. The primary AVB boot patch follows the
+January 2026 board setting. Neither establishes the device rollback
+floor. Do not flash these files or reuse the standalone vendor boot.
+
 ### Rehearse a second shared slot
 
 Use two verified shared logical directories and the corresponding
