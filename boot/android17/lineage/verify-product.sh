@@ -4,9 +4,11 @@
 set -Eeuo pipefail
 export LC_ALL=C
 product=lineage_uke_senemos
+vendor_images=0
 if [[ ${1:-} == --penguin ]]; then
     product=aospa_uke_senemos
     shift
+    if [[ ${1:-} == --vendor ]];then vendor_images=1;shift;fi
 fi
 empty=(TARGET_KERNEL_PLATFORM_SOURCE TARGET_PREBUILT_KERNEL BOARD_PREBUILT_DTBOIMAGE
        BOARD_VENDOR_KERNEL_MODULES BOARD_VENDOR_RAMDISK_KERNEL_MODULES
@@ -38,6 +40,10 @@ while IFS= read -r line; do
 done < "$1"
 [[ $i -eq ${#vars[@]} ]] || die 'missing variables'
 for key in "${empty[@]}"; do
+    if (( vendor_images )) && [[ $key == BUILDING_VENDOR_IMAGE || $key == BUILDING_ODM_IMAGE ]];then
+        [[ ${data[$key]} == true ]] || die "$key"
+        continue
+    fi
     [[ -z ${data[$key]} ]] || die "$key"
 done
 [[ ${data[TARGET_DEVICE]} == uke && ${data[TARGET_ARCH]} == arm64 &&
@@ -60,6 +66,12 @@ requires PRODUCT_PACKAGES com.android.hardware.graphics.composer.drm_hwcomposer 
     FrameworksResUke SettingsProviderResUke
 requires PRODUCT_VENDOR_PROPERTIES ro.hardware.egl=mesa ro.hardware.vulkan=freedreno ro.hardware.gralloc=minigbm
 requires BOARD_VENDOR_SEPOLICY_DIRS device/uke/senemos/msm/sepolicy device/uke/senemos/msm/mesa-sepolicy
+if (( vendor_images ));then
+    requires BOARD_VENDOR_SEPOLICY_DIRS vendor/uke/qtee/sepolicy
+    requires PRODUCT_PACKAGES libqcomtee libminkadaptor libukeqtee-client libkeymasterdeviceutils \
+        qseecomd libqtikeymint android.hardware.security.keymint-service-qti \
+        android.hardware.security.keymint-service-qti.xml android.hardware.gatekeeper-service-qti
+fi
 read -r -a modules <<< "${data[PRODUCT_PACKAGES]}"
 for item in "${modules[@]}"; do
     case ${item%%:*} in
@@ -90,19 +102,28 @@ declare -A expected=(
     [recovery/root/vendor/etc/charger_fstab.qti]=device/xiaomi/sm8635-common/charger_fstab.qti
 )
 while read -r path; do expected[$path]=$storage/$path; done <<< "$paths"
+if (( vendor_images ));then
+    for path in vendor/etc/ueventd.rc vendor/etc/init/android.hardware.{gatekeeper,security.keymint}-service-qti.rc;do
+        expected[$path]=vendor/uke/qtee/$path
+    done
+fi
 read -r -a copies <<< "${data[PRODUCT_COPY_FILES]}"
 for item in "${copies[@]}"; do
     dest=${item#*:}
     dest=${dest%%:*}
     case $dest in
-        vendor/etc/fstab.*|odm/etc/fstab.*|vendor_ramdisk/first_stage_ramdisk/fstab.*|*/etc/*charger*fsta*|*/etc/init/*.rc)
+        vendor/etc/fstab.*|odm/etc/fstab.*|vendor_ramdisk/first_stage_ramdisk/fstab.*|*/etc/*charger*fsta*|*/etc/init/*.rc|vendor/etc/ueventd.rc)
             if [[ -n ${expected[$dest]+x} ]]; then
                 [[ ${item%%:*} == "${expected[$dest]}" ]] || die "$dest"
                 expected[$dest]=''
-            elif [[ $dest != */etc/init/*.rc ]]; then
+            elif [[ $dest != */etc/init/*.rc && $dest != vendor/etc/ueventd.rc ]]; then
                 die "$dest"
             fi ;;
     esac
 done
 for path in "${!expected[@]}"; do [[ -z ${expected[$path]} ]] || die "missing $path"; done
-echo 'Verified Uke framework build selection'
+if (( vendor_images ));then
+    echo 'Verified Uke framework, vendor and ODM build selection'
+else
+    echo 'Verified Uke framework build selection'
+fi

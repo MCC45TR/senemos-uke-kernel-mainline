@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: MIT
+/dev/tee[0-9]+    u:object_r:tee_device:s0

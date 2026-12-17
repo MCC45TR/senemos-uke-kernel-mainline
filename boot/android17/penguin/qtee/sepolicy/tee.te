@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Match the mainline discovery rules in the Uke Builder QTEE transport.
+# Device access and listener properties remain under the platform policy.
+type vendor_sysfs_uke_tee, fs_type, sysfs_type;
+allow { vendor_hal_keymint_qti vendor_hal_gatekeeper_qti } vendor_sysfs_uke_tee:dir { getattr open read search };
+allow { vendor_hal_keymint_qti vendor_hal_gatekeeper_qti } vendor_sysfs_uke_tee:lnk_file { getattr read };
+allow { vendor_hal_keymint_qti vendor_hal_gatekeeper_qti } vendor_sysfs_uke_tee:file { getattr open read };

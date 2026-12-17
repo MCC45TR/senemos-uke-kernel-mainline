@@ -8,7 +8,7 @@ export LC_ALL=C GIT_TERMINAL_PROMPT=0
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 lineage=$here/../lineage
 [[ $# == 2 && $EUID != 0 && $(uname -sm) == 'Linux x86_64' ]] ||
-    { echo "Usage: $0 {device|check|build} ANDROID_ROOT" >&2;exit 2; }
+    { echo "Usage: $0 {device|check|build|vendor} ANDROID_ROOT" >&2;exit 2; }
 cd -- "$2"
 [[ $PWD != *[[:space:]]* && -d .repo && ! -L .repo ]]
 exec 8>.repo/uke-penguin.lock
@@ -34,7 +34,7 @@ mapfile -t projects < <(sed -n 's/.*path="\([^"]*\)".*revision="\([a-f0-9]\{40\}
 [[ ${#projects[@]} == 14 ]]
 if [[ $1 == device ]];then
     repo sync --no-manifest-update --no-tags -c --no-clone-bundle --retry-fetches=4 --optimized-fetch -j3 "${projects[@]%% *}"
-elif [[ $1 != check && $1 != build ]];then exit 2;fi
+elif [[ $1 != check && $1 != build && $1 != vendor ]];then exit 2;fi
 for project in "${projects[@]}";do
     path=${project% *}
     [[ $(git -C "$path" rev-parse HEAD) == "${project#* }" ]] || { echo "Unexpected $path" >&2;exit 1; }
@@ -237,7 +237,19 @@ sed '1932d' "${targets[27]}" > "$save/27.next"
 # Keep isolated processes out of DSP discovery and allocator tmpfs.
 sed 's/^allow hal_graphics_allocator_client /allow { hal_graphics_allocator_client -isolated_app_all } /' "${targets[28]}" > "$save/28.next"
 sed '4,5d' "${targets[29]}" > "$save/29.next"
+partitions=(system system_ext product)
+more_images=()
 cache=.repo/uke-penguin-overlay
+verify=(bash "$lineage/verify-product.sh" --penguin)
+if [[ $1 == vendor ]];then
+    [[ ${#targets[@]} == 30 ]]
+    targets+=(device/uke/penguin/aospa_uke_senemos.mk)
+    bash "$here/qtee.sh" apply "$save"
+    partitions+=(vendor odm)
+    more_images+=(vendorimage odmimage)
+    cache=.repo/uke-penguin-vendor-overlay
+    verify+=(--vendor)
+fi
 [[ ! -L $cache ]]
 mkdir -p "$cache"
 for n in "${!targets[@]}";do
@@ -254,10 +266,11 @@ for n in "${!targets[@]}";do
     mv -fT "$save/new" "$path"
 done
 soong=build/soong/soong_ui.bash
-verify=(bash "$lineage/verify-product.sh" --penguin)
 vars=$("${verify[@]}" --vars)
-"$soong" --dumpvars-mode --vars="$vars" > .repo/uke-penguin.vars
-"${verify[@]}" .repo/uke-penguin.vars
+resolved_vars=.repo/uke-penguin.vars
+if [[ $1 == vendor ]];then resolved_vars=.repo/uke-penguin-vendor.vars;fi
+"$soong" --dumpvars-mode --vars="$vars" > "$resolved_vars"
+"${verify[@]}" "$resolved_vars"
 if [[ $1 == check ]]; then exit 0; fi
 # First isolate early Android userspace. Never call the distro's kernel,
 # signing, packaging, OTA or fastboot entry points.
@@ -271,7 +284,7 @@ sha256sum ramdisk/init system/bin/init > init.sha256)
 "$soong" --make-mode -j48 systemimage systemextimage productimage selinux_policy precompiled_sepolicy \
     com.android.hardware.graphics.composer.drm_hwcomposer \
     android.hardware.graphics.allocator-service.minigbm mapper.minigbm gralloc.minigbm \
-    libgallium_dri libEGL_mesa libGLESv1_CM_mesa libGLESv2_mesa vulkan.freedreno
+    libgallium_dri libEGL_mesa libGLESv1_CM_mesa libGLESv2_mesa vulkan.freedreno "${more_images[@]}"
 avbtool=$PWD/$OUT_DIR/host/linux-x86/bin/avbtool
 (cd "$OUT_DIR/target/product/uke"
 graphics=(vendor/apex/com.android.hardware.graphics.composer.drm_hwcomposer.apex
@@ -285,9 +298,11 @@ for file in "${graphics[@]:1}"; do
     readelf -hW "$file" | grep -Eq 'Machine: +AArch64$' || die "Unexpected architecture for $file"
 done
 for image in boot init_boot vendor_boot recovery userdata vbmeta vbmeta_system super vendor odm system_dlkm vendor_dlkm; do
+    if [[ $1 == vendor && ( $image == vendor || $image == odm ) ]];then continue;fi
     [[ ! -e $image.img && ! -L $image.img ]] || die "Unrelated $image.img in output directory"
 done
-for part in system system_ext product;do
+for part in "${partitions[@]}";do
+    [[ -f $part.img && ! -L $part.img && -s $part.img ]] || die "Missing $part.img"
     "$avbtool" info_image --image "$part.img" > "$part.avb-info"
     grep -Eq "Partition Name: +$part$" "$part.avb-info"
     grep -Eq 'Hash Algorithm: +sha256$' "$part.avb-info"
@@ -299,4 +314,10 @@ if [[ -d odm ]];then dirs+=(odm);fi
 find "${dirs[@]}" -path '*/etc/selinux/*' -type f -print0 | sort -z | xargs -0 -r sha256sum >policy.sha256
 sha256sum system.img system_ext.img product.img > framework.sha256
 sha256sum "${graphics[@]}" > graphics.sha256
-echo 'Framework partitions and graphics modules only. Do not flash these files.')
+if [[ $1 == vendor ]];then
+    bash "$here/qtee.sh" verify .
+    sha256sum vendor.img odm.img > vendor.sha256
+    echo 'Framework, vendor and ODM development images only. Do not flash these files.'
+else
+    echo 'Framework partitions and graphics modules only. Do not flash these files.'
+fi)

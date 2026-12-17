@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# PC only. Use the reviewed transport without importing another ROM's policy.
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+here=$(cd -- "$(dirname -- "$0")" && pwd)/qtee
+base=vendor/uke/qtee
+common=vendor/xiaomi/sm8635-common
+fail() { echo "PenguinOS QTEE: $*" >&2; exit 1; }
+verify_transport() (
+    cd "$1"
+    sha256sum --strict -c --quiet "$here/transport.sha256"
+    for rc in vendor/etc/init/android.hardware.{security.keymint,gatekeeper}-service-qti.rc;do
+        grep -Fxq '    setenv UKE_QTEE_REQUIRE_LISTENERS 1' "$rc"
+    done
+)
+prepare() {
+    local source dest path sum
+    source=$(realpath -e "$1")
+    dest=$(realpath -e "$(dirname "$2")")/$(basename "$2")
+    [[ ! -e $dest && ! -L $dest ]] || fail 'output already exists'
+    # The original private receipt covers provenance and the signed RPM digest.
+    echo "624acee7a518e4251328f808832b5d82b4e85c7fd4d3c1fcab7bfc8dcf17ff7a  $source/SHA256SUMS" | sha256sum --strict -c --quiet -
+    (cd "$source";sha256sum --strict -c --quiet SHA256SUMS)
+    verify_transport "$source"
+    tmp=$(mktemp -d "$(dirname "$dest")/.qtee.XXXXXXXX")
+    trap 'if [[ -d $tmp ]];then find "$tmp" -depth -delete;fi' EXIT
+    while read -r sum path;do
+        [[ $(realpath -e "$source/$path") == "$source/$path" && -f $source/$path ]]
+        install -Dm644 "$source/$path" "$tmp/$path"
+    done <"$here/transport.sha256"
+    chmod 755 "$tmp/vendor/bin/qseecomd"
+    install -m644 "$here/Android.bp.in" "$tmp/Android.bp"
+    cp -R "$here/sepolicy" "$tmp/"
+    verify_transport "$tmp"
+    mv -nT "$tmp" "$dest"
+    [[ ! -e $tmp ]]
+}
+apply_inputs() {
+    # Called after the normal FM, namespace and ONNX transformations.
+    local save=$1 lock=$here/../../../initramfs/android/evolutionx-uke-20260821-qtee.json
+    local sum path
+    [[ -d $base && ! -L $base && ! -L $common && -d $save ]]
+    [[ -z $(find "$base" ! -type f ! -type d -print -quit) ]]
+    verify_transport "$base"
+    cmp "$here/Android.bp.in" "$base/Android.bp"
+    diff -r --no-dereference "$here/sepolicy" "$base/sepolicy"
+    sha256sum --strict -c --quiet - <<SUM
+3bdef2234cfe91500880b97b2125649ddd5f798eb7c32878e761fa7c2ed5b5e1  $lock
+8e3bb6ddc1a7494ac97b54941533a2361a7d0705fd84efa3cfb65d5899baa197  $save/0.next
+5a3b1007896534aa3b3456fc15d1458d66ab77369648bc6fcd55f57a80a619ed  $save/3.next
+185433456d21b0538befcc123ee1eebd8592ec7b671cd0d03a574fc66046da96  $save/4.next
+84304f744c14bfccf8423c9661950e366529bde82412aa754e62dbf0ef3b8b0b  $common/proprietary/vendor/etc/ueventd.rc
+e2e6515034391bce6887cb6014ef957505461547692895510efbac901b73ed60  device/uke/penguin/aospa_uke_senemos.mk
+SUM
+    # The HIDL 4.1 library is built by hardware/interfaces for this target.
+    # Never take the reference binary or conflate it with the Xiaomi blobs.
+    jq -er '.transport | (.vendor_files|to_entries[]|select(.key!="lib64/android.hardware.keymaster@4.1.so")|.value+"  "+.key),
+           (.listener_files|to_entries[]|.value+"  lib64/"+.key)' "$lock" > "$save/new"
+    [[ $(wc -l <"$save/new") == 21 ]]
+    while read -r sum path;do
+        path=$common/proprietary/vendor/$path
+        [[ $(realpath -e "$path") == "$PWD/$path" && -f $path ]]
+        echo "$sum  $path" | sha256sum --strict -c --quiet -
+    done <"$save/new"
+    grep -Fxq '    name: "android.hardware.keymaster@4.1",' hardware/interfaces/keymaster/4.1/Android.bp
+    [[ ! -e $common/proprietary/vendor/lib64/android.hardware.keymaster@4.1.so ]]
+    sed -E 's/^PRODUCT_BUILD_(VENDOR|ODM)_IMAGE := false$/PRODUCT_BUILD_\1_IMAGE := true/' \
+        device/uke/penguin/aospa_uke_senemos.mk >"$save/30.next"
+    [[ $(grep -c 'IMAGE := true$' "$save/30.next") == 2 ]]
+    cat >> "$save/0.next" <<'BOARD'
+BOARD_VENDOR_SEPOLICY_DIRS += vendor/uke/qtee/sepolicy
+BOARD_AVB_VENDOR_ADD_HASHTREE_FOOTER_ARGS += --hash_algorithm sha256
+BOARD_AVB_ODM_ADD_HASHTREE_FOOTER_ARGS += --hash_algorithm sha256
+BOARD
+    # Only the two binaries that switch transport need new DT_NEEDED lists.
+    # All service names, package selections and ELF checks remain in place.
+    awk '
+        /^    name: "qseecomd",$/ {daemon=1}
+        /^    name: "libkeymasterdeviceutils",$/ {client=1}
+        /^}$/ {daemon=0;client=0}
+        daemon && /"proprietary\/vendor\/bin\/qseecomd"/ {
+            sub(/proprietary\/vendor\/bin\/qseecomd/,":uke_qtee_daemon"); a++
+        }
+        client && /"proprietary\/vendor\/lib64\/libkeymasterdeviceutils.so"/ {
+            sub(/proprietary\/vendor\/lib64\/libkeymasterdeviceutils[.]so/,":uke_qtee_keymaster"); b++
+        }
+        client && /"libminkdescriptor",/ {sub(/libminkdescriptor/,"libukeqtee-client"); c++}
+        daemon && /shared_libs: \[/ {
+            print
+            print "                \"libminkadaptor\","
+            print "                \"libc\","
+            print "                \"libm\","
+            print "                \"libdl\","
+            print "                \"liblog\","
+            while (getline > 0 && $0 !~ /^            \],/) {}
+            d++
+        }
+        {print}
+        END{if(a!=1 || b!=1 || c!=1 || d!=1)exit 1}' "$save/3.next" >"$save/new"
+    cat "$here/modules.bp.in" >>"$save/new"
+    mv -fT "$save/new" "$save/3.next"
+    sed -i -E 's|vendor/xiaomi/sm8635-common/proprietary/vendor/etc/(ueventd[.]rc:)|vendor/uke/qtee/vendor/etc/\1|;
+        s#vendor/xiaomi/sm8635-common/proprietary/vendor/etc/init/(android[.]hardware[.](gatekeeper|security[.]keymint)-service-qti[.]rc:)#vendor/uke/qtee/vendor/etc/init/\1#' "$save/4.next"
+    [[ $(grep -Fc 'vendor/uke/qtee/vendor/etc/' "$save/4.next") == 3 ]]
+    printf '\nPRODUCT_PACKAGES += libqcomtee libminkadaptor libukeqtee-client\n' >> "$save/4.next"
+}
+verify_output() (
+    cd "$1"
+    verify_transport .
+    local keymaster=vendor/lib64/android.hardware.keymaster@4.1.so
+    local file service path lock=$here/../../../initramfs/android/evolutionx-uke-20260821-qtee.json
+    local policy=vendor/etc/selinux/vendor_sepolicy.cil
+    for file in "$keymaster" vendor/lib64/{libqtikeymint,libkeymasterdeviceutils,libminkadaptor,libqcomtee,libukeqtee-client}.so \
+            vendor/bin/qseecomd vendor/bin/hw/android.hardware.{gatekeeper,security.keymint}-service-qti;do
+        [[ -s $file && ! -L $file ]]
+        readelf -hW "$file" | grep -Eq 'Machine: +AArch64$'
+    done
+    readelf -dW "$keymaster" | grep -Fq 'Library soname: [android.hardware.keymaster@4.1.so]'
+    readelf -dW "$keymaster" | grep -Fq 'Shared library: [android.hardware.keymaster@4.0.so]'
+    readelf --dyn-syms --wide "$keymaster" | awk '$7!="UND" && $8 ~ /keymaster4V4_116IKeymasterDevice8castFrom/ {found=1} END{exit !found}'
+    readelf -dW vendor/lib64/libqtikeymint.so | grep -Fq 'Shared library: [android.hardware.keymaster@4.1.so]'
+    jq -er '.transport.listener_files|to_entries[]|.value+"  vendor/lib64/"+.key' "$lock" |
+        sha256sum --strict -c --quiet -
+    grep -Eq '^/dev/tee\[0-9\][+] +u:object_r:tee_device:s0$' vendor/etc/selinux/vendor_file_contexts
+    grep -Eq '^vendor[.]sys[.]listeners[.]registered +u:object_r:vendor_tee_listener_prop:s0$' vendor/etc/selinux/vendor_property_contexts
+    grep -Fxq '(allow tee_202604 vendor_tee_listener_prop (property_service (set)))' "$policy"
+    for service in vendor_hal_gatekeeper_qti vendor_hal_keymint_qti;do
+        grep -Fxq "(allow $service vendor_tee_listener_prop (file (read getattr map open)))" "$policy"
+    done
+    for path in /class/tee /devices/virtual/tee;do
+        grep -Eq "^\\(genfscon sysfs \"?$path\"? .*vendor_sysfs_uke_tee " "$policy"
+    done
+    grep -Fxq '(type vendor_sysfs_uke_tee)' "$policy"
+    [[ -s odm/etc/selinux/precompiled_sepolicy ]]
+    for path in plat system_ext product;do
+        local origin=$path
+        if [[ $path == plat ]];then origin=system;fi
+        file=${path}_sepolicy_and_mapping.sha256
+        cmp "$origin/etc/selinux/$file" "odm/etc/selinux/precompiled_sepolicy.$file"
+    done
+    echo 'Verified ARM64 QTEE inputs, listener files, Keymaster ABI markers and policy pairing.'
+)
+case ${1:-} in
+    prepare) [[ $# == 3 ]];prepare "$2" "$3";;
+    apply) [[ $# == 2 ]];apply_inputs "$2";;
+    verify) [[ $# == 2 ]];verify_output "$2";;
+    *) fail 'expected prepare TRANSPORT NEW_OUTPUT, apply SAVE_DIR or verify PRODUCT_OUT';;
+esac

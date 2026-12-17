@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: MIT
+// Appended only to the temporary Xiaomi namespace on the private builder.
+cc_prebuilt_library_shared {
+    name: "libqcomtee",
+    soc_specific: true,
+    compile_multilib: "64",
+    strip: {
+        none: true,
+    },
+    srcs: [":uke_qtee_linux"],
+    shared_libs: [
+        "libc",
+        "libm",
+        "libdl",
+    ],
+}
+
+cc_prebuilt_library_shared {
+    name: "libminkadaptor",
+    soc_specific: true,
+    compile_multilib: "64",
+    strip: {
+        none: true,
+    },
+    srcs: [":uke_qtee_mink"],
+    shared_libs: [
+        "libqcomtee",
+        "libc",
+        "libm",
+        "libdl",
+    ],
+}
+
+cc_prebuilt_library_shared {
+    name: "libukeqtee-client",
+    soc_specific: true,
+    compile_multilib: "64",
+    strip: {
+        none: true,
+    },
+    srcs: [":uke_qtee_client"],
+    shared_libs: [
+        "libminkadaptor",
+        "libc",
+        "libm",
+        "libdl",
+        "libminkdescriptor",
+    ],
+}

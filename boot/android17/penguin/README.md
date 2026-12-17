@@ -192,3 +192,57 @@ and the matching Uke qtee inputs. The guest keeps the PenguinOS compiled
 policy. This test expects the KeyMint process to start, the listener to
 exit and the encrypted mount to remain pending on a VM without Qualcomm
 secure hardware. It cannot establish KeyMint registration or data access.
+
+## Private vendor and ODM build
+
+The optional `vendor` command adds the two device image targets to the
+framework build. It retains the same kernel exclusions and never requests
+boot, vbmeta, userdata, super, DLKM or OTA output. Use it only in the
+dedicated private checkout after the normal framework input checks.
+Prepare the transport on the PC from the private, verified output of
+`boot/initramfs/android/prepare-android17-qtee.sh`.
+
+```bash
+profile="$SENEMOS/boot/android17/penguin"
+bash "$profile/qtee.sh" prepare "$TRANSPORT" "$NEW_QTEE_DIRECTORY"
+```
+
+Place that small directory at `vendor/uke/qtee` on the private builder.
+Keep the original directory, credentials and signing keys on the PC.
+The new directory contains eight selected files plus Blueprint and
+SELinux sources. It excludes the reference binary policy, library for
+Keymaster 4.1 and all private keys. The selected Xiaomi vendor blobs
+must match the existing Uke transport inventory. Soong provides the
+Keymaster 4.1 library from the Android hardware interfaces.
+
+```bash
+bash "$profile/host.sh" vendor "$ANDROID_ROOT"
+cd "$ANDROID_ROOT/out/uke-penguin/target/product/uke"
+sha256sum --strict -c init.sha256 framework.sha256 graphics.sha256 policy.sha256 vendor.sha256
+```
+
+Use `vendor` for retries in the same output directory. The framework-only
+command rejects device images in its output. A successful device-image
+build still requires separate module, signed boot, verified storage,
+rollback and tablet qualification. Do not install standalone images.
+
+### Offline transport and policy checks
+
+Use the synchronized Git object store, generated product files and
+framework overlay cache from the same completed framework build.
+Supply Android's host `secilc` from that source revision and the matching
+`bpfmt`, plus checkmodule, debugfs and the raw framework images. The test
+requires an exact binary reproduction of the original policy before
+compiling the additional rules. Use the resulting directory only with
+the test guest.
+
+```bash
+SECILC="$ANDROID_SECILC" BPFMT="$ANDROID_BPFMT" \
+    "$SENEMOS/tests/boot-dispatch/android17-penguin-qtee.sh" \
+    "$ANDROID_ROOT" "$PRODUCT_OUT" "$UKE_REFERENCE" "$TRANSPORT" "$NEW_GUEST_DIR"
+```
+
+For the split UFS guest, set `PRODUCT_OUT` to the new directory and use
+`--ufs --qtee "$TRANSPORT"`. This offline test uses the checked reference
+HIDL library, original PenguinOS framework and a newly compiled guest
+policy. It does not build Android vendor or ODM images.

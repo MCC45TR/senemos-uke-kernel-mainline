@@ -148,8 +148,13 @@ penguin_policy_files() {
             # Keep the PenguinOS policy and its matching ODM binary.
             check "$tee_overlay/SHA256SUMS" 624acee7a518e4251328f808832b5d82b4e85c7fd4d3c1fcab7bfc8dcf17ff7a
             (cd "$tee_overlay";sha256sum -c --quiet --strict SHA256SUMS)
-            grep -Fx '/dev/tee[0-9]+    u:object_r:tee_device:s0' \
-                "$tee_overlay/vendor/etc/selinux/vendor_file_contexts" >>vendor.fs/etc/selinux/vendor_file_contexts
+            local tee_context='/dev/tee[0-9]+    u:object_r:tee_device:s0'
+            local contexts=vendor.fs/etc/selinux/vendor_file_contexts
+            if ! grep -Fq '/dev/tee[' "$contexts";then
+                grep -Fx "$tee_context" "$tee_overlay/vendor/etc/selinux/vendor_file_contexts" >>"$contexts"
+            fi
+            [[ $(grep -Fc '/dev/tee[' "$contexts") == 1 ]]
+            [[ $(matchpathcon -n -f "$contexts" /dev/tee0) == u:object_r:tee_device:s0 ]]
             tee_vendor_files --penguin
             cmp vendor.fs/etc/selinux/vendor_sepolicy.cil "$penguin_images/vendor/etc/selinux/vendor_sepolicy.cil"
         fi

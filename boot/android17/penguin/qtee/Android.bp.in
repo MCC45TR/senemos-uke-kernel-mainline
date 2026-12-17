@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: MIT
+// Keep binary inputs private. The actual modules live in the Xiaomi namespace.
+filegroup {
+    name: "uke_qtee_daemon",
+    srcs: ["vendor/bin/qseecomd"],
+}
+
+filegroup {
+    name: "uke_qtee_keymaster",
+    srcs: ["vendor/lib64/libkeymasterdeviceutils.so"],
+}
+
+filegroup {
+    name: "uke_qtee_client",
+    srcs: ["vendor/lib64/libukeqtee-client.so"],
+}
+
+filegroup {
+    name: "uke_qtee_mink",
+    srcs: ["vendor/lib64/libminkadaptor.so"],
+}
+
+filegroup {
+    name: "uke_qtee_linux",
+    srcs: ["vendor/lib64/libqcomtee.so"],
+}
