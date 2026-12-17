@@ -15,6 +15,16 @@ graphics_rc=0
 allocator_support=
 softpipe=
 penguin_images=
+standalone=0
+if [[ ${1:-} == --standalone ]];then
+    shift
+    standalone=1
+    [[ ( ${1:-} == --framework && $# == 9 ) ||
+       ( ${1:-} == --slot-b && ${2:-} == --framework && $# == 10 ) ]] || {
+        echo 'Use --standalone [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
+        exit 2
+    }
+fi
 slot=a
 if [[ ${1:-} == --slot-b ]];then
     [[ ${2:-} == --framework && ( $# == 10 || ( ${4:-} == --storage && ${6:-} == --ufs ) ) ]] || {
@@ -94,9 +104,20 @@ fi
 grep -Fxq "release=$release" "$modules/senemos.txt"
 grep '  Image$' "$modules/senemos.txt" | (cd "$dev";sha256sum --strict -c -)
 file "$init" |grep -q 'ARM aarch64.*statically linked.*Android 37'
+if (( standalone ));then
+    grep -Fxq 'boot_profile=penguin-standalone-v4' "$modules/senemos.txt"
+    grep -Fxq 'CONFIG_CMDLINE=""' "$dev/config"
+    (cd "$launcher";sha256sum --strict --quiet -c SHA256SUMS)
+    bash "$repo/boot/android17/penguin/first-stage.sh" --payload-only "${GEN_INIT_CPIO:?}" \
+        "$inspector" "$dev" "$modules" "$penguin_images" "$fstab" packed
+    cmp packed/first-stage.cpio.gz "$launcher/first-stage.cpio.gz"
+    cmp packed/android-ramdisk.json "$launcher/android-ramdisk.json"
+    launcher=$PWD/packed/first-stage.cpio.gz
+    cp packed/android-ramdisk.json "$logs/"
+fi
 sha256sum "$init" "$launcher" "$inspector" "$fstab" "$dev/Image" > "$logs/inputs"
 mkdir -p guest/first_stage_ramdisk
-if (( !ufs_test ));then
+if (( !ufs_test && !standalone ));then
     mkdir -p guest/{sbin,dev,proc,sys,run,tmp,mnt,debug_ramdisk,second_stage_resources,metadata}
     cp -r "$modules/first_stage_ramdisk/lib" guest/
     install -m755 "$launcher" guest/sbin/init
@@ -411,7 +432,7 @@ fi
 truncate -s "${boot_mb}M" boot.raw
 {
     echo 'label: gpt'
-    echo 'start=2048, size=196608, type=L, name=linux'
+    if (( !standalone ));then echo 'start=2048, size=196608, type=L, name=linux';fi
     if [[ $slot == b && $ufs_test == 0 ]];then
         echo 'size=64M, name=metadata'
         echo "size=${super_mb}M, name=super"
@@ -443,7 +464,7 @@ if (( ufs_test ));then
         done
     done
     dd if=launcher.ext4 of=boot.raw bs=1M seek=1 conv=notrunc,sparse status=none
-else
+elif (( !standalone ));then
     mkfs.ext4 -qF -b4096 -E offset=1048576,no_copy_xattrs -d guest boot.raw 24576
 fi
 for disk in "${disks[@]}";do
@@ -544,6 +565,20 @@ if (( ufs_test ));then
 fi
 sha256sum "${disks[@]}" >disk.sha256
 cases=(discover mismatch signed)
+kernel_args=()
+if (( standalone ));then
+    cases=(mismatch signed)
+    kernel_args=(-append 'console=ttyAMA0 bootconfig printk.devkmsg=on')
+    # QEMU virt allocates the single virtio disk on the last MMIO bus.
+    # The UUID probe returns an empty controller for this non-PCI path.
+    "$qemu" -machine virt,gic-version=3,dumpdtb=virt.dtb -cpu max -smp 2 -m 1536M \
+        -accel tcg -nodefaults -display none -monitor none -nic none
+    node=$(fdtget -l virt.dtb / |sed -n 's/^virtio_mmio@//p' |sort -r |head -1)
+    [[ $node == a003e00 ]]
+    controller=$node.virtio_mmio
+    jq -e 'all(.partitiontable.partitions[]; .name!="linux")' boot.raw.table >/dev/null
+    cp boot.raw.table "$logs/"
+fi
 if [[ $slot == b && $ufs_test == 1 ]];then cases=(wrong-slot "${cases[@]}");fi
 for test in "${cases[@]}";do
     cat >args <<CONFIG
@@ -573,6 +608,7 @@ CONFIG
         vm_avb_args "$test"
     fi
     : >cfg
+    if (( standalone ));then cat "$launcher" >cfg;fi
     bootconfig -a args cfg >/dev/null
     rc=0
     limit=30
@@ -586,7 +622,7 @@ CONFIG
     # Cap the log independently of writes to the large disposable disk.
     timeout -k 3 "$limit" "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1536M \
         -accel tcg -no-reboot -nodefaults -display none -monitor none -serial stdio -nic none \
-        -kernel "$dev/Image" -initrd cfg "${drives[@]}" 2>&1 | head -c 4194304 >"$logs/$test.log" || rc=$?
+        -kernel "$dev/Image" "${kernel_args[@]}" -initrd cfg "${drives[@]}" 2>&1 | head -c 4194304 >"$logs/$test.log" || rc=$?
     [[ $rc == 0 || $rc == 124 ]]
     (( $(stat -c%s "$logs/$test.log") < 4194304 ))
     if (( ufs_test ));then
@@ -603,7 +639,13 @@ CONFIG
         echo 'PASS stale slot A bootconfig refused before Android init'
         continue
     fi
-    grep -Fxq "vm-init: kernel $release, executing /init as PID 1" normalized
+    if (( standalone ));then
+        grep -Fq "Linux version $release " normalized
+        grep -Fq 'Run /init as init process' normalized
+        if grep -Eq 'vm-init:|Run /sbin/init|systemd\[1\]' normalized;then exit 1;fi
+    else
+        grep -Fxq "vm-init: kernel $release, executing /init as PID 1" normalized
+    fi
     if (( ufs_test ));then
         grep -Fxq 'vm-init: Fedora and persist writes refused, userdata and LU writable' normalized
         grep -Fxq "vm-init: verified UFS vbmeta_system_$slot" normalized

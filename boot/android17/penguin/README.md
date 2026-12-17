@@ -58,6 +58,44 @@ A development Image with no embedded archive cannot boot this product
 by itself. The signed production composition still needs the shared
 initramfs, verified Android handoff and matching module inventory.
 
+## Dedicated Android kernel for boot header v4
+
+Use a separate build workspace with the normal senemos-derle.sh
+launcher. Use the resolved config of the shared Senemos Android
+development build as the baseline. The source helper makes an isolated
+copy, scopes the Fedora root selector to the shared profile and enables
+the bootloader command line and external ramdisk on the Android target.
+Allow at least 32 GiB free in addition to space for the source copy.
+
+```bash
+pg="$SENEMOS/boot/android17/penguin"
+"$pg/prepare-standalone.sh" "$LINUX_SOURCE" "$SENEMOS_OUTPUT/config" "$PREPARED"
+SENEMOS_SOURCE="$PREPARED/linux" SENEMOS_CONFIG="$PREPARED/android.config" \
+    ./senemos-derle.sh --image-only
+dev="$PWD/.senemos-arm64/latest"
+"$pg/check-senemos.sh" --standalone "$PREPARED/linux" "$dev" "$MODULES"
+"$pg/first-stage.sh" --payload-only "$GEN_INIT_CPIO" "$INSPECTOR" \
+    "$dev" "$MODULES" "$PRODUCT_OUT" "$fstab" "$ARCHIVE_DIR"
+```
+
+The verifier compares the embedded config against the baseline and
+checks the signed module groups. To test the direct Android entry on
+the PC, use the host tools listed in the first-stage guest section,
+including fdtget, and export GEN_INIT_CPIO. Use a fresh log directory
+for each run. Add --slot-b immediately after --standalone to test B.
+
+```bash
+"$SENEMOS/tests/boot-dispatch/android17-penguin-init.sh" --standalone \
+    --framework "$PRODUCT_OUT" "$dev" "$MODULES" "$PRODUCT_OUT/ramdisk/init" \
+    "$fstab" "$INSPECTOR" "$ARCHIVE_DIR" "$NEW_LOGS"
+```
+
+QEMU supplies the combined archive directly to the kernel. The
+disposable disk uses the three real framework images, two module
+filesystems and vendor and ODM fixtures. The guest uses temporary AVB
+keys. The test excludes ABL, physical UFS and fastboot installation.
+Keep these development outputs off the tablet.
+
 ## Android userspace
 
 Start with a dedicated clean checkout of the

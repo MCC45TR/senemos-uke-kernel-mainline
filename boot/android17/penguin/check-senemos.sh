@@ -4,7 +4,9 @@
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
-[[ $# == 2 || $# == 3 ]] || { echo "Usage: $0 LINUX_SOURCE SENEMOS_OUTPUT [NEW_MODULE_TREE]" >&2;exit 2; }
+standalone=false
+if [[ ${1:-} == --standalone ]];then standalone=true;shift;fi
+[[ $# == 2 || $# == 3 ]] || { echo "Usage: $0 [--standalone] LINUX_SOURCE SENEMOS_OUTPUT [NEW_MODULE_TREE]" >&2;exit 2; }
 linux=$(realpath -e "$1")
 dev=$(realpath -e "$2")
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -24,7 +26,22 @@ sha256sum -c --strict --quiet SHA256SUMS
 bash "$repo/tools/boot/audit-android-kernel.sh" "$linux" "$work" both >&2
 release=$(<kernel.release)
 [[ $release =~ ^7\.3\.[0-9]+-uke-local$ ]]
-for key in CONFIG_QCOM_UKE_ABL_DT=y CONFIG_FW_LOADER=y CONFIG_BOOT_CONFIG=y CONFIG_BOOT_CONFIG_FORCE=y CONFIG_INITRAMFS_FORCE=y \
+boot=(CONFIG_INITRAMFS_FORCE=y)
+if [[ $standalone == true ]];then
+    boot=('CONFIG_CMDLINE=""' CONFIG_BLK_DEV_INITRD=y CONFIG_RD_GZIP=y)
+    bash "$linux/scripts/extract-ikconfig" Image | cmp - config
+    # With an empty CMDLINE, arm64 Kconfig omits the choice and both
+    # dependent force options. Check the entire resolved config delta.
+    (cd "$linux/..";sha256sum --strict --quiet -c SHA256SUMS)
+    sed -e '/^CONFIG_INITRAMFS_FORCE=y$/d' -e 's/^CONFIG_CMDLINE=.*/CONFIG_CMDLINE=""/' \
+        -e '/^# CONFIG_CMDLINE_FROM_BOOTLOADER is not set$/d' -e '/^CONFIG_CMDLINE_FORCE=y$/d' \
+        "$linux/../base.config" | cmp - config
+    if grep -Eq '^CONFIG_(CMDLINE_FORCE|INITRAMFS_FORCE|QCOM_UKE_FEDORA_ROOT_SELECTOR)=y$' config;then exit 1;fi
+    patch --dry-run --batch --force --reverse --fuzz=0 -p1 -d "$linux" \
+        <"$repo/kernel/patches/boot/googlebookos/0001-arm64-uke-scope-fedora-root-selector.patch" >&2
+    while read -r opt;do grep -Fxq "$opt" config;done <"$repo/kernel/configs/features/uke-android17.config"
+fi
+for key in CONFIG_QCOM_UKE_ABL_DT=y CONFIG_FW_LOADER=y CONFIG_BOOT_CONFIG=y CONFIG_BOOT_CONFIG_FORCE=y "${boot[@]}" \
            CONFIG_HW_RANDOM=y CONFIG_HW_RANDOM_ARM_SMCCC_TRNG=y \
            CONFIG_TEE=y CONFIG_QCOM_SCM=y CONFIG_QCOMTEE=m CONFIG_BLK_DEV_BSG=y CONFIG_SCSI_UFS_BSG=y \
            CONFIG_MODULE_SIG_FORCE=y CONFIG_SECURITY_SELINUX=y CONFIG_IKCONFIG_PROC=y; do
@@ -112,6 +129,7 @@ sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$android/../dracut/uke-hwkm.conf" >m
 printf '%s\n' 'options qcom_ice use_wrapped_keys=1' | cmp - modules.options
 {
     printf 'release=%s\n' "$release"
+    if [[ $standalone == true ]];then echo 'boot_profile=penguin-standalone-v4';fi
     sha256sum Image config sm7675-xiaomi-uke.dtb modules.tar.zst modules.verified early system late modules.options
 } >senemos.txt
 if [[ -n $out ]]; then
