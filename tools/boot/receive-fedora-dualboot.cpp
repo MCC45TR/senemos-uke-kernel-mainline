@@ -18,8 +18,14 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include <zstd.h>
+#ifdef UKE_FEDORA_TLS
+#include "../../boot/image/provision/fedora-channel.hpp"
+#endif
 
 namespace {
+#ifdef UKE_FEDORA_TLS
+std::unique_ptr<uke::transfer::Channel> channel;
+#endif
 constexpr std::uint64_t gib = 1ULL << 30;
 constexpr std::size_t block = 4096;
 constexpr std::size_t batch = 1 << 20;
@@ -44,6 +50,9 @@ void space(int fd, std::uint64_t required) {
 }
 
 ssize_t input(void* buffer, std::size_t length) {
+#ifdef UKE_FEDORA_TLS
+    if (channel) return static_cast<ssize_t>(channel->read(buffer, length));
+#endif
     ssize_t got;
     do { got = read(STDIN_FILENO, buffer, length); } while (got < 0 && errno == EINTR);
     require(got >= 0, "Cannot read transfer");
@@ -147,10 +156,18 @@ std::string readback(int fd, std::uint64_t bytes) {
 } // namespace
 
 int main(int argc, char** argv) try {
+#ifdef UKE_FEDORA_TLS
+    const char* pairing = nullptr;
+    if (argc == 7 && std::string_view(argv[1]) == "--paired") {
+        pairing = argv[2];
+        argv += 2;
+        argc -= 2;
+    }
+#endif
     require(argc == 5 && geteuid() != 0,
             "Usage: receive-fedora-dualboot BYTES SHA256 MAX_NONZERO_BYTES PRIVATE_DIRECTORY < BACKUP.zst");
     const auto bytes = size_arg(argv[1]);
-    const std::string_view expected(argv[2]);
+    std::string expected(argv[2]);
     const auto limit = size_arg(argv[3]);
     require(limit <= bytes && expected.size() == 64 && expected.find_first_not_of("0123456789abcdef") ==
             std::string_view::npos, "Invalid transfer limits or digest");
@@ -164,7 +181,21 @@ int main(int argc, char** argv) try {
     const int fd = openat(dir, ".", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
     require(fd >= 0, "Anonymous regular file required");
     SparseFile image{fd, limit};
+#ifdef UKE_FEDORA_TLS
+    if (pairing) {
+        // The input pin identifies the reviewed GPT. The offline source
+        // supplies the independent first-pass digest inside mutual TLS.
+        channel = std::make_unique<uke::transfer::Channel>(pairing, false);
+        channel->send("UKE-FEDORA-1 " + std::to_string(bytes) + " " + expected + "\n");
+        expected = channel->line();
+        require(expected.size() == 64 && expected.find_first_not_of("0123456789abcdef") ==
+                std::string::npos, "Invalid first-pass digest");
+    }
+#endif
     receive(image, bytes);
+#ifdef UKE_FEDORA_TLS
+    if (channel) channel->finish();
+#endif
     require(ftruncate(fd, static_cast<off_t>(bytes)) == 0 && fchmod(fd, 0400) == 0 && fsync(fd) == 0,
             "Cannot seal backup");
     require(readback(fd, bytes) == expected, "Backup SHA-256 mismatch");
@@ -172,6 +203,7 @@ int main(int argc, char** argv) try {
     const auto source = "/proc/self/fd/" + std::to_string(fd);
     require(linkat(AT_FDCWD, source.c_str(), dir, name, AT_SYMLINK_FOLLOW) == 0, "Cannot publish backup");
     require(fsync(dir) == 0, "Published backup directory sync failed");
+    std::cout << expected << "  " << name << '\n';
     std::cout << "Verified transfer bytes=" << bytes << " nonzero=" << image.stored << '\n';
     return 0;
 } catch (const std::exception& error) {
