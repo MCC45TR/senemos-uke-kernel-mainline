@@ -385,6 +385,32 @@ The guest must archive the tagged missing-provider result in both the
 pstore file and the journal. Only a routing trace and digests are kept.
 This cannot establish that tablet firmware preserves RAM across resets.
 
+### Exercise the packaged boot menu on the PC
+
+Use the signed shared core, the Uke QEMU build used for the return
+test, and the Fedora ARM64 build sysroot with GCC libraries and
+static libc. The standalone development Image and its matching modules
+serve as the guest kernel. Supply the reviewed hash of senemos.txt.
+The guest uses an external test initramfs. Keep it out of installed
+images.
+
+```bash
+SENEMOS_ARM64_ROOT="$ARM64_SYSROOT" QEMU_SYSTEM_AARCH64="$UKE_QEMU" \
+    tests/boot-dispatch/android17-penguin-menu.sh \
+    "$RPMDB" "$CORE_RPM" "$CORE_SHA256" "$SENEMOS_OUTPUT" \
+    "$MODULE_TREE" "$SENEMOS_TXT_SHA" "$GEN_INIT_CPIO"
+```
+
+The test extracts the ARM64 selector and its libraries from the
+shared initramfs. It checks highlighted rows on a 3200 × 2136 virtual
+display, volume and power events, the default timeout and the route
+when Android is unavailable. Three further boots share a disposable
+8 MiB disk. They request Android once, consume the request and then
+return to the Fedora preference. Only the two settings records, one
+request and one update record may change. The test supplies simulated
+readiness flags and stops at the selected route. It does not start
+either operating system or establish physical input or reset behavior.
+
 ### Matching a physical RAM test to a Fedora return
 
 Use the same SSH helper as the USB observer. Keep the observation file
