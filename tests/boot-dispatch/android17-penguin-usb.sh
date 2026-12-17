@@ -51,13 +51,25 @@ auth(){
     busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager "$1" |
         sed -n 's/^s "\([a-z]*\)"$/\1/p'
 }
+# A running Fedora desktop can leave the gadget unbound even when a
+# cable is plugged in. Report independent Type-C and power observations.
+udc=/sys/class/udc/a600000.ssusb
+usb_role=$(cat /sys/class/usb_role/a600000.ssusb-role-switch/role)
+usb_power=$(cat /sys/class/power_supply/qcom-battmgr-usb/online)
+partner=false
+if [[ -d /sys/class/typec/port0-partner ]];then partner=true;fi
+gadget=false
+if [[ -n $(cat "$udc/function") ]];then gadget=true;fi
+[[ $usb_role =~ ^(none|host|device)$ && $usb_power =~ ^[01]$ ]]
 jq -cn --arg id "$(printf %s "$serial"|sha256sum|cut -d' ' -f1)" \
     --arg slot "$slot" --arg role "$role" --arg kernel "$(uname -r)" \
-    --arg usb "$(cat /sys/class/udc/a600000.ssusb/state)" \
+    --arg usb "$(cat "$udc/state")" --arg role_usb "$usb_role" \
+    --argjson power "$usb_power" --argjson partner "$partner" --argjson gadget "$gadget" \
     --arg reboot "$(auth CanReboot)" --arg parameter "$(auth CanRebootParameter)" \
     --arg parts "$(awk '$2=="part" && NF==4 {print $4,$3}' <<<"$map")" \
     '{id:$id,slot:$slot,root:$role,kernel:$kernel,usb:$usb,reboot:$reboot,parameter:$parameter,
-      bootloader_mode:"registered",pmic_keys:"present",
+      bootloader_mode:"registered",pmic_keys:"present",usb_role:$role_usb,
+      usb_power:($power==1),typec_partner:$partner,gadget_bound:$gadget,
       parts:($parts|split("\n")|map(split(" ")|{key:.[0],value:(.[1]|tonumber)}))}'
 FEDORA
 ) || fail 'could not verify the running Fedora device'
@@ -72,7 +84,13 @@ jq -e --slurpfile g "$geometry" '
     $actual.ssd==32768 and $actual.super==11274289152 and
     ($g[0].partitions|to_entries|all(.value==$actual[.key]))' <<<"$snapshot" >/dev/null ||
     fail 'board or partition geometry differs'
-jq -c '{kernel,slot,root,usb,reboot,parameter,bootloader_mode,pmic_keys,
+jq -c '{kernel,slot,root,usb,usb_role,usb_power,typec_partner,gadget_bound,
+    link:(if .usb_role=="device" and .typec_partner and .gadget_bound and .usb=="configured"
+          then "enumerated"
+          elif .usb_role=="none" and .typec_partner==false and .usb_power==false and .usb=="not attached"
+          then "no-connection-detected"
+          else "data-unconfirmed" end),
+    reboot,parameter,bootloader_mode,pmic_keys,
     geometry:"matched",operation:"observe-only"}' <<<"$snapshot"
 if [[ $(jq -r .root <<<"$snapshot") == userdata ]];then
     echo 'Fedora owns userdata. Do not flash or format.' >&2

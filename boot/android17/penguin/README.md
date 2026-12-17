@@ -317,6 +317,9 @@ bash "$observer" --fedora "$SSH_HELPER" "$GEOMETRY"
 The read-only check verifies the registered bootloader mode, its
 device tree link to the PMK8550 provider and the two PMIC input devices.
 It reports Fedora root ownership, reboot authorization and USB state.
+The Type-C partner, USB power, data role and gadget binding are separate
+signals. A charging cable or an unbound gadget can leave data unconfirmed.
+Enumeration in Fedora alone cannot identify a particular PC.
 A challenge requires interactive authorization. Use
 `--wait` in place of `--fedora` before a separately authorized transition
 to observe Fastboot for up to 180 seconds. The PC matches the boot
@@ -324,6 +327,38 @@ identity, checks the Uke product, slot, snapshot status and bootability
 with getvar, then exits. It never requests a reboot or sends an image.
 An early boot failure may require physical intervention. A successful
 observation does not establish a safe installation layout.
+
+### Diskless Senemos startup test
+
+Use a separate private build directory on a filesystem supporting reflinks.
+Supply a verified standalone development workspace containing the prepared
+tree, launcher and local kernel export, plus the pinned QTEE inputs above.
+Use absolute paths and a new tag for each build.
+
+```bash
+tag=$(openssl rand -hex 8)
+bash "$SENEMOS/boot/android17/penguin/prepare-ram-test.sh" \
+    "$STANDALONE" "$QTEE_INPUTS" "$RAM_BUILD" "$tag"
+(
+    cd "$RAM_BUILD" || exit 1
+    sha256sum --strict -c inputs.sha256 || exit 1
+    SENEMOS_SOURCE="$PWD/linux" SENEMOS_CONFIG="$PWD/ram.config" \
+        SENEMOS_INCREMENTAL=0 ./senemos-derle.sh --image-only
+)
+bash "$SENEMOS/tests/boot-dispatch/android17-penguin-ram.sh" "$RAM_BUILD" "$NEW_RESULTS"
+```
+
+The temporary kernel uses its own command line and embedded PID 1.
+The test checks the archive extracted from the raw Image, then boots the
+kernel read back from the unsigned v4 container without a virtual disk.
+The second guest advertises Uke compatibility but has no secure hardware.
+It also supplies a conflicting external initramfs. Both guests must reject
+the environment and request a normal restart.
+
+The version query only checks the client interface of tee0. It cannot
+establish KeyMint functionality or start Android. The output is for VM
+tests only. QEMU bypasses the tablet bootloader, and a failure before
+PID 1 starts can still require a manual reset.
 
 ## Android userspace
 

@@ -18,8 +18,13 @@ cat >/dev/null
 jq -c --arg id "$(printf uke_test |sha256sum|cut -d' ' -f1)" --arg omit "$MUT" '
     {id:$id,root:"userdata",kernel:"7.3.9",slot:"a",usb:"configured",reboot:"challenge",
      parameter:"challenge",bootloader_mode:"registered",pmic_keys:"present",
+     usb_role:"device",usb_power:true,typec_partner:true,gadget_bound:true,
      parts:((.partitions+{ssd:32768})|to_entries)}
-    | if ($omit=="bootloader_mode" or $omit=="pmic_keys") then del(.[$omit]) else . end' /work/geo
+    | if ($omit=="bootloader_mode" or $omit=="pmic_keys") then del(.[$omit])
+      elif $omit=="charge" then .usb="not attached" | .gadget_bound=false
+      elif $omit=="disconnected" then .usb="not attached" | .usb_role="none" |
+          .usb_power=false | .typec_partner=false | .gadget_bound=false
+      else . end' /work/geo
 EOF
 cat >bin/fastboot <<'EOF'
 #!/bin/bash
@@ -53,6 +58,12 @@ run_watch() {
 run_watch ok || { cat result;exit 1; }
 cat result
 [[ $(wc -l <calls) == 9 ]]
+head -1 result |jq -e '.link=="enumerated"' >/dev/null
+run_watch charge
+head -1 result |jq -e '.link=="data-unconfirmed"' >/dev/null
+run_watch disconnected
+head -1 result |jq -e '.link=="no-connection-detected"' >/dev/null
+echo "PASS distinguished enumeration, unconfirmed data and disconnection"
 for scenario in product current-slot unlocked slot-count is-userspace slot-successful:a slot-unbootable:a snapshot-update-status changed duplicate;do
  if run_watch "$scenario";then exit 1;fi
  grep -Eq 'USB observation stopped: (unexpected|ambiguous)' result
