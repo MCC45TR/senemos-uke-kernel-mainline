@@ -77,15 +77,23 @@ static void trace_guest_listener()
     require(umount(root) == 0, "unmount guest tracefs");
 }
 
+static bool matches(const char* path, const char* expected);
+
 static void load_guest_ramdisk(std::string_view release)
 {
+    const auto slot = android_slot(read_boot_parameter_file("/proc/cmdline"),
+                                   read_boot_parameter_file("/proc/bootconfig"));
+    const auto label = "PARTNAME=vbmeta_system" + slot + "\n";
+    if (!matches("/sys/class/block/sda4/uevent", label.c_str()))
+        throw std::runtime_error("guest vbmeta_system slot mismatch");
     const auto text = read_manifest("/handoff/manifest", true);
     const auto manifest = systemd_manifest(text);
     if (manifest.release != release)
         throw std::runtime_error("guest kernel release mismatch");
     const File child{open("/dev/sda4", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
-    require(child.fd >= 0, "open guest vbmeta_system_a");
+    require(child.fd >= 0, "open guest vbmeta_system");
     verify_vbmeta(child.fd, manifest);
+    std::fprintf(stderr, "vm-init: verified UFS vbmeta_system%s\n", slot.c_str());
     const auto archive = uke::boot::load_payload("/handoff/first-stage.cpio.gz", manifest.payload);
     stage_android_root(systemd_android_entries(archive), "/sysroot.android");
 }
@@ -153,8 +161,7 @@ int main()
         std::fprintf(stderr, "vm-init: virtual disk %s\n", disk);
     const bool packed = matches("/proc/bootconfig", "uke.vm_guard = \"isolated-ufs\"");
     if (packed) {
-        if (!test_partition_guards() ||
-            !matches("/sys/class/block/sda4/uevent", "PARTNAME=vbmeta_system_a\n")) {
+        if (!test_partition_guards()) {
             std::fprintf(stderr, "vm-init: UFS protection failed, refusing Android\n");
             return 2;
         }

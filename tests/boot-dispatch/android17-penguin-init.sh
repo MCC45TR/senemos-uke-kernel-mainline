@@ -17,8 +17,8 @@ softpipe=
 penguin_images=
 slot=a
 if [[ ${1:-} == --slot-b ]];then
-    [[ ${2:-} == --framework && $# == 10 ]] || {
-        echo 'Use --slot-b with the framework-only virtio test' >&2
+    [[ ${2:-} == --framework && ( $# == 10 || ( ${4:-} == --storage && ${6:-} == --ufs ) ) ]] || {
+        echo 'Use --slot-b with the framework-only virtio test or split UFS' >&2
         exit 2
     }
     slot=b
@@ -56,7 +56,7 @@ if [[ ${1:-} == --framework ]];then
         fi
     fi
 fi
-[[ $# == 7 ]] || { echo "Usage: $0 [--framework PRODUCT_OUT [--storage UKE_REFERENCE [--ufs [--vendor-shell SHELL] [--qtee TRANSPORT [--graphics GRAPHICS_OUT ALLOCATOR_SUPPORT [--softpipe LIBDIR]]]]]] DEV MODULES INIT FSTAB INSPECTOR LAUNCHER NEW_LOG_DIR" >&2; exit 2; }
+[[ $# == 7 ]] || { echo "Usage: $0 [--slot-b] [--framework PRODUCT_OUT [--storage UKE_REFERENCE [--ufs [--vendor-shell SHELL] [--qtee TRANSPORT [--graphics GRAPHICS_OUT ALLOCATOR_SUPPORT [--softpipe LIBDIR]]]]]] DEV MODULES INIT FSTAB INSPECTOR LAUNCHER NEW_LOG_DIR" >&2; exit 2; }
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 dev=$(realpath -e "$1")
 modules=$(realpath -e "$2")
@@ -165,7 +165,7 @@ on fs\
         # Map only the synthetic PCI UFS aliases to the product's existing
         # platform partition types. Do not introduce new access rights.
         local contexts=vendor.fs/etc/selinux/vendor_file_contexts name label
-        local labels=(persist modem_a dsp_a bluetooth_a qmcs spunvm)
+        local labels=(persist "modem_$slot" "dsp_$slot" "bluetooth_$slot" qmcs spunvm)
         if [[ -n $tee_overlay ]];then
             labels+=(ssd)
             # Preserve the product import order and its on-init alias.
@@ -333,7 +333,7 @@ if [[ -n $penguin_images ]];then
 fi
 if [[ $slot == b ]];then
     # Exercise the measured Uke super capacity and both vbmeta pairs.
-    # This is still a disposable virtio disk, without the UFS boot HAL.
+    # Both disk models use a disposable super with only B populated.
     super_mb=10752
     make_vm_chain --penguin-framework b
     lpdump --slot=1 super.test >"$logs/super-b.txt"
@@ -382,20 +382,22 @@ if (( ufs_test ));then
         echo 'size=64M, name=metadata'
         echo 'size=4M, name=misc'
         echo "size=${super_mb}M, name=super"
-        echo 'size=4M, name=vbmeta_system_a'
+        echo "size=4M, name=vbmeta_system_$slot"
         echo "size=${userdata_mb}M, name=userdata"
         echo 'size=64M, name=fedora_fixture'
         echo 'size=32M, name=persist'
-        for part in modem_a dsp_a bluetooth_a qmcs spunvm;do
+        for part in "modem_$slot" "dsp_$slot" "bluetooth_$slot" qmcs spunvm;do
             echo "size=32M, name=$part"
         done
         if [[ -n $tee_overlay ]];then echo 'size=8, name=ssd';fi
+        if [[ $slot == b ]];then echo 'size=4M, name=vbmeta_system_a';fi
     } | sfdisk -q --sector-size "$unit" --no-reread --no-tell-kernel lu0.raw
     {
         echo 'label: gpt'
-        for part in boot_a boot_b dtbo_a init_boot_a recovery_a vendor_boot_a vbmeta_a;do
+        for part in boot_a boot_b "dtbo_$slot" "init_boot_$slot" "recovery_$slot" "vendor_boot_$slot" "vbmeta_$slot";do
             echo "size=4M, name=$part"
         done
+        if [[ $slot == b ]];then echo 'size=4M, name=vbmeta_a';fi
     } | sfdisk -q --sector-size "$unit" --no-reread --no-tell-kernel lu4.raw
     disks+=(lu0.raw lu4.raw)
     # Keep the guest's actual write layer until it has been inspected.
@@ -410,7 +412,7 @@ truncate -s "${boot_mb}M" boot.raw
 {
     echo 'label: gpt'
     echo 'start=2048, size=196608, type=L, name=linux'
-    if [[ $slot == b ]];then
+    if [[ $slot == b && $ufs_test == 0 ]];then
         echo 'size=64M, name=metadata'
         echo "size=${super_mb}M, name=super"
         for suffix in a b;do
@@ -458,11 +460,11 @@ if (( ufs_test ));then
     done
     mkfs.ext4 -qF -b4096 -L UKE_LINUX -d fedora_fixture.fixture fedora_fixture.test 16384
     mkfs.ext4 -qF -b4096 -L persist -d persist.fixture persist.test 8192
-    mkfs.ext4 -qF -b4096 dsp_a.test 8192
-    for part in modem_a bluetooth_a qmcs spunvm;do
+    mkfs.ext4 -qF -b4096 "dsp_$slot.test" 8192
+    for part in "modem_$slot" "bluetooth_$slot" qmcs spunvm;do
         mkfs.fat -S "$unit" -s 1 -F 16 -C "$part.test" 32768
     done
-    images+=(fedora_fixture persist modem_a dsp_a bluetooth_a qmcs spunvm)
+    images+=(fedora_fixture persist "modem_$slot" "dsp_$slot" "bluetooth_$slot" qmcs spunvm)
 fi
 for part in "${images[@]}";do
     case $part in
@@ -472,7 +474,7 @@ for part in "${images[@]}";do
     disk=boot.raw
     if (( ufs_test ));then
         disk=lu0.raw
-        if [[ $part == vbmeta_a ]];then disk=lu4.raw;fi
+        if [[ $part == "vbmeta_$slot" ]];then disk=lu4.raw;fi
     fi
     read -r sector count < <(jq -er --arg p "$part" --argjson unit "$unit" '.partitiontable | select(.sectorsize==$unit) | .partitions[]|select(.name==$p)|[.start,.size]|@tsv' "$disk.table")
     (( $(stat -Lc%s "$src") <= count*unit ))
@@ -541,7 +543,9 @@ if (( ufs_test ));then
     done
 fi
 sha256sum "${disks[@]}" >disk.sha256
-for test in discover mismatch signed;do
+cases=(discover mismatch signed)
+if [[ $slot == b && $ufs_test == 1 ]];then cases=(wrong-slot "${cases[@]}");fi
+for test in "${cases[@]}";do
     cat >args <<CONFIG
 uke.vm_test = "isolated-android17"
 kernel.printk.devkmsg = "on"
@@ -556,8 +560,10 @@ CONFIG
     if [[ $test == signed && -n $tee_overlay ]];then
         printf '%s\n' 'kernel.tp_printk = 1' 'uke.vm_listener = "isolated-ssd"' >>args
     fi
-    if [[ $test == discover && $ufs_test == 1 ]];then
-        uuid=$(sfdisk --sector-size "$unit" --part-uuid lu4.raw 1)
+    if [[ $test == wrong-slot ]];then
+        sed -i 's/^androidboot.slot_suffix = "_b"$/androidboot.slot_suffix = "_a"/' args
+    elif [[ $test == discover && $ufs_test == 1 ]];then
+        uuid=$(jq -er --arg boot "boot_$slot" '.partitiontable.partitions[]|select(.name==$boot)|.uuid' lu4.raw.table)
         printf 'androidboot.boot_part_uuid = "%s"\n' "${uuid,,}" >>args
         vm_avb_args "$test"
     elif [[ $test == discover ]];then
@@ -591,9 +597,16 @@ CONFIG
     fi
     sha256sum --quiet -c disk.sha256
     tr -d '\r' <"$logs/$test.log" >normalized
+    if [[ $test == wrong-slot ]];then
+        grep -Fxq 'vm-init: archive refused: guest vbmeta_system slot mismatch' normalized
+        if grep -Eq 'executing /init|init: init first stage started!' normalized;then exit 1;fi
+        echo 'PASS stale slot A bootconfig refused before Android init'
+        continue
+    fi
     grep -Fxq "vm-init: kernel $release, executing /init as PID 1" normalized
     if (( ufs_test ));then
         grep -Fxq 'vm-init: Fedora and persist writes refused, userdata and LU writable' normalized
+        grep -Fxq "vm-init: verified UFS vbmeta_system_$slot" normalized
         grep -Fxq 'vm-init: switched to verified Android archive on tmpfs' normalized
     fi
     grep -Fq 'init: init first stage started!' normalized
@@ -611,7 +624,7 @@ CONFIG
         if (( ufs_test ));then
             controller=$(sed -nE 's@^.*init: Boot device ([a-f0-9]+\.pcie)/pci[^ ]+:4 found via partition UUID.*@\1@p' normalized)
             [[ $controller =~ ^[a-f0-9]+\.pcie$ ]]
-            [[ $(sed -n 's/^.*partition(s) not found after polling timeout: //p' normalized) == 'metadata, super, vbmeta_system_a' ]]
+            [[ $(sed -n 's/^.*partition(s) not found after polling timeout: //p' normalized) == "metadata, super, vbmeta_system_$slot" ]]
             grep -Fq 'Failed to create devices required for first stage mount' normalized
             if grep -Fq "Switching root to '/system'" normalized;then exit 1;fi
             echo 'PASS boot UUID alone cannot reach the second UFS logical unit'
@@ -657,8 +670,8 @@ CONFIG
                     if [[ -n $vendor_shell ]];then loader=vendor.modprobe;fi
                     bash "$repo/tests/boot-dispatch/android17-penguin-modprobe.sh" "$loader" dlkm/modules.load "$logs/$test.log"
                     # Android can report mount_all success after a failed mount.
-                    for mount in persist,/mnt/vendor/persist,ext4 modem_a,/vendor/firmware_mnt,vfat \
-                                 dsp_a,/vendor/dsp,ext4 bluetooth_a,/vendor/bt_firmware,vfat \
+                    for mount in persist,/mnt/vendor/persist,ext4 "modem_$slot,/vendor/firmware_mnt,vfat" \
+                                 "dsp_$slot,/vendor/dsp,ext4" "bluetooth_$slot,/vendor/bt_firmware,vfat" \
                                  qmcs,/mnt/vendor/qmcs,vfat spunvm,/mnt/vendor/spunvm,vfat;do
                         IFS=, read -r name target type <<<"$mount"
                         pattern="__mount(source=/dev/block/bootdevice/by-name/$name,target=$target,type=$type)"

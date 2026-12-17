@@ -311,12 +311,13 @@ and rejection of an invalid boot digest. It does not test graphical login,
 encrypted userdata or the board-specific HALs.
 
 To exercise slot B, insert `--slot-b` before `--framework` and choose
-a fresh log directory. This virtio case needs lpdump. It creates a
+a fresh log directory. Both slot B variants need lpdump. The
+framework-only virtio case creates a
 10.5 GiB sparse super partition and two pairs of 128 KiB vbmeta
 partitions. It applies the pinned Xiaomi group limit of 8,317,304,832
 bytes, leaves the A partitions empty and requires all seven B mappings.
-The partition sizes describe the test fixture. The UFS storage and
-Boot Control tests below use slot A.
+The partition sizes describe the test fixture. The storage test on
+virtio alone uses slot A.
 
 For a separate storage test, add `--storage "$UKE_REFERENCE"` directly
 after `--framework "$PRODUCT_OUT"`. Provide the private services and
@@ -359,8 +360,8 @@ with the target libsodium and zlib development files.
     -lsodium -lz -o "$VM_LAUNCHER"
 ```
 
-The launcher reads the manifest, checks the kernel release and UFS
-vbmeta_system_a, verifies the archive, extracts it to tmpfs with the
+The launcher reads the manifest, checks the kernel release and the
+selected UFS vbmeta_system partition, verifies the archive, extracts it to tmpfs with the
 Senemos adapter code and starts Android there. The guest uses temporary
 AVB keys and a test entry point. It does not exercise systemd or the
 tablet's bootloader.
@@ -379,7 +380,11 @@ requests read-only protection on the Fedora and persist partitions.
 These kernel flags are scoped to the current boot. They do not protect
 against privileged changes to the flags or writes through a whole disk.
 
-The guest first checks the failure when a boot UUID selects only LU 4.
+The split UFS test defaults to slot A. For slot B, use `--slot-b`
+before `--framework` and rebuild the launcher with the command above.
+This variant puts the B chain on LU 0 and LU 4, leaves the A vbmeta
+partitions blank and rejects a stale A slot selection before loading
+Android. Both tests check the failure when a boot UUID selects only LU 4.
 With the discovered controller it requires six individual vendor mounts,
 Boot Control registration and a checkpoint request for an unconfirmed
 slot. The modem, DSP, Bluetooth, persist, qmcs and spunvm filesystems
