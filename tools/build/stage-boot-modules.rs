@@ -276,7 +276,7 @@ fn install_modules(
     )
 }
 
-fn first_stage(args: &[OsString]) -> Result<()> {
+fn first_stage(args: &[OsString], wrapped_keys: bool) -> Result<()> {
     let [tree, checker, modules, inventory, certificate, manifest, load, output_path] = args else {
         return Err("Expected eight first-stage module arguments".into());
     };
@@ -325,6 +325,27 @@ fn first_stage(args: &[OsString]) -> Result<()> {
     let target = ramdisk.join("lib/modules").join(release);
     fs::create_dir_all(&target)?;
     list_metadata(&modules, &target, &selected)?;
+    if wrapped_keys {
+        // libmodprobe reads this directory independently of Fedora's
+        // dracut configuration. The UFS driver probes ICE during load.
+        let [_, ice, ufs] = UFS;
+        let position = |name: &str| selected.iter().position(|path| path == name);
+        if !matches!((position(ice), position(ufs)), (Some(i), Some(u)) if i < u) {
+            return Err("Expected Qualcomm ICE before UFS in modules.load".into());
+        }
+        let deps = fs::read_to_string(target.join("modules.dep"))?;
+        if !deps.lines().any(|line| {
+            line.split_once(':').is_some_and(|(path, rest)| {
+                path == raw(ufs) && rest.split_ascii_whitespace().any(|dep| dep == raw(ice))
+            })
+        }) {
+            return Err("Missing UFS dependency on Qualcomm ICE".into());
+        }
+        fs::write(
+            target.join("modules.options"),
+            "options qcom_ice use_wrapped_keys=1\n",
+        )?;
+    }
     install_modules(
         &tree,
         &checker,
@@ -428,16 +449,19 @@ fn rescue_modules(args: &[OsString]) -> Result<()> {
     )?;
     let checker = tree.join("native-profile/tests/kernel-module-signatures-contract.sh");
     let verified = work.0.join("verified");
-    first_stage(&[
-        tree.into(),
-        checker.into(),
-        modules.clone().into(),
-        inventory.into(),
-        certificate.into(),
-        manifest.into(),
-        load.into(),
-        verified.clone().into(),
-    ])?;
+    first_stage(
+        &[
+            tree.into(),
+            checker.into(),
+            modules.clone().into(),
+            inventory.into(),
+            certificate.into(),
+            manifest.into(),
+            load.into(),
+            verified.clone().into(),
+        ],
+        false,
+    )?;
     let verified = verified.join("ramdisk/lib/modules").join(release);
     for path in DM {
         let mut unpack = command("zstd")
@@ -533,7 +557,10 @@ fn rescue_modules(args: &[OsString]) -> Result<()> {
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.split_first() {
-        Some((mode, args)) if mode == "first-stage" && args.len() == 8 => first_stage(args),
+        Some((mode, args)) if mode == "first-stage" && args.len() == 8 => first_stage(args, false),
+        Some((mode, args)) if mode == "first-stage-wrapped" && args.len() == 8 => {
+            first_stage(args, true)
+        }
         Some((mode, args))
             if mode == "rescue"
                 && (args.len() == 6 || (args.len() == 7 && args[6] == "--axion-rescue")) =>
@@ -541,7 +568,7 @@ fn main() -> ExitCode {
             rescue_modules(args)
         }
         _ => {
-            eprintln!("Usage: stage-boot-modules first-stage|rescue ARGS...");
+            eprintln!("Usage: stage-boot-modules first-stage|first-stage-wrapped|rescue ARGS...");
             return ExitCode::from(2);
         }
     };

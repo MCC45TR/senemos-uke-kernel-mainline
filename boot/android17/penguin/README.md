@@ -144,6 +144,36 @@ development builds can share a release string. The payload-only form
 creates no handoff manifest or boot image. Never flash this archive.
 The regression test uses temporary keys in tmpfs and requires avbtool.
 
+## First stage from a signed Senemos core
+
+Use the development PC and a signed ARM64 Dev core RPM. Supply an RPM
+database that trusts the intended signer and independently verified
+SHA-256 values for the RPM and the PenguinOS Android 17 ramdisk init.
+The prepared kernel tree must include the module signature checker in
+`native-profile/tests` and the upstream signature decoder in `scripts`.
+Use the generator, inspector and reviewed fstab from the previous
+section. Keep at least 3 GiB available on the output filesystem.
+
+```bash
+inputs=("$RPMDB" "$CORE_RPM" "$CORE_SHA256" "$LINUX_SOURCE" \
+        "$GEN_INIT_CPIO" "$INSPECTOR" "$PRODUCT_OUT/ramdisk/init" \
+        "$INIT_SHA256" "$fstab")
+boot/android17/penguin/core-first-stage.sh --inspect "${inputs[@]}" "$REPORT_DIR"
+tests/boot-dispatch/android17-penguin-core.sh "${inputs[@]}"
+```
+
+Inspection assembles the archive in temporary storage and retains
+the receipt and inventories. Check `missing_android_config` in
+`android-ramdisk.json`. The builder verifies the 35 early modules,
+requires the ICE dependency before UFS and compares the embedded
+wrapped-key option with the Fedora boot configuration.
+
+For a matching kernel, omit `--inspect` and use a fresh output directory
+to retain the compressed payload. It still requires a matching signed
+Android image set, verified AVB handoff and shared initramfs composition.
+Never flash a standalone ramdisk. The command leaves the RPM and
+installed boot entries unchanged.
+
 ## Local system and vendor module images
 
 Use the same development output, verified module tree and raw system
