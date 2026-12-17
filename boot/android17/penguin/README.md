@@ -360,6 +360,40 @@ establish KeyMint functionality or start Android. The output is for VM
 tests only. QEMU bypasses the tablet bootloader, and a failure before
 PID 1 starts can still require a manual reset.
 
+### Reading the previous startup after a Fedora return
+
+Run the two-boot check on the PC with the isolated xHCI emulator and a
+trusted, read-only 20 GiB Fedora fixture. The fixture uses 4 KiB sectors
+and a 7 GiB ext4 partition at 12 GiB. Pin the SHA-256 of that partition
+and the RAM container separately. Use a private, reflink-capable filesystem
+with at least 48 GiB free. Supply the trusted key database and core RPM
+from the shared PenguinOS build.
+
+```bash
+tests="$SENEMOS/tests/boot-dispatch"
+bash "$tests/android17-penguin-ram-log-test.sh"
+QEMU_SYSTEM_AARCH64="$UKE_XHCI_QEMU" bash "$tests/android17-penguin-return.sh" \
+    "$RAM_RESULTS" "$RAM_SHA" "$RPMDB" "$CORE_RPM" "$CORE_SHA" \
+    "$FEDORA_FIXTURE" "$LINUX_SHA" "$NEW_LOGS"
+```
+
+The first VM has no disk. The second uses the same memory file and a
+temporary disk with separate Linux and Android partitions. The test
+requests Android by default but deliberately leaves the Android images
+empty. It requires an Android probe followed by the Fedora root guard.
+The guest must archive the tagged missing-provider result in both the
+pstore file and the journal. Only a routing trace and digests are kept.
+This cannot establish that tablet firmware preserves RAM across resets.
+
+After a separately authorized physical trial, use the fresh tag and the
+same SSH helper as the USB observer. The command reads the current boot's
+systemd-pstore journal on the tablet and returns only a recognized result.
+It never requests a reboot. A missing record leaves the outcome unknown.
+
+```bash
+bash "$tests/android17-penguin-ram-log.sh" --fedora "$RAM_RESULTS/tag" "$SSH_HELPER"
+```
+
 ## Android userspace
 
 Start with a dedicated clean checkout of the
