@@ -602,6 +602,20 @@ Android image set, verified AVB handoff and shared initramfs composition.
 Never flash a standalone ramdisk. The command leaves the RPM and
 installed boot entries unchanged.
 
+For a shared core that already embeds PenguinOS, check the QTEE driver
+in the linked boot image on the development PC.
+
+```bash
+tests/boot-dispatch/android17-penguin-qtee-linked.sh \
+    "$RPMDB" "$CORE_RPM" "$CORE_SHA256" "$LINUX_SOURCE"
+```
+
+The check reads the nested Android archive, compares the module with
+the signed RPM, checks the platform alias and kernel release, and
+verifies the signature against the core's module certificate. It also
+rejects a modified module body. Binding to the tablet's TEE and starting
+Android security services require separate runtime tests.
+
 To include the system and display modules from the same signed core,
 provide the PenguinOS product directory with its raw system.img and
 trusted framework.sha256. Install e2fsprogs and e2fsdroid on the PC.
