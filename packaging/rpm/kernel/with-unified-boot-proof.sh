@@ -77,8 +77,10 @@ applied=false
 restore() {
     local status=$? failed=false
     trap - EXIT
-    if ! mv -T -- "$scratch/parent.sh" "$builder"; then failed=true; fi
-    if ! mv -T -- "$scratch/parent-check.sh" "$checker"; then failed=true; fi
+    if [[ -z $source_command ]]; then
+        if ! mv -T -- "$scratch/parent.sh" "$builder"; then failed=true; fi
+        if ! mv -T -- "$scratch/parent-check.sh" "$checker"; then failed=true; fi
+    fi
     if [[ -f $scratch/parent-selector.h ]] && ! mv -T -- "$scratch/parent-selector.h" "$selector"; then
         failed=true
     fi
