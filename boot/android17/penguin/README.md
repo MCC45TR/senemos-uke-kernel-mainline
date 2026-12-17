@@ -821,6 +821,37 @@ space figure excludes any estimate of OTA snapshot requirements.
 No output image is retained. Real installation still requires the
 live allocation map, AVB chain, rollback checks and separate OS data.
 
+### Build a shared A/B super image for offline testing
+
+Use the matching shared logical and shared v4 directories for each
+slot. Each pin is the previously recorded SHA-256 of that directory's
+`SHA256SUMS`. Keep the inputs and the new output on the same
+reflink-capable filesystem with at least 40 GiB free. The PC needs
+avbtool, lpmake, lpdump, lpunpack and simg2img.
+
+```bash
+boot/android17/penguin/shared-super.sh "$GEOMETRY" \
+    "$A_LOGICAL" "$A_LOGICAL_PIN" "$A_V4" "$A_V4_PIN" \
+    "$B_LOGICAL" "$B_LOGICAL_PIN" "$B_V4" "$B_V4_PIN" "$NEW_DIRECTORY"
+(cd "$NEW_DIRECTORY" && sha256sum --strict -c SHA256SUMS)
+```
+
+The builder checks both boot and module sets, creates the complete
+sparse `super.img`, expands it in temporary storage and compares all
+fourteen extracted images with their sources. The output includes the
+logical hashes, partition map and both slot identities. The tail size
+does not establish space for virtual A/B snapshots. For a disposable
+round trip with one build, run the following test.
+
+```bash
+tests/boot-dispatch/android17-penguin-shared-super.sh "$GEOMETRY" \
+    "$A_LOGICAL" "$A_LOGICAL_PIN" "$A_V4" "$A_V4_PIN"
+```
+
+Keep this whole-device super image off the tablet. It replaces both
+groups and carries no root AVB authorization. It cannot migrate Fedora
+from userdata or provision the selector state partition.
+
 ## Local system and vendor module images
 
 Use the same development output, verified module tree and raw system
