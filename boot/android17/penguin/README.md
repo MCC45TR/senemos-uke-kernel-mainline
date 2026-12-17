@@ -928,6 +928,45 @@ Keep this whole-device super image off the tablet. It replaces both
 groups and carries no root AVB authorization. It cannot migrate Fedora
 from userdata or provision the selector state partition.
 
+### Review the shared root for one slot
+
+On the PC, start with the measured recovery directory for this slot,
+the corresponding shared v4 and logical inputs, and the sparse A/B
+super directory. SUPER_PIN and MEASUREMENT_PIN are the independently
+reviewed SHA-256 values of the two SHA256SUMS files. Use a private
+filesystem with at least 40 GiB free, avbtool, fec, simg2img, lpdump,
+lpunpack and OpenSSL. The public root key must be RSA-4096. Supply
+positive rollback indexes from the signing policy. The child index
+must match the signed framework.
+
+```bash
+inputs=("$SUPER" "$SUPER_PIN" "$GEOMETRY" "$SLOT" "$V4" "$LOGICAL"
+        "$MEASURED_RECOVERY" "$MEASUREMENT_PIN" "$ROOT_PUBLIC"
+        "$ROOT_INDEX" "$CHILD_INDEX")
+boot/android17/penguin/sign-shared.sh "${inputs[@]}" "$REQUEST_DIR"
+# After independent review of request.txt, repeat with the signing helper.
+boot/android17/penguin/sign-shared.sh "${inputs[@]}" \
+    "$REVIEWED_SHA256" "$HELPER" "$SIGNED_DIR"
+(cd "$SIGNED_DIR" && sha256sum --strict -c SHA256SUMS)
+```
+
+The request binds the selected slot to the exact super, its extracted
+logical partitions, the measured recovery, boot images, keys and
+indexes. Keep the helper and private key outside the checkout. For an
+isolated test with a throwaway key and a native PC dispatcher, run
+
+```bash
+TMPDIR="$PRIVATE_WORK" tests/boot-dispatch/android17-penguin-shared-sign.sh \
+    "$SUPER" "$SUPER_PIN" "$GEOMETRY" "$SLOT" "$V4" "$LOGICAL" \
+    "$MEASURED_RECOVERY" "$MEASUREMENT_PIN" "$DISPATCHER"
+```
+
+The shared offline profile uses one vbmeta_system chain at location 1.
+Verify the actual bootloader chain, key trust and rollback policy
+independently for each device. The result remains an offline artifact
+with no flash authorization. Preserve both Fedora rollback paths and
+keep Android storage separate.
+
 ### Rehearse replacement and restoration of a Fedora super copy
 
 For a Uke layout with the three original logical volumes
