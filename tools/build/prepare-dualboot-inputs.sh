@@ -97,7 +97,13 @@ git -C "$layer" apply --whitespace=error-all "$tmp/branch/kernel/patches/boot/uk
 cat "$fragment" >> "$layer/axion.config"
 (
     cd "$layer"
-    for file in axion.config axion-config.sh;do
+    # The pinned 7.3.8 overlay added an ICE check only to systemd.
+    # The common dispatcher now checks the same queue on both paths.
+    # Omit that one hunk from this derived copy of the verified layer.
+    grep -Fxq '@@ -777,6 +780,9 @@' shared.patch
+    grep -Fq '+    axion::require_ice(partitions[1].disk,' shared.patch
+    sed -i '/^@@ -777,6 +780,9 @@$/,+9d' shared.patch
+    for file in axion.config axion-config.sh shared.patch;do
         sed -i "s/^.*  $file\$/$(sha256sum "$file")/" SHA256SUMS
     done
     sha256sum --strict --quiet -c SHA256SUMS
@@ -111,6 +117,10 @@ mkdir overlay
 tar -xJpf "result/$layer.tar.xz" -C overlay
 diff -qr "$layer" "overlay/$layer"
 bash "overlay/$layer/stage.sh" proof check
+dispatcher=check/boot/initramfs/uke-boot-dispatch.cpp
+grep -Fq 'check_android_crypto(partitions[1]);' "$dispatcher"
+[[ $(grep -Fc 'check_android_layout(partitions);' "$dispatcher") == 4 ]]
+if grep -Fq 'axion::require_ice(' "$dispatcher";then exit 1;fi
 tail -n 4 proof/boot/image/axion.config | cmp - "$fragment"
 # The two child settings disappear entirely when projecting the original
 # disabled interface. Ensure they do not leave synthetic "not set" lines.
