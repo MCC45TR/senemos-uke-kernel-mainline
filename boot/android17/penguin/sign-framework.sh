@@ -10,6 +10,7 @@ umask 077
 }
 here=$(cd "$(dirname "$0")" && pwd)
 source "$here/../../image/axion-avb-signatures.sh"
+source "$here/verity.sh"
 product=$(realpath -e "$1")
 pin=$2
 key=$4
@@ -66,6 +67,7 @@ for part in "${parts[@]}";do
         END {if(flags!=2 || trees!=1 || names!=1 || hashes!=1)exit 1}' info || fail descriptors
     grep -Fxq "    Prop: com.android.build.$part.os_version -> '17'" info || fail version
     avbtool verify_image --image "$img" >"$part.log" || fail hashtree
+    penguin_check_fec "$img"
     descriptors+=(--include_descriptors_from_image "$img")
 done
 debugfs -R 'cat /system/build.prop' system.img >props 2>debugfs.log

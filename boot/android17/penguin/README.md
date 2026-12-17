@@ -200,8 +200,11 @@ from the signing policy. Supply a positive rollback index qualified
 against the device and release history. Do not infer it from a test
 build. Keep the private key with the signer.
 
-The helper needs avbtool, OpenSSL, debugfs and jq. Allow space for
-private copies of the three raw images plus 2 GiB free. Use a fresh
+The helper needs avbtool, OpenSSL, debugfs, jq and Android's host fec
+tool from system/extras/verity/fec. It checks each SHA-256 tree and
+recomputes the two-root parity before invoking the signer. Allow space
+for private copies of the three raw images plus the size of the largest
+image and 2 GiB free. Use a fresh
 output directory under a trusted parent.
 
 ```bash
@@ -292,8 +295,10 @@ tests/boot-dispatch/android17-penguin-dlkm.sh "$SENEMOS_OUTPUT" \
 Keep each image with its modules.load, receipt and SHA256SUMS in a
 separate directory. The system image must link /system/lib/modules to
 /system_dlkm/lib/modules. Neither raw development filesystem has an
-AVB footer. Never flash these files. The framework guest adds temporary
-hash trees and binds both images to the test root.
+AVB footer. Never flash these files. The framework guest uses avbtool
+and the Android host fec tool on PATH to append SHA-256 hash trees and
+two-root parity to disposable copies. It verifies the original ext4
+bytes and the parity and binds both descriptors to the test root.
 
 ## ARM64 first-stage guest
 

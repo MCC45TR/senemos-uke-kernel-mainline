@@ -315,25 +315,24 @@ make_vm_chain() {
             if [[ $part == vendor && $graphics_test == 1 && -n $tee_overlay ]]; then fs_mb=48; fi
             if [[ ${1:-} == --penguin-framework && $part == vendor && -n ${graphics_out:-} ]];then fs_mb=96;fi
             if [[ ${1:-} == --penguin-framework && ( $part == system_dlkm || $part == vendor_dlkm ) ]];then
-                fs_mb=16
                 local pack=dlkm
                 local -a flags=()
                 if [[ $part == system_dlkm ]];then pack=system-dlkm;flags=(--system);fi
                 bash "$repo/boot/android17/penguin/vendor-dlkm.sh" "${flags[@]}" "$dev" "$modules" "$penguin_images" "$pack"
                 cp -r "$pack" "$logs/"
-                cp "$pack/$part.img" "$part.img"
-                chmod 0600 "$part.img"
-                [[ $(stat -c%s "$part.img") == $((fs_mb*1048576)) ]]
+                source "$repo/boot/android17/penguin/verity.sh"
+                penguin_dlkm_footer "$part" "$pack/$part.img"
+                avbtool info_image --image "$part.img" >"$logs/$part.info"
             else
                 truncate -s "${fs_mb}M" "$part.img"
                 mkfs.ext4 -qF -b 4096 -E no_copy_xattrs -d "$part.fs" "$part.img"
                 if [[ $mode == --policy || $mode == --services || ${1:-} == --penguin-framework ]]; then label_fixture "$part"; fi
+                if [[ ${1:-} == --penguin-framework && $part == vendor && -n ${vendor_shell:-} ]];then
+                    bash "$repo/boot/android17/penguin/display-firmware.sh" image "$part.img"
+                fi
+                avbtool add_hashtree_footer --image "$part.img" --partition_name "$part" \
+                    --partition_size "$(((fs_mb+4)*1048576))" --hash_algorithm sha256 --do_not_generate_fec
             fi
-            if [[ ${1:-} == --penguin-framework && $part == vendor && -n ${vendor_shell:-} ]];then
-                bash "$repo/boot/android17/penguin/display-firmware.sh" image "$part.img"
-            fi
-            avbtool add_hashtree_footer --image "$part.img" --partition_name "$part" \
-                --partition_size "$(((fs_mb+4)*1048576))" --hash_algorithm sha256 --do_not_generate_fec
         fi
         case $part in
             system|system_ext|product) child+=(--include_descriptors_from_image "$part.img");;

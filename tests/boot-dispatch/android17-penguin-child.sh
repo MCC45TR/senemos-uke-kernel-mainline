@@ -79,3 +79,13 @@ grep -Fxq 'PenguinOS child refused at images' failure
 reject modified "$(digest modified/framework.sha256)" "$key" 1 changed-tree
 grep -Fxq 'PenguinOS child refused at hashtree' failure
 echo 'PASS wrong receipt, key, index, overwrite, image and hash-tree refusal before signing'
+cp --reflink=auto --sparse=always "$product/product.img" modified/product.img
+offset=$(avbtool info_image --image modified/product.img |awk '/FEC offset:/ {print $3}')
+[[ $offset =~ ^[1-9][0-9]*$ ]]
+byte=$(od -An -tu1 -j"$offset" -N1 modified/product.img)
+printf '%b' "\\$(printf '%03o' "$((byte ^ 1))")" |
+    dd of=modified/product.img bs=1 seek="$offset" conv=notrunc status=none
+(cd modified;sha256sum system.img system_ext.img product.img >framework.sha256)
+reject modified "$(digest modified/framework.sha256)" "$key" 1 changed-fec
+grep -Fxq 'FEC mismatch in product.img' failure
+echo 'PASS modified parity rejected before signing'
