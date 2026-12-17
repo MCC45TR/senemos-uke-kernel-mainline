@@ -5,8 +5,10 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
+variant=packaged
+if [[ ${1:-} == --source ]];then variant=source;shift;fi
 [[ $# == 7 && $EUID != 0 && $(uname -m) == x86_64 && $3 =~ ^[a-f0-9]{64}$ && $6 =~ ^[a-f0-9]{64}$ ]] || {
-    echo "Usage: $0 RPMDB CORE CORE_SHA DEV_KERNEL MODULE_TREE SENEMOS_TXT_SHA GEN_INIT_CPIO" >&2
+    echo "Usage: $0 [--source] RPMDB CORE CORE_SHA DEV_KERNEL MODULE_TREE SENEMOS_TXT_SHA GEN_INIT_CPIO" >&2
     exit 2
 }
 test=$(dirname "$(realpath -e "$0")")
@@ -57,7 +59,14 @@ gzip -dc froot/initramfs.cpio.gz | (cd files;cpio -id --quiet --no-absolute-file
     usr/libexec/uke-boot-selector usr/lib/ld-linux-aarch64.so.1 'usr/lib64/libgcc_s*.so.1' \
     'usr/lib64/libstdc++.so.6*' usr/lib64/libm.so.6 usr/lib64/libc.so.6)
 cmp "$mod/uke-boot-selector" files/usr/libexec/uke-boot-selector
-sha256sum files/usr/libexec/uke-boot-selector
+if [[ $variant == source ]];then
+    clang++ --target=aarch64-linux-gnu --sysroot="$sdk" --gcc-install-dir="${gcc[0]}" -fuse-ld=lld \
+        -std=c++17 -O2 -Wall -Wextra -Werror "$test/../../boot/image/boot-selector/main.cpp" -o selector
+else
+    cp files/usr/libexec/uke-boot-selector selector
+fi
+echo "Testing $variant selector"
+sha256sum selector
 clang++ --target=aarch64-linux-gnu --sysroot="$sdk" --gcc-install-dir="${gcc[0]}" -fuse-ld=lld \
     -static -std=c++20 -Wall -Wextra -Werror -Os "$test/android17-penguin-menu.cpp" -o init
 cat >items <<'LIST'
@@ -68,7 +77,7 @@ dir /proc 0755 0 0
 dir /lib 0755 0 0
 dir /lib64 0755 0 0
 file /init init 0755 0 0
-file /selector files/usr/libexec/uke-boot-selector 0755 0 0
+file /selector selector 0755 0 0
 file /uinput.ko uinput.ko 0644 0 0
 file /lib/ld-linux-aarch64.so.1 files/usr/lib/ld-linux-aarch64.so.1 0755 0 0
 LIST
@@ -169,9 +178,11 @@ MENU_PASS missing-android default automatic fedora
 MENU_PASS both volume power fedora
 MENU_PASS both default power android
 MENU_PASS both default automatic android
+MENU_PASS touch android
+MENU_PASS touch fedora
 MENU_PASS armed once android
 MENU_PASS once default automatic android
 MENU_PASS returned default automatic fedora
 ROUTES
 grep -aE '^MENU_PASS ' events|diff -u expected -
-echo 'PASS packaged menu, one-shot Android selection and return to Fedora preference on a new VM boot'
+echo "PASS $variant menu, touch, one-shot Android selection and return to Fedora preference on a new VM boot"

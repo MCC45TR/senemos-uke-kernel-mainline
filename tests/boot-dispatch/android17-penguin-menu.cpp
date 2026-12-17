@@ -112,6 +112,94 @@ void exercise(int keys, volatile unsigned *pixels, bool both, bool move, bool co
                 both ? "both" : "missing-android",
                 move ? "volume" : "default", confirm ? "power" : "automatic", route);
 }
+// Expose only a virtual Type B panel on the disposable guest. uinput has
+// no SPI parent, so model the single driver link only in the VM's sysfs.
+int create_panel() {
+    constexpr char label[] = "POCO Pad X1 Touchscreen";
+    int fd = open("/dev/uinput", O_WRONLY | O_CLOEXEC);
+    check(fd>=0 && !ioctl(fd,UI_SET_EVBIT,EV_ABS) &&
+          !ioctl(fd,UI_SET_PROPBIT,INPUT_PROP_DIRECT),"panel properties");
+    auto axis = [fd](unsigned short code, int high) {
+        uinput_abs_setup def{};
+        def.code=code;
+        def.absinfo.maximum=high;
+        check(!ioctl(fd,UI_SET_ABSBIT,code) && !ioctl(fd,UI_ABS_SETUP,&def),"panel axis");
+    };
+    axis(ABS_MT_SLOT,9);
+    axis(ABS_MT_TRACKING_ID,65535);
+    axis(ABS_MT_POSITION_X,31999);
+    axis(ABS_MT_POSITION_Y,21359);
+    uinput_setup setup{};
+    setup.id.bustype=BUS_SPI;
+    strcpy(setup.name,label);
+    check(!ioctl(fd,UI_DEV_SETUP,&setup) && !ioctl(fd,UI_DEV_CREATE),"panel create");
+    check(!mount("tmpfs","/sys/class/input","tmpfs",0,"size=65536"),"panel fixture");
+    for (unsigned i=0; i<64; ++i) {
+        char path[96], name[128]{};
+        snprintf(path,sizeof path,"/dev/input/event%u",i);
+        int dev=open(path,O_RDONLY|O_NONBLOCK);
+        if (dev<0) continue;
+        const int n=ioctl(dev,EVIOCGNAME(sizeof name),name);
+        close(dev);
+        if (n<=0 || strcmp(name,label)) continue;
+        snprintf(path,sizeof path,"/sys/class/input/event%u",i);
+        check(!mkdir(path,0755) && !chdir(path) && !mkdir("device",0755) &&
+              !mkdir("device/device",0755) && !mkdir("nt36532-uke-touch",0755) &&
+              !symlink("../../nt36532-uke-touch","device/device/driver") && !chdir("/"),"panel parent");
+        return fd;
+    }
+    fail("no panel node");
+}
+void contact(int fd, int slot, int id, int x, int y) {
+    emit(fd,EV_ABS,ABS_MT_SLOT,slot);
+    if (id>=-1) emit(fd,EV_ABS,ABS_MT_TRACKING_ID,id);
+    if (id!=-1) {
+        emit(fd,EV_ABS,ABS_MT_POSITION_X,x);
+        emit(fd,EV_ABS,ABS_MT_POSITION_Y,y);
+    }
+    emit(fd,EV_SYN,SYN_REPORT,0);
+}
+void touch_route(int panel, int keys, volatile unsigned *pixels, bool retry) {
+    int channel[2];
+    check(!pipe2(channel,O_CLOEXEC),"touch pipe");
+    pid_t child=fork();
+    check(child>=0,"touch fork");
+    if (!child) {
+        if (dup2(channel[1],STDOUT_FILENO)<0) _exit(126);
+        execl("/selector","uke-boot-selector","route-registered",uuid,
+              "1","1","0",static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    close(channel[1]);
+    visible(pixels,true);
+    if (retry) {
+        // Swipe across the rows. The next tap reuses the last coordinates
+        // so Linux may omit both unchanged position events from its frame.
+        contact(panel,0,1,16000,10680);
+        contact(panel,0,-2,16000,9280);
+        contact(panel,0,-1,0,0);
+        usleep(150000);
+        visible(pixels,true);
+        contact(panel,0,2,16000,9280);
+    } else {
+        tap(keys,KEY_VOLUMEDOWN);
+        visible(pixels,false);
+        contact(panel,1,3,15980,10690);
+    }
+    usleep(120000);
+    visible(pixels,retry);
+    contact(panel,retry?0:1,-1,0,0);
+    int status;
+    check(waitpid(child,&status,0)==child && WIFEXITED(status) && !WEXITSTATUS(status),"touch exit");
+    char route[32]{};
+    const auto n=read(channel[0],route,sizeof route);
+    close(channel[0]);
+    const char *target=retry?"fedora\n":"android\n";
+    check(n==static_cast<ssize_t>(strlen(target)) && !memcmp(route,target,n),
+          retry?"touch retry after swipe":"touch Android");
+    std::printf("MENU_PASS touch %s",route);
+}
+
 } // namespace
 
 int main() {
@@ -158,6 +246,12 @@ int main() {
         exercise(keys,pixels,true,true,true);
         exercise(keys,pixels,true,false,true);
         exercise(keys,pixels,true,false,false);
+        {
+            int panel=create_panel();
+            touch_route(panel,keys,pixels,false);
+            touch_route(panel,keys,pixels,true);
+            close(panel);
+        }
         break;
     case '1':
         // Only synthetic identifiers on the disposable 8 MiB guest disk.

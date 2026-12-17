@@ -4,6 +4,7 @@
 #include "state.hpp"
 #include "screen.hpp"
 
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <fcntl.h>
@@ -49,23 +50,26 @@ public:
             if (value >= 0) {
                 if (contacts_ || releasing_) cancelled_ = true;
                 contacts_ |= mask;
-                x_ = y_ = -1;
+                active_ = unsigned(slot_);
             } else {
                 contacts_ &= ~mask;
                 releasing_ = !contacts_;
             }
         }
         if (type == EV_ABS && (contacts_ & mask)) {
-            if (code == ABS_MT_POSITION_X) x_ = value;
-            if (code == ABS_MT_POSITION_Y) y_ = value;
+            auto &position = positions_[unsigned(slot_)];
+            if (code == ABS_MT_POSITION_X) position.x = value;
+            if (code == ABS_MT_POSITION_Y) position.y = value;
         }
         if (type != EV_SYN || code != SYN_REPORT) return Target::none;
         if ((contacts_ || releasing_) && !cancelled_) {
-            if (x_ < 0 || y_ < 0 || unsigned(x_) >= columns_ || unsigned(y_) >= rows_) {
+            const auto &position = positions_[active_];
+            if (position.x < 0 || position.y < 0 ||
+                unsigned(position.x) >= columns_ || unsigned(position.y) >= rows_) {
                 cancelled_ = true;
             } else {
-                auto x = static_cast<unsigned>(std::uint64_t(x_) * panel_.width / columns_);
-                auto y = static_cast<unsigned>(std::uint64_t(y_) * panel_.height / rows_);
+                auto x = static_cast<unsigned>(std::uint64_t(position.x) * panel_.width / columns_);
+                auto y = static_cast<unsigned>(std::uint64_t(position.y) * panel_.height / rows_);
                 const auto target = panel_.hit(x, y);
                 if (pressed_ == Target::none && !releasing_) pressed_ = target;
                 if (target == Target::none || pressed_ != target) cancelled_ = true;
@@ -83,7 +87,12 @@ public:
 private:
     MenuGeometry panel_;
     unsigned columns_, rows_;
-    int slot_, x_ = -1, y_ = -1;
+    int slot_;
+    // Type B reports only changed axes, even after a tracking ID changes.
+    // Retain only coordinates observed on this slot during this menu.
+    struct Position { int x = -1, y = -1; };
+    std::array<Position, 32> positions_{};
+    unsigned active_ = 0;
     std::uint32_t contacts_ = 0;
     Target pressed_ = Target::none;
     bool releasing_ = false, cancelled_ = false, disabled_ = false;

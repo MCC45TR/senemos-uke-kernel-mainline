@@ -404,12 +404,18 @@ SENEMOS_ARM64_ROOT="$ARM64_SYSROOT" QEMU_SYSTEM_AARCH64="$UKE_QEMU" \
 The test extracts the ARM64 selector and its libraries from the
 shared initramfs. It checks highlighted rows on a 3200 × 2136 virtual
 display, volume and power events, the default timeout and the route
-when Android is unavailable. Three further boots share a disposable
+when Android is unavailable. A virtual Type B panel and a synthetic
+driver link exercise both rows and a tap after a cancelled swipe at
+the same coordinates. Three further boots share a disposable
 8 MiB disk. They request Android once, consume the request and then
 return to the Fedora preference. Only the two settings records, one
 request and one update record may change. The test supplies simulated
 readiness flags and stops at the selected route. It does not start
 either operating system or establish physical input or reset behavior.
+
+For a development run, insert `--source` before the RPM database.
+The guest then uses a freshly cross-compiled selector with the libraries
+from the signed core. Repeat without this option to test a packaged build.
 
 ### Matching a physical RAM test to a Fedora return
 

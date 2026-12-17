@@ -40,6 +40,23 @@ void touch_test() {
     down(other);
     touch.event(EV_ABS, ABS_MT_POSITION_Y, y);
     assert(frame() == Target::none && up() == Target::none);
+    // Retapping the endpoint of a cancelled swipe can yield no axis events.
+    touch.event(EV_ABS, ABS_MT_TRACKING_ID, 6);
+    assert(frame() == Target::none && up() == Target::android);
+    touch.event(EV_ABS, ABS_MT_TRACKING_ID, 7);
+    touch.event(EV_ABS, ABS_MT_POSITION_Y, other);
+    assert(frame() == Target::none && up() == Target::fedora);
+    // An unknown slot must not inherit either coordinate from slot zero.
+    touch.event(EV_ABS, ABS_MT_SLOT, 1);
+    touch.event(EV_ABS, ABS_MT_TRACKING_ID, 8);
+    touch.event(EV_ABS, ABS_MT_POSITION_Y, y);
+    assert(frame() == Target::none && up() == Target::none);
+    touch.event(EV_ABS, ABS_MT_TRACKING_ID, 9);
+    touch.event(EV_ABS, ABS_MT_POSITION_X, x);
+    assert(frame() == Target::none && up() == Target::android);
+    touch.event(EV_ABS, ABS_MT_SLOT, 0);
+    touch.event(EV_ABS, ABS_MT_TRACKING_ID, 10);
+    assert(frame() == Target::none && up() == Target::fedora);
     down(other);
     touch.event(EV_ABS, ABS_MT_POSITION_Y, y);
     assert(up() == Target::none);
