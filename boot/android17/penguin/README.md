@@ -696,6 +696,29 @@ It still needs an authorized root AVB chain, rollback checks, an inactive
 slot allocation and verified storage separation before deployment.
 Never use the standalone super image for this workflow.
 
+### Rehearse a second shared slot
+
+Use two verified shared logical directories and the corresponding
+unified-boot-manifest.json files from the signed cores. Supply the
+previously recorded SHA-256 of each directory's SHA256SUMS and of each
+boot manifest. Both directories must reside on the same reflink-capable
+filesystem. Allow 32 GiB free. The test uses lpmake, lpdump, lpunpack,
+simg2img and xfs_io on the development PC.
+
+```bash
+tests/boot-dispatch/android17-penguin-shared-slots.sh "$GEOMETRY" \
+    "$A_LOGICAL" "$A_SUMS_SHA" "$A_BOOT_JSON" "$A_BOOT_SHA" \
+    "$B_LOGICAL" "$B_SUMS_SHA" "$B_BOOT_JSON" "$B_BOOT_SHA"
+```
+
+The test creates a disposable A-only layout, then adds B without
+relocating A. It checks all three metadata tables and extracts the
+seven partitions from each slot for byte comparison. Supplying the
+same build twice tests capacity and placement only. The trailing
+space figure excludes any estimate of OTA snapshot requirements.
+No output image is retained. Real installation still requires the
+live allocation map, AVB chain, rollback checks and separate OS data.
+
 ## Local system and vendor module images
 
 Use the same development output, verified module tree and raw system
