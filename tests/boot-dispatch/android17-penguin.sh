@@ -20,6 +20,9 @@ diff -qr a b
 release=$(<"$src/kernel.release")
 early=a/first_stage_ramdisk/lib/modules/$release
 late=a/vendor_dlkm/lib/modules/uke-display
+system=a/system_dlkm/lib/modules
+cmp "$here/system.modules" "$system/modules.load"
+[[ $(wc -l <a/modules.verified) == 60 ]]
 printf '%s\n' 'options qcom_ice use_wrapped_keys=1' | cmp - "$early/modules.options"
 [[ ! -s $late/modules.options ]]
 grep '  modules.options$' a/senemos.txt | (cd "$early";sha256sum --strict -c -)
@@ -28,7 +31,7 @@ printf '%s\n' 'options qcom_ice use_wrapped_keys=0' >"$early/modules.options"
 if (cd a;sha256sum --strict --status -c SHA256SUMS);then exit 1;fi
 cp saved.options "$early/modules.options"
 grep -Fxq 'kernel/drivers/media/cec/core/cec.ko: kernel/drivers/media/rc/rc-core.ko' "$late/modules.dep"
-for group in "$early" "$late";do
+for group in "$early" "$system" "$late";do
     awk 'NR==FNR {at[$1]=NR;next}
         {sub(/:$/,"",$1); if(!at[$1]) exit 1;for(i=2;i<=NF;i++) if (!at[$i]||at[$i]>=at[$1])exit 1}' \
         "$group/modules.load" "$group/modules.dep"

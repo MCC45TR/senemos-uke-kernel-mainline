@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# PC only. Verify the local kernel and both Android module groups offline.
+# PC only. Verify the local kernel and the three Android module groups offline.
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
@@ -57,9 +57,10 @@ grep -Fxq CONFIG_RC_CORE=m config
 grep -Fxq CONFIG_MEDIA_CEC_RC=y config
 sed -e '/^kernel\/drivers\/media\/cec\/core\/cec\.ko\.zst$/i kernel/drivers/media/rc/rc-core.ko' \
     -e 's/\.zst$//' "$android/uke-android17-display.modules" >late
-[[ $(wc -l <early) == 35 && $(wc -l <late) == 22 ]]
-cat early late >selected
-[[ $(sort -u selected|wc -l) == 57 ]]
+cp "$repo/boot/android17/penguin/system.modules" system
+[[ $(wc -l <early) == 35 && $(wc -l <system) == 3 && $(wc -l <late) == 22 ]]
+cat early system late >selected
+[[ $(sort -u selected|wc -l) == 60 ]]
 tar --zstd -xf modules.tar.zst --no-same-owner --no-same-permissions -- "lib/modules/$release/kernel"
 openssl x509 -inform DER -in signing_key.x509 -out cert.pem
 prefix=lib/modules/$release
@@ -111,11 +112,12 @@ sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$android/../dracut/uke-hwkm.conf" >m
 printf '%s\n' 'options qcom_ice use_wrapped_keys=1' | cmp - modules.options
 {
     printf 'release=%s\n' "$release"
-    sha256sum Image config sm7675-xiaomi-uke.dtb modules.tar.zst modules.verified early late modules.options
+    sha256sum Image config sm7675-xiaomi-uke.dtb modules.tar.zst modules.verified early system late modules.options
 } >senemos.txt
 if [[ -n $out ]]; then
-    for group in early late;do
+    for group in early system late;do
         target=staged/first_stage_ramdisk/lib/modules/$release
+        if [[ $group == system ]];then target=staged/system_dlkm/lib/modules;fi
         if [[ $group == late ]];then target=staged/vendor_dlkm/lib/modules/uke-display;fi
         install -Dm644 "$group" "$target/modules.load"
         while read -r path; do
@@ -136,4 +138,4 @@ if [[ -n $out ]]; then
     [[ ! -d staged ]]
 fi
 cat senemos.txt
-echo 'Verified 35 first-stage and 22 display modules. Development only. No embedded initramfs.' >&2
+echo 'Verified 35 first-stage, 3 system and 22 display modules. Development only. No embedded initramfs.' >&2

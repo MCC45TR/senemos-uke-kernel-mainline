@@ -43,8 +43,9 @@ services can use hardware randomness before vendor module loading.
 The standalone DTB identifies the board.
 Keep the bootloader-supplied hardware description for the kernel's
 early transformation. Do not substitute the standalone DTB.
-The output contains a first-stage module tree and a display module
-tree for vendor_dlkm. Preserve the release and SHA-256 receipt.
+The output contains 35 first-stage modules, three system modules for
+FUSE, uinput and UHID, and 22 display and touch modules. Regenerate
+older two-group trees. Preserve the release and SHA-256 receipt.
 First-stage Android init reads `modules.options` to request wrapped keys
 from Qualcomm ICE before the UFS host probes. Regenerate older trees
 with empty options. Check the actual UFS key capabilities on the tablet
@@ -143,23 +144,26 @@ development builds can share a release string. The payload-only form
 creates no handoff manifest or boot image. Never flash this archive.
 The regression test uses temporary keys in tmpfs and requires avbtool.
 
-## Local vendor module image
+## Local system and vendor module images
 
 Use the same development output, verified module tree and raw system
 image as the first-stage archive. Install e2fsprogs and e2fsdroid on
-the PC. The image uses the framework's platform file contexts.
+the PC. Both images use the framework's platform file contexts.
 
 ```bash
+boot/android17/penguin/vendor-dlkm.sh --system "$SENEMOS_OUTPUT" \
+    "$NEW_MODULE_TREE" "$PRODUCT_OUT" "$NEW_SYSTEM_DLKM"
 boot/android17/penguin/vendor-dlkm.sh "$SENEMOS_OUTPUT" \
     "$NEW_MODULE_TREE" "$PRODUCT_OUT" "$NEW_DLKM"
 tests/boot-dispatch/android17-penguin-dlkm.sh "$SENEMOS_OUTPUT" \
     "$NEW_MODULE_TREE" "$PRODUCT_OUT"
 ```
 
-Keep vendor_dlkm.img, modules.load, vendor-dlkm.txt and SHA256SUMS
-together. This raw development filesystem has no AVB footer or signing
-authority. Never flash it. The UFS guest adds its own temporary hash
-tree and binds the image to the test root.
+Keep each image with its modules.load, receipt and SHA256SUMS in a
+separate directory. The system image must link /system/lib/modules to
+/system_dlkm/lib/modules. Neither raw development filesystem has an
+AVB footer. Never flash these files. The framework guest adds temporary
+hash trees and binds both images to the test root.
 
 ## ARM64 first-stage guest
 
@@ -203,8 +207,9 @@ tests/boot-dispatch/android17-penguin-init.sh --framework "$PRODUCT_OUT" \
 This mode needs debugfs, matchpathcon, simg2img for sparse images and
 48 GB free on the logs filesystem. It checks the Uke Android 17 identity,
 the SystemUI, launcher and Settings APK entries and the policy hashes.
-It uses system, system_ext and product from the build with four temporary
-filesystems, including the matching SELinux policy. Temporary AVB keys
+It uses system, system_ext and product from the build, both Senemos
+module images and temporary vendor and ODM filesystems that include
+the matching SELinux policy. Temporary AVB keys
 remain in tmpfs. The test requires enforcing SELinux, second-stage init
 and rejection of an invalid boot digest. It does not test graphical login,
 encrypted userdata or the board-specific HALs.
@@ -297,6 +302,7 @@ order. To test the PenguinOS vendor.modprobe script with the early-init
 trigger and post-fs wait, insert `--vendor-shell "$VENDOR_SH"` after
 `--ufs`. Extract bin/sh privately from the same reference vendor image.
 Use the offline transport and policy output below as PRODUCT_OUT.
+This mode loads the three system modules before the 22 display modules.
 The guest checks firmware bytes and labels in the vendor filesystem,
 reads back the direct firmware path before module startup and requires
 the readiness property before the data checkpoint. The test omits the
@@ -433,7 +439,8 @@ bash "$profile/qtee.sh" prepare "$TRANSPORT" "$FIRMWARE" \
 Place that small directory at `vendor/uke/qtee` on the private builder.
 Regenerate it when changing the vendor module loader. The same vendor
 build temporarily selects the Senemos source for Xiaomi's vendor_modprobe
-shell module. It requires the complete matching vendor_dlkm image and
+shell module. The reviewed init configuration removes the separate
+stock GKI scan. The loader requires both matching DLKM images and
 checks /proc/modules before setting vendor.all.modules.ready.
 Keep the original directory, credentials and signing keys on the PC.
 The directory includes eight transport inputs, the module loader,

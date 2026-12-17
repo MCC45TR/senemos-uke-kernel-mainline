@@ -1,0 +1,3 @@
+kernel/fs/fuse/fuse.ko
+kernel/drivers/input/misc/uinput.ko
+kernel/drivers/hid/uhid.ko

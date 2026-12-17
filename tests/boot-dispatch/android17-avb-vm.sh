@@ -314,11 +314,14 @@ make_vm_chain() {
             if [[ $part == vendor && $graphics_test == 1 ]]; then fs_mb=24; fi
             if [[ $part == vendor && $graphics_test == 1 && -n $tee_overlay ]]; then fs_mb=48; fi
             if [[ ${1:-} == --penguin-framework && $part == vendor && -n ${graphics_out:-} ]];then fs_mb=96;fi
-            if [[ ${1:-} == --penguin-framework && $part == vendor_dlkm && ${ufs_test:-0} == 1 ]];then
+            if [[ ${1:-} == --penguin-framework && ( $part == system_dlkm || $part == vendor_dlkm ) ]];then
                 fs_mb=16
-                bash "$repo/boot/android17/penguin/vendor-dlkm.sh" "$dev" "$modules" "$penguin_images" dlkm
-                cp -r dlkm "$logs/"
-                cp dlkm/vendor_dlkm.img "$part.img"
+                local pack=dlkm
+                local -a flags=()
+                if [[ $part == system_dlkm ]];then pack=system-dlkm;flags=(--system);fi
+                bash "$repo/boot/android17/penguin/vendor-dlkm.sh" "${flags[@]}" "$dev" "$modules" "$penguin_images" "$pack"
+                cp -r "$pack" "$logs/"
+                cp "$pack/$part.img" "$part.img"
                 chmod 0600 "$part.img"
                 [[ $(stat -c%s "$part.img") == $((fs_mb*1048576)) ]]
             else

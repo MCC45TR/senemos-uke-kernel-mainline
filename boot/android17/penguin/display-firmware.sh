@@ -9,7 +9,7 @@ list=$here/../../initramfs/android/uke-android17-display.sha256
 [[ $(sha256sum <"$list"|cut -d' ' -f1) == f63344bd9bb3187101e595adb180161ac56cbb47e119bbe3c375eb41dd51b836 ]]
 rc=vendor/etc/init/hw/init.qti.kernel.rc
 before=18b7493e66c71a6a79cb548f0eb458a98f68096fe8e21ab50a83beeb36b1649e
-after=86fdf6570f58dee60ba441cf418721ad5095b9dbe609dcb4a3fbd6c83255477d
+after=6ff05cc4638c5c7440b1137d29283dd1710b6e91879120b9ae4aac122ade7258
 verify() {
     [[ -f $1 && ! -L $1 && $(realpath -e "$1") == "$1" ]]
     [[ $(sha256sum <"$1"|cut -d' ' -f1) == "$2" ]]
@@ -23,7 +23,11 @@ case ${1:-} in
         [[ ! -e $out/vendor/firmware && ! -L $out/vendor/firmware && ! -e $out/$rc && ! -L $out/$rc ]]
         verify "$storage/$rc" "$before"
         install -d -m755 "$out/${rc%/*}"
-        sed '/^    start vendor.modprobe$/i\    write /sys/module/firmware_class/parameters/path /vendor/firmware' \
+        # One ordered Senemos loader owns both lists. The Xiaomi GKI
+        # service scans versioned directories from the stock kernel.
+        sed -e '/^    exec_start gki\.modprobe$/d' \
+            -e '/^service gki\.modprobe /,/^    oneshot$/d' \
+            -e '/^    start vendor\.modprobe$/i\    write /sys/module/firmware_class/parameters/path /vendor/firmware' \
             "$storage/$rc" >"$out/$rc"
         chmod 644 "$out/$rc"
         while read -r sum file;do

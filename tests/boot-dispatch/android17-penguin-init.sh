@@ -234,7 +234,8 @@ penguin_policy_files() {
             if [[ -n $vendor_shell ]];then
                 check "$vendor_shell" fdde0368bfe7912da60fdb485aeed3a48d9a61241b20983f657e1389204feeca
                 install -m755 "$vendor_shell" vendor.fs/bin/sh
-                install -m755 "$repo/boot/android17/penguin/vendor_modprobe.sh" vendor.fs/bin/vendor_modprobe.sh
+                cmp "$repo/boot/android17/penguin/vendor_modprobe.sh" "$penguin_images/vendor/bin/vendor_modprobe.sh"
+                install -m755 "$penguin_images/vendor/bin/vendor_modprobe.sh" vendor.fs/bin/vendor_modprobe.sh
                 echo 'vendor_shell_exec /bin/sh' >>vendor.labels
                 echo 'vendor_modinstall-sh_exec /bin/vendor_modprobe.sh' >>vendor.labels
                 local android=$repo/boot/initramfs/android
