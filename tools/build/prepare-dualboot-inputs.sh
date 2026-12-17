@@ -21,6 +21,8 @@ old_commit=f2cde1f158d431343243f58ab30f36e652771dca
 tmp=$(mktemp -d -- "$parent/.dualboot.XXXXXXXX")
 trap 'find "$tmp" -depth -delete' EXIT
 cd "$tmp"
+# Apply all release overlays outside the caller's Git worktree.
+export GIT_CEILING_DIRECTORIES=$tmp
 mkdir inputs branch shared proof result
 cp -- "$base/SOURCES/"{"$recipe","$producer","$layer.tar.xz",boot-payload.json,uke-unified-boot-proof.tar.xz,uke-shared-proof-order-738.patch} inputs/
 cp -- "$base/SPECS/$spec" inputs/
@@ -36,7 +38,8 @@ PINS
 git -C "$repo" archive "$rev" boot/image/boot-selector \
     boot/initramfs/{uke-boot-dispatch.cpp,partition-readonly.h,unified-payload.cpp,unified-payload.h} \
     tests/boot/{boot-selector.cpp,boot-selector.sh,shared-boot-trial.cpp,shared-boot-routing.sh} \
-    kernel/patches/boot/uke-axion-memory-738 kernel/configs/features/uke-android17.config | tar -xf - -C branch
+    kernel/patches/boot/{uke-axion-memory-738,uke-android17-power.patch} \
+    kernel/configs/features/uke-android17.config | tar -xf - -C branch
 tar -xJpf "inputs/$recipe"
 tar -xJpf "inputs/$producer" -C shared
 [[ $(<shared/source-commit) == "$old_commit" ]]
@@ -83,21 +86,23 @@ pack() {
 }
 pack . "$recipe" boot-recipe
 pack shared "$producer" .
-# Only the dual-boot recipe needs the cpuset v1 mount used by API 37.
+# Add the Android cpuset and wakeup interfaces to the dual-boot recipe.
 # The layer also projects the exact prior config for historical checks.
 tar -xJpf "inputs/$layer.tar.xz"
 diff -qr "$layer" "branch/kernel/patches/boot/$layer"
 fragment=branch/kernel/configs/features/uke-android17.config
-printf 'CONFIG_CPUSETS_V1=y\n' | cmp - "$fragment"
+printf '%s\n' CONFIG_CPUSETS_V1=y CONFIG_PM_WAKELOCKS=y CONFIG_PM_WAKELOCKS_LIMIT=100 \
+    CONFIG_PM_WAKELOCKS_GC=y | cmp - "$fragment"
+git -C "$layer" apply --whitespace=error-all "$tmp/branch/kernel/patches/boot/uke-android17-power.patch"
 cat "$fragment" >> "$layer/axion.config"
 (
     cd "$layer"
-    sed -i "s/^.*  axion\.config\$/$(sha256sum axion.config)/" SHA256SUMS
+    for file in axion.config axion-config.sh;do
+        sed -i "s/^.*  $file\$/$(sha256sum "$file")/" SHA256SUMS
+    done
     sha256sum --strict --quiet -c SHA256SUMS
 )
 pack . "$layer.tar.xz" "$layer"
-# Exercise the release overlays in isolation, even when output is in a Git worktree.
-export GIT_CEILING_DIRECTORIES=$tmp
 tar -xJpf inputs/uke-unified-boot-proof.tar.xz -C proof
 mkdir check
 tar -xJpf "result/$producer" -C check
@@ -106,7 +111,14 @@ mkdir overlay
 tar -xJpf "result/$layer.tar.xz" -C overlay
 diff -qr "$layer" "overlay/$layer"
 bash "overlay/$layer/stage.sh" proof check
-grep -Fxq CONFIG_CPUSETS_V1=y proof/boot/image/axion.config
+tail -n 4 proof/boot/image/axion.config | cmp - "$fragment"
+# The two child settings disappear entirely when projecting the original
+# disabled interface. Ensure they do not leave synthetic "not set" lines.
+cat proof/boot/image/axion.config > resolved
+printf '%s\n' CONFIG_QUOTA_TREE=y CONFIG_DM_VERITY_FEC=y CONFIG_DM_SNAPSHOT=m \
+    CONFIG_DM_DEFAULT_KEY=m >>resolved
+bash proof/boot/image/prepare-android-device-mapper.sh --project resolved > prior
+grep 'CONFIG_PM_WAKELOCKS' prior | cmp - <(echo '# CONFIG_PM_WAKELOCKS is not set')
 git -C proof apply --check --whitespace=error-all "$tmp/inputs/uke-shared-proof-order-738.patch"
 grep -q 'Android storage contains a LUKS header' check/boot/initramfs/uke-boot-dispatch.cpp
 

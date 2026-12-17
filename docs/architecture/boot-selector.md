@@ -268,7 +268,9 @@ checks the updated lock and rehearses the shared Android compatibility
 patches. It emits replacement inputs for Source5, Source6, Source643
 and Source647, plus a patch for the existing spec. Use all four files
 and the patch together. Source647 adds `CONFIG_CPUSETS_V1=y` for
-Android 17's `/dev/cpuset` mount and task profiles. Fedora can still
+Android 17's `/dev/cpuset` mount and task profiles. It enables the
+userspace wakeup interface with a limit of 100 names and garbage
+collection for idle names. Fedora can still
 use the unified cgroup v2 hierarchy. The original
 RPM tree is unchanged. This is source preparation only. It does not
 enable a boot target, change the kernel release or sign an Android image.
