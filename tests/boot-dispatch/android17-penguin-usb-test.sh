@@ -10,6 +10,27 @@ cp "$(dirname "$0")/android17-penguin-usb.sh" "$work/check"
 cp "$1" "$work/geo"
 cd "$work"
 mkdir -p devices/2-1 bin
+# Run the tablet-side controller reads against an isolated directory.
+sed -n '/^udc=\/sys\//,/^\[\[ [$]usb_role =~/p' check |
+    sed 's|/sys/|./fake/|g' >controller
+mkdir -p fake/class/{typec/port0-partner,power_supply/qcom-battmgr-usb,usb_role/a600000.ssusb-role-switch}
+echo 1 >fake/class/power_supply/qcom-battmgr-usb/online
+check_controller(){
+    local usb_role='' usb_state='' gadget=''
+    echo "$1" >fake/class/usb_role/a600000.ssusb-role-switch/role
+    # shellcheck disable=SC1091
+    source ./controller 2>errors
+    [[ ! -s errors && $usb_role == "$1" && $usb_state == "$2" && $gadget == "$3" ]]
+}
+check_controller host unavailable false
+check_controller device unavailable false
+mkdir -p fake/class/udc/a600000.ssusb
+echo acm >fake/class/udc/a600000.ssusb/function
+check_controller device unavailable false
+echo configured >fake/class/udc/a600000.ssusb/state
+check_controller device configured true
+check_controller host unavailable false
+echo "PASS host role, missing controller and device enumeration"
 echo 18d1 >devices/2-1/idVendor;echo d00d >devices/2-1/idProduct;echo uke_test >devices/2-1/serial
 cat >ssh <<'EOF'
 #!/bin/bash

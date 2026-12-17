@@ -54,16 +54,26 @@ auth(){
 # A running Fedora desktop can leave the gadget unbound even when a
 # cable is plugged in. Report independent Type-C and power observations.
 udc=/sys/class/udc/a600000.ssusb
-usb_role=$(cat /sys/class/usb_role/a600000.ssusb-role-switch/role)
+role_path=/sys/class/usb_role/a600000.ssusb-role-switch/role
+usb_role=$(cat "$role_path")
 usb_power=$(cat /sys/class/power_supply/qcom-battmgr-usb/online)
 partner=false
 if [[ -d /sys/class/typec/port0-partner ]];then partner=true;fi
 gadget=false
-if [[ -n $(cat "$udc/function") ]];then gadget=true;fi
+# Host mode normally unregisters the device controller. Do not report
+# stale gadget attributes or infer a working PC connection from power.
+usb_state=unavailable
+if [[ $usb_role != host && -r $udc/function && -r $udc/state ]];then
+    function_name=$(cat "$udc/function")
+    usb_state=$(cat "$udc/state")
+    [[ -n $usb_state ]]
+    if [[ -n $function_name ]];then gadget=true;fi
+fi
+[[ $(cat "$role_path") == "$usb_role" ]]
 [[ $usb_role =~ ^(none|host|device)$ && $usb_power =~ ^[01]$ ]]
 jq -cn --arg id "$(printf %s "$serial"|sha256sum|cut -d' ' -f1)" \
     --arg slot "$slot" --arg role "$role" --arg kernel "$(uname -r)" \
-    --arg usb "$(cat "$udc/state")" --arg role_usb "$usb_role" \
+    --arg usb "$usb_state" --arg role_usb "$usb_role" \
     --argjson power "$usb_power" --argjson partner "$partner" --argjson gadget "$gadget" \
     --arg reboot "$(auth CanReboot)" --arg parameter "$(auth CanRebootParameter)" \
     --arg parts "$(awk '$2=="part" && NF==4 {print $4,$3}' <<<"$map")" \
