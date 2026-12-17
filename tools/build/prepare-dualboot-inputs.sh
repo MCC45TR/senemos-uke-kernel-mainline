@@ -129,7 +129,10 @@ fragment=branch/kernel/configs/features/uke-android17.config
 printf '%s\n' CONFIG_CPUSETS_V1=y CONFIG_PM_WAKELOCKS=y CONFIG_PM_WAKELOCKS_LIMIT=100 \
     CONFIG_PM_WAKELOCKS_GC=y | cmp - "$fragment"
 git -C "$layer" apply --whitespace=error-all "$tmp/branch/kernel/patches/boot/uke-android17-power.patch"
-cat "$fragment" >> "$layer/axion.config"
+# init/Kconfig defaults PROC_PID_CPUSET to y only under CPUSETS_V1.
+# Require that exact resolved value in both directions of the transform.
+{ cat "$fragment"; echo CONFIG_PROC_PID_CPUSET=y; } >android-resolved
+cat android-resolved >> "$layer/axion.config"
 (
     cd "$layer"
     # The pinned 7.3.8 overlay added an ICE check only to systemd.
@@ -168,14 +171,17 @@ dispatcher=check/boot/initramfs/uke-boot-dispatch.cpp
 grep -Fq 'check_android_crypto(partitions[1]);' "$dispatcher"
 [[ $(grep -Fc 'check_android_layout(partitions);' "$dispatcher") == 4 ]]
 if grep -Fq 'axion::require_ice(' "$dispatcher";then exit 1;fi
-tail -n 4 proof/boot/image/axion.config | cmp - "$fragment"
-# The two child settings disappear entirely when projecting the original
+tail -n 5 proof/boot/image/axion.config | cmp - android-resolved
+# The three child settings disappear entirely when projecting the original
 # disabled interface. Ensure they do not leave synthetic "not set" lines.
 cat proof/boot/image/axion.config > resolved
 printf '%s\n' CONFIG_QUOTA_TREE=y CONFIG_DM_VERITY_FEC=y CONFIG_DM_SNAPSHOT=m \
     CONFIG_DM_DEFAULT_KEY=m >>resolved
 bash proof/boot/image/prepare-android-device-mapper.sh --project resolved > prior
 grep 'CONFIG_PM_WAKELOCKS' prior | cmp - <(echo '# CONFIG_PM_WAKELOCKS is not set')
+grep -E 'CONFIG_(CPUSETS_V1|PROC_PID_CPUSET)' prior | cmp - <(echo '# CONFIG_CPUSETS_V1 is not set')
+sed 's/^CONFIG_PROC_PID_CPUSET=y$/# CONFIG_PROC_PID_CPUSET is not set/' resolved >bad-cpuset
+if bash proof/boot/image/prepare-android-device-mapper.sh --project bad-cpuset >/dev/null;then exit 1;fi
 # The cumulative 7.3.9 recipe stages the controller wrapper immediately
 # after Axion. It authenticates its parent before installing itself.
 controllers=uke-fastrpc-controllers-738.tar.xz

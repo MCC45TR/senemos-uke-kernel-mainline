@@ -1,15 +1,16 @@
 --- a/axion-config.sh
 +++ b/axion-config.sh
-@@ -32,6 +32,8 @@
+@@ -32,6 +32,9 @@
              }
              if (key ~ /^CONFIG_(HAVE_ARCH_USERFAULTFD_(WP|MINOR)|USERFAULTFD_RWP|PTE_MARKER_UFFD_WP|NET_UDP_TUNNEL|WIREGUARD_DEBUG|CRYPTO_LIB_CURVE25519(_GENERIC)?|CRYPTO_LIB_POLY1305(_ARCH)?|CRYPTO_LIB_CHACHA20POLY1305|USB_F_MIDI)$/)
                  next
-+            # Only the enabled wakeup interface exposes these two options.
++            # Kconfig hides these children when their parents are off.
++            if (key=="CONFIG_PROC_PID_CPUSET") next
 +            if (key=="CONFIG_PM_WAKELOCKS_LIMIT" || key=="CONFIG_PM_WAKELOCKS_GC") next
              if (key=="CONFIG_UCLAMP_BUCKETS_COUNT") {
                  print "CONFIG_UCLAMP_BUCKETS_COUNT=5"
                  next
-@@ -111,6 +113,7 @@
+@@ -111,6 +114,7 @@
          'CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"')
              options+=(--set-str ANDROID_BINDER_DEVICES 'binder,hwbinder,vndbinder') ;;
          CONFIG_UCLAMP_BUCKETS_COUNT=20) options+=(--set-val UCLAMP_BUCKETS_COUNT 20) ;;
