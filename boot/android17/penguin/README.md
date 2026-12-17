@@ -199,6 +199,22 @@ firmware or bootloader image. Fastboot cannot infer the ownership of an
 existing userdata filesystem. Never apply this archive on a Fedora data
 layout. Use a separate signed shared-kernel cohort for dual boot.
 
+On a Fedora development PC, use the transport test below to rehearse
+the archive with the installed fastboot client. It needs Bubblewrap,
+a C++20 compiler and at least 15 GiB free in TMPDIR. The test runs
+inside a private network namespace without access to USB or host block
+devices. The simulated bootloader discards all received bytes.
+
+```bash
+tests/boot-dispatch/android17-penguin-fastboot.sh "$NEW_ZIP" "$ZIP_SHA256" "$GEOMETRY" b
+```
+
+The update client can issue set_active for the current slot before
+sending super, even when the archive itself contains only flash commands.
+Treat that operation as a change to boot metadata. A successful replay
+checks command targets and order. Physical partition writes, retry
+counters and subsequent Android startup require independent verification.
+
 ## Android userspace
 
 Start with a dedicated clean checkout of the

@@ -57,7 +57,7 @@ for name in "${images[@]}";do
     printf 'flash %s %s.img\n' "$part" "$name" >>fastboot-info.txt
     members+=("$name.img")
 done
-# Explicit allowlist. No userdata, metadata, recovery, erase or slot changes.
+# The plan omits erase and slot commands. The host client may reselect the current slot.
 zip -0qX archive.zip "${members[@]}"
 unzip -Z1 archive.zip |cmp - <(printf '%s\n' "${members[@]}")
 for member in "${members[@]}";do unzip -p archive.zip "$member"|cmp - "$member";done
