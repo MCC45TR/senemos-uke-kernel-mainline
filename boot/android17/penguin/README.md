@@ -486,7 +486,10 @@ QEMU_SYSTEM_AARCH64="$UKE_XHCI_QEMU" bash "$tests/android17-penguin-return.sh" \
 The first VM has no disk. The second uses the same memory file and a
 temporary disk with separate Linux and Android partitions. The test
 requests Android by default but deliberately leaves the Android images
-empty. It requires an Android probe followed by the Fedora root guard.
+empty. It checks the selector sequence, one Android probe, the Fedora
+root guard and completed Fedora startup. The routing trace is saved
+before the journal check so that a logging failure can be distinguished
+from a failed return.
 The guest must archive the tagged missing-provider result in both the
 pstore file and the journal. Only a routing trace and digests are kept.
 This cannot establish that tablet firmware preserves RAM across resets.

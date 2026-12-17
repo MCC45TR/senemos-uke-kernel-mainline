@@ -134,7 +134,7 @@ part(){ jq -er --arg p "$1" --arg k "$2" '.partitiontable.partitions[]|select(.n
 [[ $(part linux start) == 3145728 && $(part linux size) == 1835008 && $(part uke_boot_state size) == 1024 ]]
 "${CXX:-g++}" -std=c++20 -Wall -Werror "$here/android17-penguin-state.cpp" -o seed
 ids=()
-for p in uke_boot_state linux userdata super;do ids+=("$(part "$p" uuid|tr A-Z a-z)");done
+for p in uke_boot_state linux userdata super;do ids+=("$(part "$p" uuid|tr '[:upper:]' '[:lower:]')");done
 ./seed "${ids[@]}" "$(uuidgen)"
 dd if=state of=guest.raw bs=4096 conv=notrunc seek="$(part uke_boot_state start)" status=none
 cat >args <<'ARGS'
@@ -161,12 +161,12 @@ ARGS
 touch cfg
 bootconfig -a args cfg >/dev/null
 truncate -s 2G vm.ram
-launch=(-machine "$machine,memory-backend=guest" -object memory-backend-file,id=guest,mem-path=vm.ram,share=on,size=2G
+launch=(-machine "$machine,memory-backend=guest" -object "memory-backend-file,id=guest,mem-path=vm.ram,share=on,size=2G"
     "${options[@]}" -dtb host.dtb)
 timeout -k 3 90 "$qemu" "${launch[@]}" -kernel probe/kernel >probe.log 2>&1
 check(){
     local result
-    result=$(bash "$here/android17-penguin-ram-log.sh" "$1" "$ram/tag" "$2")
+    result=$(bash "$here/android17-penguin-ram-log.sh" "$1" "$ram/tag" "$2") || return 1
     [[ $result == 'Captured RAM startup result NO_TEE and restart request' ]]
 }
 check --archive probe.log
@@ -192,6 +192,24 @@ grep -aFq "Linux version $release " return.log
 grep -aFq 'EXT4-fs (sda21): mounted filesystem' return.log
 grep -aq 'unit=systemd-pstore .*res=success' return.log
 if grep -aqE 'Kernel panic|Entering emergency mode|I/O error|EXT4-fs \(sda22\)' return.log;then exit 1;fi
+# Keep only the routing events, even if the later journal check fails.
+sed -n -E 's/^.*sched_process_exec: filename=\/usr\/libexec\/(uke-[a-z-]+) pid=.*/\1/p' return.log >"$logs/route"
+check_route(){
+    # An extra probe, an early guard or a selector out of order invalidates
+    # the attempt, even when a later subsequence looks correct.
+    awk '/^uke-(shared-boot|boot-selector|android-first-stage|root-guard)$/ {print}' "$1" |
+        cmp -s - <(printf '%s\n' uke-shared-boot uke-boot-selector uke-boot-selector \
+            uke-android-first-stage uke-boot-selector uke-root-guard)
+}
+check_route "$logs/route" || {
+    echo 'Shared initrd did not complete the Android probe and Fedora fallback sequence' >&2
+    exit 1
+}
+grep -aFq 'Startup finished in ' return.log || {
+    echo 'Fedora did not finish startup before the VM stopped' >&2
+    exit 1
+}
+echo 'PASS Android preference, adapter invocation and Fedora fallback on an incomplete Android disk'
 read_root |dd of=linux.ext4 bs=4M conv=sparse status=none
 e2fsck -p -E journal_only linux.ext4 >replay.log
 debugfs -R 'dump /var/lib/systemd/pstore/console-ramoops-0 console' linux.ext4
@@ -200,18 +218,19 @@ check --archive console
 mid=$(debugfs -R 'ls -l /var/log/journal' linux.ext4 2>/dev/null|awk 'length($NF)==32{print $NF}')
 [[ $mid =~ ^[0-9a-f]{32}$ ]]
 debugfs -R "dump /var/log/journal/$mid/system.journal system.journal" linux.ext4 2>/dev/null
-check --journal system.journal
+check --journal system.journal || {
+    echo 'Fedora returned but the tagged pstore result could not be verified in the system journal' >&2
+    # Report only aggregate counts. A text match without the trusted
+    # service fields must never satisfy the boot evidence check.
+    if [[ -s system.journal ]];then
+        journalctl --file=system.journal --quiet --no-pager --all --output=json \
+            --output-fields=_COMM,_SYSTEMD_UNIT --grep='^PStore console-ramoops-0 ' |
+            jq -sc '{entries:length,comm:map(select(._COMM=="systemd-pstore"))|length,
+                     unit:map(select(._SYSTEMD_UNIT=="systemd-pstore.service"))|length}' >&2 || :
+    else
+        echo 'No nonempty system journal in the restored root' >&2
+    fi
+    exit 1
+}
 echo 'PASS diskless NO_TEE and restart recovered from Fedora pstore archive and journal'
-# Retain only routing events, never the guest journal or full console.
-sed -n -E 's/^.*sched_process_exec: filename=\/usr\/libexec\/(uke-[a-z-]+) pid=.*/\1/p' return.log >"$logs/route"
 sha256sum core.rpm ram.img shared/kernel state host.dtb console >"$logs/digests"
-awk '
-    $0=="uke-shared-boot" {started++}
-    $0=="uke-boot-selector" && started {selector++}
-    $0=="uke-android-first-stage" && selector>=2 {probe++}
-    $0=="uke-root-guard" && probe && selector>=3 {guard++}
-    END {exit !(started==1 && probe==1 && guard==1)}' "$logs/route" || {
-        echo 'Shared initrd did not complete the Android probe and Fedora fallback sequence' >&2
-        exit 1
-    }
-echo 'PASS Android preference, adapter invocation and Fedora fallback on an incomplete Android disk'
