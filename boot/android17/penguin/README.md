@@ -286,10 +286,34 @@ creating a guest disk. It checks the matching AVB pair, seven logical
 images, six auxiliary mounts and Boot Control registration with
 SELinux enforcing. A separate VirtIO PCI device supplies entropy.
 The empty DSP filesystem uses the vendor's root directory label.
+The guest provides a zeroed 32 KiB SSD partition for listener startup.
+The test checks the QTEE module, the signed early-init script, the
+ordered list of 25 system and display modules and the readiness wait.
 The test requires a checkpoint query followed by the request to
 mount encrypted userdata. This does not establish that the mount
 completed. The transport cannot exercise Qualcomm ICE, the physical
 UFS logical units or the tablet's secure world.
+
+### Observing a USB handoff
+
+Run the PC observer with the existing authenticated tablet SSH helper.
+The helper must accept a command argument and pass stdin to the remote
+shell. The tablet needs Bash, jq, lsblk and systemd. Use the same
+geometry JSON as the standalone builder.
+
+```bash
+observer=tests/boot-dispatch/android17-penguin-usb.sh
+bash "$observer" --fedora "$SSH_HELPER" "$GEOMETRY"
+```
+
+The read-only check reports Fedora root ownership, reboot authorization
+and USB state. A challenge requires interactive authorization. Use
+`--wait` in place of `--fedora` before a separately authorized transition
+to observe Fastboot for up to 180 seconds. The PC matches the boot
+identity, checks the Uke product, slot, snapshot status and bootability
+with getvar, then exits. It never requests a reboot or sends an image.
+An early boot failure may require physical intervention. A successful
+observation does not establish a safe installation layout.
 
 ## Android userspace
 
@@ -899,6 +923,21 @@ build still requires separate module, signed boot, verified storage,
 rollback and tablet qualification. Do not install standalone images.
 
 ### Offline transport and policy checks
+
+After the packaged storage check, compare the ARM64 ioctl layouts of
+Senemos and the two Android clients. Supply the pinned Uke QTEE 0.4.0
+inputs directory with its checksums, the prepared Linux source, Clang,
+llvm-objcopy, G++ and the matching host Android libsepol build.
+
+```bash
+tests/boot-dispatch/android17-penguin-qtee-abi.sh "$LINUX" "$QTEE_INPUTS" \
+    "$PRODUCT_OUT" "$ANDROID_LIBSEPOL_DIR"
+```
+
+The PC compares the version, shared memory, object invocation and
+callback interfaces and queries the packaged binary policy. The
+cross-compiled objects are never executed. Secure firmware and
+encrypted storage still require on-device testing.
 
 Use the synchronized Git object store, generated product files and
 framework overlay cache from the same completed framework build.

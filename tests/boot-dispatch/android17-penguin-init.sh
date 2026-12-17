@@ -545,6 +545,9 @@ truncate -s "${boot_mb}M" boot.raw
             for p in persist "modem_$slot" "dsp_$slot" "bluetooth_$slot" qmcs spunvm;do
                 echo "size=32M, name=$p"
             done
+            # QSEECom initializes its SSD provider before opening QTEE.
+            # Use only an empty 32 KiB region in the snapshot guest.
+            if (( factory_soc ));then echo 'size=64, name=ssd';fi
         fi
         for suffix in a b;do
             for part in boot dtbo init_boot recovery vendor_boot;do
@@ -651,6 +654,11 @@ for part in "${images[@]}";do
     fi
     dd if="$src" of="$disk" bs=1M seek="$((sector*unit))" oflag=seek_bytes conv=notrunc,sparse status=none
 done
+if (( factory_soc ));then
+    ssd=$(jq -er '.partitiontable | select(.sectorsize==512) | [.partitions[] | select(.name=="ssd")] |
+        select(length==1 and .[0].size==64) | .[0].start' boot.raw.table)
+    dd if=boot.raw bs=512 skip="$ssd" count=64 status=none |cmp -n 32768 - /dev/zero
+fi
 check_lu0() {
     # Signed init mounts F2FS metadata. Compare every other byte with
     # the expected post-boot contents, including both GPT copies.
@@ -894,6 +902,12 @@ CONFIG
                     grep -Fq 'android.hardware.boot-service.qti: IBootControl AIDL service running' normalized
                     if grep -Eq "Service 'vendor.boot-qti' .* (received|exited)|avc: +denied.*hal_bootctl_default|Could not read merge status" normalized;then exit 1;fi
                     if (( factory_soc ));then
+                        bash "$repo/tests/boot-dispatch/android17-penguin-modprobe.sh" --factory \
+                            "$logs/vendor-storage.json" vendor.modprobe dlkm/modules.load "$logs/$test.log"
+                        grep -Eq 'init: Loaded kernel module .*/tee/qcomtee/qcomtee.ko$' normalized
+                        grep -Fq "started service 'vendor.qseecomd' has pid" normalized
+                        grep -Fq "started service 'vendor.keymint-qti' has pid" normalized
+                        if grep -Eq 'avc: +denied.*(vendor_ssd_block_device|vendor_bsg_device|tee_device|vendor_sysfs_uke_tee|vendor_tee_listener_prop)' normalized;then exit 1;fi
                         grep -Fq '[sda] Attached SCSI disk' normalized
                         grep -Fq "started service 'prng_seeder' has pid" normalized
                         grep -Fq 'hal_bootctl_default:s0) Found android.hardware.boot.IBootControl/default' normalized

@@ -1,9 +1,20 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Check the module service in a split UFS guest's console log.
+# Check the module service in a split UFS or signed factory guest.
 set -Eeuo pipefail
 export LC_ALL=C
-[[ $# == 3 ]] || { echo "Usage: $0 SERVICE MODULES_LOAD SIGNED_LOG" >&2;exit 2; }
+factory=0
+if [[ ${1:-} == --factory ]];then
+    # The signed init script omits the split guest's diagnostic copy to
+    # /dev/kmsg. Require its verified script and logged early-init action.
+    pin=$(bash "$(dirname "$0")/../../boot/android17/penguin/display-firmware.sh" init-hash)
+    [[ $pin =~ ^[a-f0-9]{64}$ ]]
+    jq -e --arg pin "$pin" '.init_sha256["vendor/etc/init/hw/init.qti.kernel.rc"] == $pin' "$2" >/dev/null
+    factory=1
+    shift 2
+    [[ $1 == vendor.modprobe ]]
+fi
+[[ $# == 3 ]] || { echo "Usage: $0 [--factory STORAGE_JSON] SERVICE MODULES_LOAD SIGNED_LOG" >&2;exit 2; }
 name=$1
 shift
 [[ $name == vendor.uke-display-modules || $name == vendor.modprobe ]]
@@ -26,11 +37,14 @@ expected() {
     fi
     sed 's|^|/vendor_dlkm/lib/modules/uke-display/|' "$1"
 }
-tr -d '\r' <"$2" | awk -v start="$start" -v finish="$finish" -v name="$name" '
+tr -d '\r' <"$2" | awk -v start="$start" -v finish="$finish" -v name="$name" -v factory="$factory" '
     /target=\/vendor_dlkm,type=ext4\)=0: Success$/ { if (state) exit 1;state=1 }
     /target=\/system_dlkm,type=ext4\)=0: Success$/ { if (state>1 || sysmounted++) exit 1 }
     /fuse: init \(API version / { if (state!=2 || fused++) exit 1 }
     /^\[ *[0-9.]+\] \/vendor\/firmware$/ {
+        if (factory || state!=1 || firmware++) exit 1
+    }
+    factory && index($0,"processing action (ro.vendor.qti.load_dlkm.service= && early-init) from (/vendor/etc/init/hw/init.qti.kernel.rc:37)") {
         if (state!=1 || firmware++) exit 1
     }
     index($0,start) {
@@ -47,7 +61,11 @@ tr -d '\r' <"$2" | awk -v start="$start" -v finish="$finish" -v name="$name" '
         print
     }
     index($0,finish) { if (state!=2 || (name=="vendor.modprobe" && !fused)) exit 1;state=3 }
-    /init: SVC_EXEC service .*vdc checkpoint needsCheckpoint/ { if (state!=3 || (name=="vendor.modprobe" && !ready)) exit 1;state=4 }
+    (!factory && /init: SVC_EXEC service .*vdc checkpoint needsCheckpoint/) ||
+    (factory && /init: Calling: \/system\/bin\/vdc checkpoint needsCheckpoint$/) {
+        if (state!=3 || (name=="vendor.modprobe" && !ready)) exit 1
+        state=4
+    }
     /firmware_class\/parameters\/path.*failed|avc: +denied.*(vendor_modprobe|firmware_load)/ { exit 1 }
     END { if (state!=4) exit 1 }
 ' | cmp - <(expected "$1")

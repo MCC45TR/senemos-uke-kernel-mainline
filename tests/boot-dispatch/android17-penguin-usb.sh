@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# PC only. Follow one running Uke from SSH to USB without changing its state.
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+[[ $# == 3 && ( $1 == --fedora || $1 == --wait ) ]] || {
+    echo "Usage: $0 --fedora|--wait SSH_HELPER GEOMETRY_JSON" >&2;exit 2
+}
+mode=$1
+helper=$(realpath -e "$2")
+geometry=$(realpath -e "$3")
+fail(){ echo "USB observation stopped: $*" >&2;exit 1; }
+# Keep the transient identity inside this process. Never print the serial.
+snapshot=$(timeout 20 bash "$helper" 'bash -s' <<'FEDORA'
+set -Eeuo pipefail
+export LC_ALL=C
+tr '\0' '\n' </proc/device-tree/compatible |grep -Fx xiaomi,uke >/dev/null
+grep -Fxq 'androidboot.bootdevice = "1d84000.ufshc"' /proc/bootconfig
+grep -Fxq 'androidboot.verifiedbootstate = "orange"' /proc/bootconfig
+serial=$(sed -n 's/^androidboot.serialno = "\([A-Za-z0-9_.-]\{4,64\}\)"$/\1/p' /proc/bootconfig)
+[[ $serial =~ ^[[:alnum:]_.-]{4,64}$ ]]
+slot=$(tr ' ' '\n' </proc/cmdline |sed -n 's/^androidboot.slot_suffix=_\([ab]\)$/\1/p')
+[[ $slot == a || $slot == b ]]
+root=$(findmnt -n -o SOURCE /)
+[[ $root =~ ^/dev/sd[a-z][0-9]+$ ]]
+map=$(lsblk -bnrpo NAME,TYPE,SIZE,PARTLABEL)
+role=$(awk -v dev="$root" '$1==dev && $2=="part" {print $4}' <<<"$map")
+[[ $role == userdata || $role == linux ]]
+[[ -e /sys/bus/platform/drivers/nvmem-reboot-mode/soc:reboot_reason &&
+   $(od -An -tx1 /proc/device-tree/soc/reboot_reason/mode-bootloader |tr -d ' \n') == 00000002 ]]
+auth(){
+    busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager "$1" |
+        sed -n 's/^s "\([a-z]*\)"$/\1/p'
+}
+jq -cn --arg id "$(printf %s "$serial"|sha256sum|cut -d' ' -f1)" \
+    --arg slot "$slot" --arg role "$role" --arg kernel "$(uname -r)" \
+    --arg usb "$(cat /sys/class/udc/a600000.ssusb/state)" \
+    --arg reboot "$(auth CanReboot)" --arg parameter "$(auth CanRebootParameter)" \
+    --arg parts "$(awk '$2=="part" && NF==4 {print $4,$3}' <<<"$map")" \
+    '{id:$id,slot:$slot,root:$role,kernel:$kernel,usb:$usb,reboot:$reboot,parameter:$parameter,
+      parts:($parts|split("\n")|map(split(" ")|{key:.[0],value:(.[1]|tonumber)}))}'
+FEDORA
+) || fail 'could not verify the running Fedora device'
+jq -e --slurpfile g "$geometry" '
+    (.parts|from_entries) as $actual |
+    ($g|length)==1 and $g[0].product=="uke" and
+    ($g[0].partitions|keys)==(["misc","metadata","super","userdata",
+        (("boot","dtbo","init_boot","recovery","vbmeta","vbmeta_system","vendor_boot") + ("_a","_b"))]|sort) and
+    (.id|test("^[a-f0-9]{64}$")) and (.slot=="a" or .slot=="b") and
+    (.parts|group_by(.key)|all(length==1)) and
+    $actual.ssd==32768 and $actual.super==11274289152 and
+    ($g[0].partitions|to_entries|all(.value==$actual[.key]))' <<<"$snapshot" >/dev/null ||
+    fail 'board or partition geometry differs'
+jq -c '{kernel,slot,root,usb,reboot,parameter,geometry:"matched",operation:"observe-only"}' <<<"$snapshot"
+if [[ $(jq -r .root <<<"$snapshot") == userdata ]];then
+    echo 'Fedora owns userdata. Do not flash or format.' >&2
+fi
+[[ $mode == --wait ]] || exit 0
+id=$(jq -r .id <<<"$snapshot")
+slot=$(jq -r .slot <<<"$snapshot")
+# Match the Android boot identity, including after USB re-enumeration.
+select_device(){
+    local port serial
+    local -a matches=()
+    for port in /sys/bus/usb/devices/*;do
+        [[ -r $port/idVendor && -r $port/idProduct && -r $port/serial &&
+           $(<"$port/idVendor") == 18d1 && $(<"$port/idProduct") == d00d ]] || continue
+        serial=$(<"$port/serial")
+        [[ $serial =~ ^[[:alnum:]_.-]{4,64}$ &&
+           $(printf %s "$serial"|sha256sum|cut -d' ' -f1) == "$id" ]] || continue
+        matches+=("$port")
+    done
+    (( ${#matches[@]} <= 1 )) || fail 'ambiguous USB identity'
+    (( ${#matches[@]} == 1 )) || return 1
+    usb=${matches[0]}
+}
+deadline=$((SECONDS+180))
+until select_device;do
+    (( SECONDS < deadline )) || fail 'no matching Fastboot endpoint within 180 seconds'
+    sleep 1
+done
+bound=$usb
+serial=$(<"$bound/serial")
+[[ $(printf %s "$serial"|sha256sum|cut -d' ' -f1) == "$id" ]] || fail 'USB identity changed'
+check(){
+    local response value
+    select_device && [[ $usb == "$bound" ]] || fail 'USB endpoint changed'
+    response=$(timeout -k 2 8 fastboot -s "$serial" getvar "$1" 2>&1) || fail "cannot read $1"
+    value=$(tr -d '\r' <<<"$response"|awk -v key="$1:" '
+        {sub(/^\(bootloader\) /,"")}
+        $1==key {if (NF!=2 || n++) exit 1; print $2}
+        END {if (n!=1) exit 1}') || fail "ambiguous $1"
+    [[ $value == "$2" ]] || fail "unexpected $1"
+}
+check product uke
+check is-userspace no
+check unlocked yes
+check slot-count 2
+check current-slot "$slot"
+check snapshot-update-status none
+check "slot-successful:$slot" yes
+check "slot-unbootable:$slot" no
+check current-slot "$slot"
+select_device && [[ $usb == "$bound" ]] || fail 'USB endpoint disappeared'
+echo "PASS Uke bootloader Fastboot on port ${bound##*/}, slot $slot. Read-only observation."

@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Host-only USB observer rehearsal. No host network, sysfs or USB devices.
+set -Eeuo pipefail
+umask 077
+[[ $# == 1 && $EUID != 0 ]] || { echo "Usage: $0 GEOMETRY_JSON" >&2; exit 2; }
+work=$(mktemp -d)
+trap 'find "$work" -depth -delete' EXIT
+cp "$(dirname "$0")/android17-penguin-usb.sh" "$work/check"
+cp "$1" "$work/geo"
+cd "$work"
+mkdir -p devices/2-1 bin
+echo 18d1 >devices/2-1/idVendor;echo d00d >devices/2-1/idProduct;echo uke_test >devices/2-1/serial
+cat >ssh <<'EOF'
+#!/bin/bash
+test "$1" == 'bash -s' || exit 1
+cat >/dev/null
+jq -c --arg id "$(printf uke_test |sha256sum|cut -d' ' -f1)" '{id:$id,root:"userdata",kernel:"7.3.9",slot:"a",usb:"configured",reboot:"challenge",parameter:"challenge",parts:((.partitions+{ssd:32768})|to_entries)}' /work/geo
+EOF
+cat >bin/fastboot <<'EOF'
+#!/bin/bash
+set -eu
+[[ $# == 4 && $1 == -s && $2 == uke_test && $3 == getvar ]] || { echo INVALID >>/tmp/calls;exit 1; }
+echo "$4" >>/tmp/calls
+case "$4" in
+  product) v=uke;;
+  is-userspace|slot-unbootable:a) v=no;;
+  slot-count) v=2;;
+  unlocked|slot-successful:a) v=yes;;
+  current-slot) v=a;;
+  snapshot-update-status) v=none;;
+  *) exit 1;;
+esac
+if [[ $4 == "$MUT" ]];then v=wrong;fi
+if [[ $MUT == changed && $(grep -c '^current-slot' /tmp/calls) == 2 ]];then v=b;fi
+if [[ $MUT == duplicate && $4 == product ]];then echo "product: $v";fi
+echo "(bootloader) $4: $v"
+EOF
+chmod 755 bin/fastboot
+run_watch() {
+  : >calls
+  timeout 8 bwrap --unshare-all --die-with-parent --cap-drop ALL --ro-bind /usr /usr \
+      --symlink usr/bin /bin --symlink usr/lib64 /lib64 --symlink usr/lib /lib \
+      --dev /dev --proc /proc --ro-bind "$PWD" /work \
+      --ro-bind "$PWD/devices" /sys/bus/usb/devices --bind "$PWD" /tmp --chdir /work \
+      --clearenv --setenv PATH /work/bin:/usr/bin --setenv MUT "$1" \
+      /bin/bash /work/check --wait /work/ssh /work/geo >result 2>&1
+}
+run_watch ok || { cat result;exit 1; }
+cat result
+[[ $(wc -l <calls) == 9 ]]
+for scenario in product current-slot unlocked slot-count is-userspace slot-successful:a slot-unbootable:a snapshot-update-status changed duplicate;do
+ if run_watch "$scenario";then exit 1;fi
+ grep -Eq 'USB observation stopped: (unexpected|ambiguous)' result
+ if grep -q INVALID calls;then exit 1;fi
+ echo "PASS rejected $scenario"
+done
+cp -r devices/2-1 devices/3-1
+if run_watch ambiguous;then exit 1;fi
+grep 'ambiguous USB identity' result
+[[ ! -s calls ]]
