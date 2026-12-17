@@ -187,13 +187,25 @@ SENEMOS_SOURCE="$LINUX_SOURCE" SENEMOS_CONFIG="$GUEST_CONFIG" ./senemos-derle.sh
     "$INSPECTOR" "$VM_LAUNCHER" "$NEW_LOGS"
 ```
 
-This variant requires QEMU UFS and sfdisk with 4096-byte sector support.
-The virtio disk holds only the Linux launcher. UFS LU 4 carries the slot
-partitions and LU 0 carries metadata, misc, super, vbmeta_system and blank
-userdata. The guest first checks the failure when the boot UUID selects
-only LU 4. It then selects the discovered controller and requires Boot
-Control registration and a checkpoint request for an unconfirmed slot.
-All disks use temporary snapshots and are checked for changes on exit.
+This variant requires QEMU UFS, mkfs.fat and sfdisk with 4096-byte sector
+support. Only the virtio launcher has the kernel's required `linux` GPT
+name. On UFS LU 0 the separate `fedora_fixture` partition contains a
+synthetic ext4 filesystem labeled UKE_LINUX. This tests preservation of
+its contents, not the physical boot selector. Never use a real root or
+calibration image in the guest.
+
+The guest first checks the failure when a boot UUID selects only LU 4.
+With the discovered controller it requires six individual vendor mounts,
+Boot Control registration and a checkpoint request for an unconfirmed
+slot. The modem, DSP, Bluetooth, persist, qmcs and spunvm filesystems
+contain no device firmware or private data.
+
+The test compares the two writable UFS copies before discarding them.
+LU 4 must remain unchanged. On LU 0 the signed boot may update F2FS
+metadata and must produce the initial Virtual A/B header in misc and
+the two FAT16 mounted flags. All other bytes must match, including
+Fedora, persist, blank userdata and both GPTs. Failed discovery and
+AVB rejection require unchanged disks.
 
 Optionally append `--qtee "$TRANSPORT"` immediately after `--ufs`.
 Supply the private output of `boot/initramfs/android/prepare-android17-qtee.sh`

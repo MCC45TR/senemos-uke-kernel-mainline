@@ -136,8 +136,20 @@ on late-fs
 RC
     chmod 0644 vendor.fs/etc/init/vm-storage.rc
     if (( ufs_test ));then
+        install -d -m755 vendor.fs/{firmware_mnt,dsp,bt_firmware}
+        sed -i '/^on late-fs/i\
+on fs\
+    mount_all /vendor/etc/fstab.qcom --early' vendor.fs/etc/init/vm-storage.rc
+        # Map only the synthetic PCI UFS aliases to the product's existing
+        # platform partition types. Do not introduce new access rights.
+        local contexts=vendor.fs/etc/selinux/vendor_file_contexts name label
+        for name in persist modem_a dsp_a bluetooth_a qmcs spunvm;do
+            label=$(matchpathcon -n -f "$contexts" "/dev/block/platform/soc/1d84000.ufshc/by-name/$name")
+            [[ $label =~ ^u:object_r:vendor_[a-z_]+_block_device:s0$ ]]
+            printf '\n/dev/block/by-name/%s %s\n' "$name" "$label" >>"$contexts"
+        done
         # Capture the actual vdc result before mount_all reuses it.
-        sed -i '/^    mount_all /i\    exec - system system -- /system/bin/vdc checkpoint needsCheckpoint' vendor.fs/etc/init/vm-storage.rc
+        sed -i '/^    mount_all .* --late$/i\    exec - system system -- /system/bin/vdc checkpoint needsCheckpoint' vendor.fs/etc/init/vm-storage.rc
         # LU 4 appears as the second SCSI disk when only two LUs exist.
         grep -Eq '^/dev/block/sda +u:object_r:vendor_gpt_block_device:s0$' vendor.fs/etc/selinux/vendor_file_contexts
         printf '\n%s\n' '/dev/block/sdb u:object_r:vendor_gpt_block_device:s0' \
@@ -257,7 +269,8 @@ if (( ufs_test ));then
     unit=4096
     boot_mb=100
     ln -s "$scratch/lu0.raw" lu0.raw
-    truncate -s "$((super_mb+128+userdata_mb))M" lu0.raw
+    ln -s "$scratch" write-layer
+    truncate -s "$((super_mb+400+userdata_mb))M" lu0.raw
     truncate -s 64M lu4.raw
     {
         echo 'label: gpt'
@@ -266,6 +279,11 @@ if (( ufs_test ));then
         echo "size=${super_mb}M, name=super"
         echo 'size=4M, name=vbmeta_system_a'
         echo "size=${userdata_mb}M, name=userdata"
+        echo 'size=64M, name=fedora_fixture'
+        echo 'size=32M, name=persist'
+        for part in modem_a dsp_a bluetooth_a qmcs spunvm;do
+            echo "size=32M, name=$part"
+        done
     } | sfdisk -q --sector-size "$unit" --no-reread --no-tell-kernel lu0.raw
     {
         echo 'label: gpt'
@@ -274,8 +292,10 @@ if (( ufs_test ));then
         done
     } | sfdisk -q --sector-size "$unit" --no-reread --no-tell-kernel lu4.raw
     disks+=(lu0.raw lu4.raw)
-    drives+=(-drive if=none,id=main,format=raw,file=lu0.raw,snapshot=on
-             -drive if=none,id=slots,format=raw,file=lu4.raw,snapshot=on
+    # Keep the guest's actual write layer until it has been inspected.
+    # Only disposable regular files in this test's private workspace.
+    drives+=(-drive if=none,id=main,format=raw,file=write-layer/active.raw
+             -drive if=none,id=slots,format=raw,file=write-layer/slots.raw
              -device ufs,id=ufs0,serial=vm-test
              -device ufs-lu,bus=ufs0,drive=main,lun=0
              -device ufs-lu,bus=ufs0,drive=slots,lun=4)
@@ -301,10 +321,25 @@ for disk in "${disks[@]}";do
     if [[ $disk == boot.raw ]];then block_size=512;fi
     sfdisk --sector-size "$block_size" -J "$disk" >"$disk.table"
 done
-for part in metadata super vbmeta_a vbmeta_system_a;do
+fat_state=()
+images=(metadata super vbmeta_a vbmeta_system_a)
+if (( ufs_test ));then
+    for part in fedora_fixture persist;do
+        mkdir "$part.fixture"
+        printf 'synthetic %s marker\n' "$part" >"$part.fixture/marker"
+    done
+    mkfs.ext4 -qF -b4096 -L UKE_LINUX -d fedora_fixture.fixture fedora_fixture.test 16384
+    mkfs.ext4 -qF -b4096 -L persist -d persist.fixture persist.test 8192
+    mkfs.ext4 -qF -b4096 dsp_a.test 8192
+    for part in modem_a bluetooth_a qmcs spunvm;do
+        mkfs.fat -S "$unit" -s 1 -F 16 -C "$part.test" 32768
+    done
+    images+=(fedora_fixture persist modem_a dsp_a bluetooth_a qmcs spunvm)
+fi
+for part in "${images[@]}";do
     case $part in
-        metadata|super) src=$part.test;;
-        *) src=${part%_a}.img;;
+        vbmeta_a|vbmeta_system_a) src=${part%_a}.img;;
+        *) src=$part.test;;
     esac
     disk=boot.raw
     if (( ufs_test ));then
@@ -313,8 +348,61 @@ for part in metadata super vbmeta_a vbmeta_system_a;do
     fi
     read -r sector count < <(jq -er --arg p "$part" --argjson unit "$unit" '.partitiontable | select(.sectorsize==$unit) | .partitions[]|select(.name==$p)|[.start,.size]|@tsv' "$disk.table")
     (( $(stat -Lc%s "$src") <= count*unit ))
+    if (( ufs_test ));then
+        case $part in
+            metadata) meta_start=$((sector*unit));meta_end=$(((sector+count)*unit));;
+            fedora_fixture) linux_start=$((sector*unit));;
+            persist) persist_start=$((sector*unit));;
+            qmcs|spunvm) fat_state+=("$((sector*unit+37))");;
+        esac
+    fi
     dd if="$src" of="$disk" bs=1M seek="$((sector*unit))" oflag=seek_bytes conv=notrunc,sparse status=none
 done
+check_lu0() {
+    # Signed init mounts F2FS metadata. Compare every other byte with
+    # the expected post-boot contents, including both GPT copies.
+    if [[ $1 != signed ]];then
+        cmp -s lu0.raw write-layer/active.raw
+        return
+    fi
+    cmp -s -n "$meta_start" write-layer/expected.raw write-layer/active.raw &&
+        cmp -s -i "$meta_end" write-layer/expected.raw write-layer/active.raw
+}
+report_lu0() {
+    local name sector count start length
+    while read -r name sector count;do
+        start=$((sector*unit))
+        length=$((count*unit))
+        if ! cmp -s -i "$start" -n "$length" lu0.raw write-layer/active.raw;then
+            echo "$name changed (start $start)"
+            if [[ $name != metadata ]];then
+                cmp -l -i "$start" -n "$length" lu0.raw write-layer/active.raw | head -32 || :
+            fi
+        fi
+    done < <(jq -r '.partitiontable.partitions[]|[.name,.start,.size]|@tsv' lu0.raw.table)
+}
+if (( ufs_test ));then
+    # bootloader_message_core.h, SYSTEM_SPACE_OFFSET_IN_MISC and
+    # InitMiscVirtualAbMessageIfNeeded, version 2, little endian 0x56740ab0.
+    misc=$(jq -er '.partitiontable.partitions[]|select(.name=="misc" and .size==1024)|.start' lu0.raw.table)
+    ab_offset=$((misc*unit+32768))
+    cp -L --reflink=auto --sparse=always lu0.raw write-layer/expected.raw
+    printf '\x02\xb0\x0a\x74\x56' | dd of=write-layer/expected.raw bs=1 seek="$ab_offset" conv=notrunc status=none
+    # These two empty FAT16 fixtures are mounted rw until QEMU stops.
+    # Linux fat_set_state sets FAT_STATE_DIRTY in each FAT16 boot sector.
+    [[ ${#fat_state[@]} == 2 ]]
+    for offset in "${fat_state[@]}";do
+        printf '\x01' | dd of=write-layer/expected.raw bs=1 seek="$offset" conv=notrunc status=none
+    done
+    (( meta_start > 0 && meta_end <= misc*unit && ab_offset+64 < linux_start && linux_start < persist_start ))
+    for start in "$linux_start" "$persist_start";do
+        # Corrupt one byte of ext4 magic and prove the comparison notices.
+        cp --reflink=auto --sparse=always write-layer/expected.raw write-layer/active.raw
+        printf '\0' | dd of=write-layer/active.raw bs=1 seek="$((start+1080))" conv=notrunc status=none
+        if check_lu0 signed;then echo 'Undetected ext4 change' >&2;exit 1;fi
+        rm write-layer/active.raw
+    done
+fi
 sha256sum "${disks[@]}" >disk.sha256
 for test in discover signed mismatch;do
     cat >args <<CONFIG
@@ -341,10 +429,23 @@ CONFIG
     limit=30
     if [[ $test == signed && -n $services ]];then limit=55;fi
     if [[ $test == signed && -n $softpipe ]];then limit=160;fi
-    (ulimit -f 4096;exec timeout -k 3 "$limit" "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1536M \
+    if (( ufs_test ));then
+        cp -L --reflink=auto --sparse=always lu0.raw write-layer/active.raw
+        cp --sparse=always lu4.raw write-layer/slots.raw
+        [[ -f write-layer/active.raw && ! -L write-layer/active.raw && ! write-layer/active.raw -ef lu0.raw ]]
+    fi
+    # Cap the log independently of writes to the large disposable disk.
+    timeout -k 3 "$limit" "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1536M \
         -accel tcg -no-reboot -nodefaults -display none -monitor none -serial stdio -nic none \
-        -kernel "$dev/Image" -initrd cfg "${drives[@]}") >"$logs/$test.log" 2>&1 || rc=$?
+        -kernel "$dev/Image" -initrd cfg "${drives[@]}" 2>&1 | head -c 4194304 >"$logs/$test.log" || rc=$?
     [[ $rc == 0 || $rc == 124 ]]
+    (( $(stat -c%s "$logs/$test.log") < 4194304 ))
+    if (( ufs_test ));then
+        cmp lu4.raw write-layer/slots.raw
+        check_lu0 "$test" || { report_lu0 >"$logs/$test.changes";echo "$test unexpected LU 0 difference" >&2;exit 1; }
+        echo "ufs: $test Fedora, persist, userdata and slot disk unchanged."
+        rm write-layer/{active,slots}.raw
+    fi
     sha256sum --quiet -c disk.sha256
     tr -d '\r' <"$logs/$test.log" >normalized
     grep -Fxq "vm-init: kernel $release, executing /init as PID 1" normalized
@@ -401,6 +502,16 @@ CONFIG
                     grep -Fq "servicemanager: get${hal}HalManifest: Successfully processed VINTF information" normalized
                 done
                 if (( ufs_test ));then
+                    # Android can report mount_all success after a failed mount.
+                    for mount in persist,/mnt/vendor/persist,ext4 modem_a,/vendor/firmware_mnt,vfat \
+                                 dsp_a,/vendor/dsp,ext4 bluetooth_a,/vendor/bt_firmware,vfat \
+                                 qmcs,/mnt/vendor/qmcs,vfat spunvm,/mnt/vendor/spunvm,vfat;do
+                        IFS=, read -r name target type <<<"$mount"
+                        pattern="__mount(source=/dev/block/bootdevice/by-name/$name,target=$target,type=$type)"
+                        [[ $(grep -Fc "$pattern" normalized) == 1 ]]
+                        grep -Fq "$pattern=0: Success" normalized
+                    done
+                    echo 'PASS six early vendor mounts and unchanged Fedora, persist and slot contents'
                     if [[ -n $graphics_out ]];then
                         check_penguin_graphics || graphics_rc=$?
                         if (( graphics_rc ));then echo "Graphics test failed ($graphics_rc)" >&2;fi
