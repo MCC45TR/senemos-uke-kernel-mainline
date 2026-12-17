@@ -871,6 +871,26 @@ Keep this whole-device super image off the tablet. It replaces both
 groups and carries no root AVB authorization. It cannot migrate Fedora
 from userdata or provision the selector state partition.
 
+### Rehearse replacement and restoration of a Fedora super copy
+
+For a Uke layout with the three original logical volumes
+`system_a` (swap), `fedora_esp` and `fedora_boot`, use an offline
+Zstandard backup of the complete super partition. Keep this file
+private and mode 0600. Provide the independently recorded raw device
+SHA-256 and the digest of the shared super build's `SHA256SUMS`.
+Use a private, reflink-capable workspace with 40 GiB free.
+
+```bash
+TMPDIR="$PRIVATE_WORK" tests/boot-dispatch/android17-penguin-restore-super.sh \
+    "$PRIVATE_BACKUP" "$RAW_SHA256" "$SHARED_SUPER_DIR" "$SUMS_SHA256"
+```
+
+This PC test checks the original volume extents and types, applies
+the expanded image to a disposable file, reads all fourteen logical
+images and restores every byte from backup. It does not test a
+bootloader write or authorize a device installation. Keep recovery
+backups separate from releases and source repositories.
+
 ## Local system and vendor module images
 
 Use the same development output, verified module tree and raw system
