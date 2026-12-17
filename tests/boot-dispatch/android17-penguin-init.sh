@@ -850,7 +850,10 @@ CONFIG
         grep -Fxq 'vm-init: switched to verified Android archive on tmpfs' normalized
     fi
     grep -Fq 'init: init first stage started!' normalized
-    grep -Fq "init: Loaded 35 modules from /lib/modules/$release" normalized
+    mode=shared
+    if (( standalone ));then mode=standalone;fi
+    bash "$repo/boot/android17/penguin/early-modules.sh" "$mode" >early.expected
+    grep -Fq "init: Loaded $(wc -l <early.expected) modules from /lib/modules/$release" normalized
     # Check the actual argument passed by Android init, including the
     # discovery and invalid AVB cases. QEMU cannot attest Qualcomm HWKM.
     awk -v expected="qcom_ice.ko with args 'use_wrapped_keys=1'" '
@@ -858,8 +861,11 @@ CONFIG
         /init: Loaded kernel module .*\/qcom_ice\.ko$/ {ready=ice}
         /init: Loading module .*\/ufs-qcom\.ko / {if (!ready || ++ufs != 1) bad=1}
         END {exit bad || !ufs}' normalized
-    sed -n 's@^.*init: Loaded kernel module /lib/modules/[^/]*/\(kernel/.*\.ko\)$@\1.zst@p' normalized | sort >loaded
-    grep '^kernel/' "$repo/boot/initramfs/android/uke-android17.modules" | sort | cmp - loaded
+    sed -n 's@^.*init: Loaded kernel module /lib/modules/[^/]*/\(kernel/.*\.ko\)$@\1@p' normalized >loaded
+    sort loaded |cmp - <(sort early.expected)
+    if (( standalone ));then
+        grep -E '/(nvmem_qcom-spmi-sdam|nvmem-reboot-mode|qcom-pon)\.ko$' loaded |cmp - <(tail -3 early.expected)
+    fi
     if [[ $test == discover ]]; then
         if (( ufs_test ));then
             controller=$(sed -nE 's@^.*init: Boot device ([a-f0-9]+\.pcie)/pci[^ ]+:4 found via partition UUID.*@\1@p' normalized)

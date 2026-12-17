@@ -52,8 +52,10 @@ file init | grep -q 'ARM aarch64.*statically linked.*Android 37'
 # Generate from an explicit inventory. Neither additional files nor symlinks
 # from the module tree should become part of the boot archive.
 prefix=lib/modules/$release
-sed 's/\.zst$//' "$repo/boot/initramfs/android/uke-android17.modules" >early
-[[ $(wc -l <early) == 35 ]]
+mode=shared
+if grep -Fxq 'boot_profile=penguin-standalone-v4' "$tree/senemos.txt";then mode=standalone;fi
+bash "$here/early-modules.sh" "$mode" >early
+count=$(wc -l <early)
 grep -Fxq "$(digest early)  early" "$tree/senemos.txt"
 cp -a "$tree/first_stage_ramdisk" ramdisk
 [[ -z $(find ramdisk ! -type f ! -type d -print -quit) ]]
@@ -67,7 +69,7 @@ printf '%s\n' 'options qcom_ice use_wrapped_keys=1' | cmp - "ramdisk/$prefix/mod
 (cd ramdisk; xargs -d '\n' sha256sum <../expected) >actual
 sed -n 's|  \./first_stage_ramdisk/|  |p' "$tree/SHA256SUMS" | cmp - actual
 grep -Fxq "$(digest "$tree/modules.verified")  modules.verified" "$tree/senemos.txt"
-sed -n '1,35p' "$tree/modules.verified" | sort -k2 | cmp - <(grep '  lib/modules/.*/kernel/' actual)
+head -n "$count" "$tree/modules.verified" | sort -k2 | cmp - <(grep '  lib/modules/.*/kernel/' actual)
 # Generate only the parent directories required by the approved files.
 awk -F/ '{p=$1; print p; for (i=2;i<NF;i++) {p=p "/" $i; print p}}' expected | sort -u >directories
 (cd ramdisk;find lib -type d -print | sort | cmp - ../directories)

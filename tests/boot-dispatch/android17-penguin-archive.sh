@@ -57,6 +57,19 @@ cp "$root/modules.options" original
 : >"$root/modules.options"
 mutate
 cp original "$root/modules.options"
+if grep -Fxq 'boot_profile=penguin-standalone-v4' modules/senemos.txt;then
+    cp "$root/modules.load" early
+    tail -3 early |cmp - <(printf '%s\n' kernel/drivers/nvmem/nvmem_qcom-spmi-sdam.ko \
+        kernel/drivers/power/reset/nvmem-reboot-mode.ko kernel/drivers/power/reset/qcom-pon.ko)
+    for pos in 36 37 38;do
+        sed "${pos}d" early >"$root/modules.load"
+        mutate
+    done
+    awk 'NR==36 {provider=$0;next} {print} NR==37 {print provider}' early >"$root/modules.load"
+    mutate
+    cp early "$root/modules.load"
+    echo 'PASS missing PMIC parent, missing reboot drivers and reversed provider order rejected'
+fi
 printf X >>"$root/kernel/drivers/soc/qcom/qcom_ice.ko"
 mutate
 echo 'PASS repeatable PenguinOS archive and refusal of collision, corrupt inputs, unexpected paths and changed ICE'

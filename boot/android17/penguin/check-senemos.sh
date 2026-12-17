@@ -67,7 +67,18 @@ for sym in uke_ufs_overlay uke_usb_overlay uke_native_panels;do
     grep -Eq "^[[:xdigit:]]+ [dr] $sym$" System.map
 done
 echo 'Verified Senemos ABL handoff, UFS, USB and panel selection symbols.' >&2
-sed 's/\.zst$//' "$android/uke-android17.modules" >early
+mode=shared
+if [[ $standalone == true ]];then
+    mode=standalone
+    for flag in SPMI SPMI_MSM_PMIC_ARB MFD_SPMI_PMIC NVMEM REBOOT_MODE INPUT_PM8941_PWRKEY;do
+        grep -Fxq "CONFIG_$flag=y" config
+    done
+    for flag in NVMEM_SPMI_SDAM NVMEM_REBOOT_MODE POWER_RESET_QCOM_PON;do
+        grep -Fxq "CONFIG_$flag=m" config
+    done
+fi
+bash "$repo/boot/android17/penguin/early-modules.sh" "$mode" >early
+count=$(wc -l <early)
 # The 7.3.9 Uke configuration uses modular RC with CEC remote support.
 # Preserve the older, signed 7.3.8 display inventory independently.
 grep -Fxq CONFIG_RC_CORE=m config
@@ -75,9 +86,9 @@ grep -Fxq CONFIG_MEDIA_CEC_RC=y config
 sed -e '/^kernel\/drivers\/media\/cec\/core\/cec\.ko\.zst$/i kernel/drivers/media/rc/rc-core.ko' \
     -e 's/\.zst$//' "$android/uke-android17-display.modules" >late
 cp "$repo/boot/android17/penguin/system.modules" system
-[[ $(wc -l <early) == 35 && $(wc -l <system) == 3 && $(wc -l <late) == 22 ]]
+[[ $(wc -l <system) == 3 && $(wc -l <late) == 22 ]]
 cat early system late >selected
-[[ $(sort -u selected|wc -l) == 60 ]]
+[[ $(sort -u selected|wc -l) == $((count+25)) ]]
 tar --zstd -xf modules.tar.zst --no-same-owner --no-same-permissions -- "lib/modules/$release/kernel"
 openssl x509 -inform DER -in signing_key.x509 -out cert.pem
 prefix=lib/modules/$release
@@ -99,6 +110,12 @@ while IFS= read -r path; do
     loaded[$path]=yes
     sha256sum "$file" >>modules.verified
 done <selected
+if [[ $standalone == true ]];then
+    for pair in nvmem/nvmem_qcom-spmi-sdam:qcom,spmi-sdam \
+                power/reset/nvmem-reboot-mode:nvmem-reboot-mode power/reset/qcom-pon:qcom,pm8998-pon;do
+        modinfo -F alias "$prefix/kernel/drivers/${pair%:*}.ko" |grep -Fx "of:N*T*C${pair#*:}" >/dev/null
+    done
+fi
 # The stock Uke RPMB listener uses UFS BSG. QTEE binds to the
 # platform device created by SCM on a supported board.
 qtee=kernel/drivers/tee/qcomtee/qcomtee.ko
@@ -156,4 +173,4 @@ if [[ -n $out ]]; then
     [[ ! -d staged ]]
 fi
 cat senemos.txt
-echo 'Verified 35 first-stage, 3 system and 22 display modules. Development only. No embedded initramfs.' >&2
+echo "Verified $count first-stage, 3 system and 22 display modules. Development only. No embedded initramfs." >&2

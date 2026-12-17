@@ -52,6 +52,11 @@ cat vendor_boot/vendor_ramdisk00 init_boot/ramdisk |cmp - abl.cpio.gz
 gzip -dc init_boot/ramdisk |cpio --quiet -it |cmp - <(echo init)
 gzip -dc init_boot/ramdisk |cpio --quiet -i --to-stdout init >init
 gzip -dc vendor_boot/vendor_ramdisk00 |cpio --quiet -i --to-stdout first_stage_ramdisk/fstab.qcom >fstab
+prefix=lib/modules/$(jq -er .release_id android-ramdisk.json)
+bash "$here/early-modules.sh" standalone >early
+gzip -dc vendor_boot/vendor_ramdisk00 |cpio --quiet -it >platform.list
+grep -E '\.ko(\.zst)?$' platform.list |sort |cmp - <(sed "s|^|$prefix/|" early |sort)
+gzip -dc vendor_boot/vendor_ramdisk00 |cpio --quiet -i --to-stdout "$prefix/modules.load" |cmp - early
 [[ $(digest init) == "$(jq -er .init_sha256 android-ramdisk.json)" ]]
 [[ $(digest fstab) == cc64f4adc5796f1c5f681d69e2fc76f904c1859c8148264f7ae95fce1c642691 ]]
 [[ $(digest fstab) == "$(jq -er .fstab_sha256 android-ramdisk.json)" ]]

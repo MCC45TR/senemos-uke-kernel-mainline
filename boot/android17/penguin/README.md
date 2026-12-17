@@ -43,8 +43,9 @@ services can use hardware randomness before vendor module loading.
 The standalone DTB identifies the board.
 Keep the bootloader-supplied hardware description for the kernel's
 early transformation. Do not substitute the standalone DTB.
-The output contains 35 first-stage modules, three system modules for
-FUSE, uinput and UHID, and 22 display and touch modules. Regenerate
+The shared profile contains 35 first-stage modules. Standalone Android
+uses 38. Both profiles include three system modules for FUSE, uinput
+and UHID, and 22 display and touch modules. Regenerate
 older two-group trees. Preserve the release and SHA-256 receipt.
 First-stage Android init reads `modules.options` to request wrapped keys
 from Qualcomm ICE before the UFS host probes. Regenerate older trees
@@ -79,7 +80,14 @@ dev="$PWD/.senemos-arm64/latest"
 ```
 
 The verifier compares the embedded config against the baseline and
-checks the signed module groups. To test the direct Android entry on
+checks the signed module groups. The standalone vendor ramdisk loads
+the PMIC SDAM provider before the NVMEM reboot-mode consumer. It also
+loads the PON parent for the power and reset keys. Rebuild older
+standalone module trees and regenerate the vendor boot image and its
+AVB descriptors together. QEMU checks module loading. Physical key
+events and bootloader entry require separate tablet tests.
+
+To test the direct Android entry on
 the PC, use the host tools listed in the first-stage guest section,
 including fdtget, and export GEN_INIT_CPIO. Use a fresh log directory
 for each run. Add --slot-b immediately after --standalone to test B.
@@ -306,8 +314,10 @@ observer=tests/boot-dispatch/android17-penguin-usb.sh
 bash "$observer" --fedora "$SSH_HELPER" "$GEOMETRY"
 ```
 
-The read-only check reports Fedora root ownership, reboot authorization
-and USB state. A challenge requires interactive authorization. Use
+The read-only check verifies the registered bootloader mode, its
+device tree link to the PMK8550 provider and the two PMIC input devices.
+It reports Fedora root ownership, reboot authorization and USB state.
+A challenge requires interactive authorization. Use
 `--wait` in place of `--fedora` before a separately authorized transition
 to observe Fastboot for up to 180 seconds. The PC matches the boot
 identity, checks the Uke product, slot, snapshot status and bootability

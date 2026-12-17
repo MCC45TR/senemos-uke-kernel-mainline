@@ -5,11 +5,11 @@ set -Eeuo pipefail
 export LC_ALL=C
 umask 077
 partition=vendor_dlkm
-range=39,60p
+range=4,25p
 group=late
 if [[ ${1:-} == --system ]];then
     partition=system_dlkm
-    range=36,38p
+    range=1,3p
     group=system
     shift
 fi
@@ -35,10 +35,14 @@ done
 grep -Fxq "$(digest "$tree/modules.verified")  modules.verified" "$tree/senemos.txt"
 source "$repo/boot/android17/penguin/dlkm-image.sh"
 dlkm_list "$partition" >inventory
-[[ $(wc -l <"$tree/modules.verified") == 60 ]]
+mode=shared
+if grep -Fxq 'boot_profile=penguin-standalone-v4' "$tree/senemos.txt";then mode=standalone;fi
+bash "$repo/boot/android17/penguin/early-modules.sh" "$mode" >early
+grep -Fxq "$(digest early)  early" "$tree/senemos.txt"
+[[ $(wc -l <"$tree/modules.verified") == $(($(wc -l <early)+25)) ]]
 grep -Fxq "$(digest inventory)  $group" "$tree/senemos.txt"
 cp -a "$tree/$partition" fs
-sed -n "$range" "$tree/modules.verified" | sed "s|  lib/modules/$release/|  |" >verified
+tail -n 25 "$tree/modules.verified" |sed -n "$range" | sed "s|  lib/modules/$release/|  |" >verified
 dlkm_image "$partition" "$product" local-payload "$tree/senemos.txt"
 # Also bind every module to the original kernel archive, independent of staged hashes.
 sed "s|^|lib/modules/$release/|" inventory >selected

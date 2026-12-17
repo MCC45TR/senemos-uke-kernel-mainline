@@ -27,8 +27,26 @@ root=$(findmnt -n -o SOURCE /)
 map=$(lsblk -bnrpo NAME,TYPE,SIZE,PARTLABEL)
 role=$(awk -v dev="$root" '$1==dev && $2=="part" {print $4}' <<<"$map")
 [[ $role == userdata || $role == linux ]]
-[[ -e /sys/bus/platform/drivers/nvmem-reboot-mode/soc:reboot_reason &&
-   $(od -An -tx1 /proc/device-tree/soc/reboot_reason/mode-bootloader |tr -d ' \n') == 00000002 ]]
+# Inspect the live binding and the registered modes. Never read or write
+# the NVMEM contents. Two PMICs may have an identically named SDAM.
+mode=/sys/bus/platform/drivers/nvmem-reboot-mode/soc:reboot_reason/of_node
+pmic=/sys/firmware/devicetree/base/soc/qcom,spmi@c42d000/qcom,pmk8550@0
+cell=$pmic/sdam@7100/restart@48
+dt_hex(){ od -An -tx1 "$1" |tr -d ' \n'; }
+[[ $(readlink -e "$mode") == /sys/firmware/devicetree/base/soc/reboot_reason &&
+   $(dt_hex "$mode/mode-bootloader") == 00000002 &&
+   $(dt_hex "$cell/reg") == 0000004800000001 &&
+   $(dt_hex "$cell/bits") == 0000000100000007 ]]
+cmp -s "$cell/phandle" "$mode/nvmem-cells"
+tr -d '\0' </sys/class/reboot-mode/nvmem-reboot-mode/reboot_modes |grep -w bootloader >/dev/null
+found=0
+for path in /sys/bus/nvmem/devices/*/of_node;do
+    if [[ $(readlink -e "$path") == "$pmic/sdam@7100" ]];then found=$((found+1));fi
+done
+[[ $found == 1 ]]
+for name in pmic_resin pmic_pwrkey;do
+    grep -Fx "$name" /sys/class/input/input*/name >/dev/null
+done
 auth(){
     busctl call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager "$1" |
         sed -n 's/^s "\([a-z]*\)"$/\1/p'
@@ -39,6 +57,7 @@ jq -cn --arg id "$(printf %s "$serial"|sha256sum|cut -d' ' -f1)" \
     --arg reboot "$(auth CanReboot)" --arg parameter "$(auth CanRebootParameter)" \
     --arg parts "$(awk '$2=="part" && NF==4 {print $4,$3}' <<<"$map")" \
     '{id:$id,slot:$slot,root:$role,kernel:$kernel,usb:$usb,reboot:$reboot,parameter:$parameter,
+      bootloader_mode:"registered",pmic_keys:"present",
       parts:($parts|split("\n")|map(split(" ")|{key:.[0],value:(.[1]|tonumber)}))}'
 FEDORA
 ) || fail 'could not verify the running Fedora device'
@@ -48,11 +67,13 @@ jq -e --slurpfile g "$geometry" '
     ($g[0].partitions|keys)==(["misc","metadata","super","userdata",
         (("boot","dtbo","init_boot","recovery","vbmeta","vbmeta_system","vendor_boot") + ("_a","_b"))]|sort) and
     (.id|test("^[a-f0-9]{64}$")) and (.slot=="a" or .slot=="b") and
+    .bootloader_mode=="registered" and .pmic_keys=="present" and
     (.parts|group_by(.key)|all(length==1)) and
     $actual.ssd==32768 and $actual.super==11274289152 and
     ($g[0].partitions|to_entries|all(.value==$actual[.key]))' <<<"$snapshot" >/dev/null ||
     fail 'board or partition geometry differs'
-jq -c '{kernel,slot,root,usb,reboot,parameter,geometry:"matched",operation:"observe-only"}' <<<"$snapshot"
+jq -c '{kernel,slot,root,usb,reboot,parameter,bootloader_mode,pmic_keys,
+    geometry:"matched",operation:"observe-only"}' <<<"$snapshot"
 if [[ $(jq -r .root <<<"$snapshot") == userdata ]];then
     echo 'Fedora owns userdata. Do not flash or format.' >&2
 fi

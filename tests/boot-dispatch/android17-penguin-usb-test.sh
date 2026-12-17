@@ -15,7 +15,11 @@ cat >ssh <<'EOF'
 #!/bin/bash
 test "$1" == 'bash -s' || exit 1
 cat >/dev/null
-jq -c --arg id "$(printf uke_test |sha256sum|cut -d' ' -f1)" '{id:$id,root:"userdata",kernel:"7.3.9",slot:"a",usb:"configured",reboot:"challenge",parameter:"challenge",parts:((.partitions+{ssd:32768})|to_entries)}' /work/geo
+jq -c --arg id "$(printf uke_test |sha256sum|cut -d' ' -f1)" --arg omit "$MUT" '
+    {id:$id,root:"userdata",kernel:"7.3.9",slot:"a",usb:"configured",reboot:"challenge",
+     parameter:"challenge",bootloader_mode:"registered",pmic_keys:"present",
+     parts:((.partitions+{ssd:32768})|to_entries)}
+    | if ($omit=="bootloader_mode" or $omit=="pmic_keys") then del(.[$omit]) else . end' /work/geo
 EOF
 cat >bin/fastboot <<'EOF'
 #!/bin/bash
@@ -54,6 +58,12 @@ for scenario in product current-slot unlocked slot-count is-userspace slot-succe
  grep -Eq 'USB observation stopped: (unexpected|ambiguous)' result
  if grep -q INVALID calls;then exit 1;fi
  echo "PASS rejected $scenario"
+done
+for missing in bootloader_mode pmic_keys;do
+    if run_watch "$missing";then exit 1;fi
+    grep -q 'board or partition geometry differs' result
+    [[ ! -s calls ]]
+    echo "PASS refused missing $missing before USB"
 done
 cp -r devices/2-1 devices/3-1
 if run_watch ambiguous;then exit 1;fi
