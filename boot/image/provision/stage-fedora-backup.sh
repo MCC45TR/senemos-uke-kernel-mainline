@@ -6,13 +6,13 @@ set -Eeuo pipefail
 export LC_ALL=C
 umask 077
 ulimit -c 0
-[[ $EUID != 0 && $(uname -sm) == 'Linux x86_64' && $# == 10 ]] || {
-    echo 'Usage: stage-fedora-backup.sh CAPTURE.cpio.gz SHA256 SOURCE SHA256 E2IMAGE SHA256 CONTROL_RPMDB CONTROL_RPM SHA256 DEVICE_PAIR_DIR' >&2
+[[ $EUID != 0 && $(uname -sm) == 'Linux x86_64' && $# == 12 ]] || {
+    echo 'Usage: stage-fedora-backup.sh CAPTURE.cpio.gz SHA256 SOURCE SHA256 E2IMAGE SHA256 CONTROL_RPMDB CONTROL_RPM SHA256 FUSER SHA256 DEVICE_PAIR_DIR' >&2
     exit 2
 }
 here=$(dirname "$(realpath -e -- "$0")")
-device=$(realpath -e -- "${10}")
-[[ $device == "${10}" && ${device##*/} == device && $(stat -fc %T "$device") == tmpfs &&
+device=$(realpath -e -- "${12}")
+[[ $device == "${12}" && ${device##*/} == device && $(stat -fc %T "$device") == tmpfs &&
    $(stat -c '%u:%a' "$device") == "$EUID:700" ]]
 for f in local.pem local.key peer.pem; do
     [[ -f $device/$f && ! -L $device/$f && $(stat -c '%u:%a:%h' "$device/$f") == "$EUID:600:1" ]]
@@ -28,6 +28,7 @@ check_file "$1" "$2"
 check_file "$3" "$4"
 check_file "$5" "$6"
 check_file "$8" "$9"
+check_file "${10}" "${11}"
 [[ -d $7 && ! -L $7 ]]
 work=$(mktemp -d "$device/.stage.XXXXXXXX")
 trap 'find "$work" -depth -delete' EXIT
@@ -43,14 +44,15 @@ rpm2cpio "$work/control.rpm" |cpio -i --quiet --to-stdout './usr/libexec/senemos
 grep -aFq 'Usage: uke-usb-network manual-on|manual-off|' "$work/acm"
 gzip -dc -- "$1" |cpio -it --quiet >"$work/base"
 for path in etc/initrd-release usr/bin/e2fsck usr/bin/udevadm usr/lib/systemd/systemd \
+            usr/lib/systemd/system/sys-kernel-config.mount usr/bin/systemctl \
             usr/bin/uke-boot-status usr/bin/modprobe usr/bin/mount usr/libexec/uke-gpt-capture; do
     grep -Fxq "$path" "$work/base"
 done
-if grep -Eq '^(etc/uke-backup-pair|usr/libexec/uke-(gpt-write|fedora-source|fedora-acm)|usr/bin/e2image|usr/lib/systemd/system/uke-fedora-)' "$work/base"; then
+if grep -Eq '^(etc/uke-backup-pair|usr/libexec/uke-(gpt-write|fedora-source|fedora-acm)|usr/bin/(e2image|fuser)|usr/lib/systemd/system/uke-fedora-)' "$work/base"; then
     echo 'Expected the original capture-only profile' >&2
     exit 1
 fi
-for input in "$3" "$5" "$work/acm"; do
+for input in "$3" "$5" "$work/acm" "${10}"; do
     readelf -h "$input" |grep -E 'Machine:[[:space:]]+AArch64$' >/dev/null
     deps=$(readelf -d "$input" |sed -n 's/^.*Shared library: \[\([^]]*\)\].*$/\1/p')
     while read -r lib; do
@@ -63,6 +65,9 @@ tree=$work/tree
 install -Dm755 "$work/acm" "$tree/usr/libexec/uke-fedora-acm"
 install -Dm755 "$3" "$tree/usr/libexec/uke-fedora-source"
 install -Dm755 "$5" "$tree/usr/bin/e2image"
+# Control checks the serial line for remaining local users before unbinding.
+install -Dm755 "${10}" "$tree/usr/bin/fuser"
+check_file "$tree/usr/bin/fuser" "${11}"
 check_file "$tree/usr/libexec/uke-fedora-source" "$4"
 check_file "$tree/usr/bin/e2image" "$6"
 install -Dm644 -t "$tree/usr/lib/systemd/system" "$here"/uke-fedora-backup.{target,service} \
@@ -72,7 +77,7 @@ install -m600 -t "$tree/etc/uke-backup-pair" "$device"/{local.key,local.pem,peer
 # All parent directories already exist in the reviewed first member.
 (
     cd "$tree"
-    find etc/uke-backup-pair usr/bin/e2image usr/libexec/uke-fedora-{acm,source} usr/lib/systemd/system/uke-fedora-* -print0 |
+    find etc/uke-backup-pair usr/bin/{e2image,fuser} usr/libexec/uke-fedora-{acm,source} usr/lib/systemd/system/uke-fedora-* -print0 |
         sort -z |cpio --quiet -o -0 -H newc --reproducible --owner=0:0 |gzip -n -9
 ) >"$work/private.gz"
 gzip -t "$work/private.gz"

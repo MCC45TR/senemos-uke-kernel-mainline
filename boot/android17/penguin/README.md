@@ -207,7 +207,7 @@ super, GPT and user files before considering any layout change.
 ### Check the offline Fedora backup profile
 
 Use a verified capture-only initramfs, the ARM64 Fedora transfer program,
-ARM64 e2image and the signed ARM64 uke-control RPM. Supply independent
+ARM64 e2image and fuser, and the signed ARM64 uke-control RPM. Supply independent
 SHA-256 pins and a dedicated RPM database containing the trusted signing
 key. The private profile uses the manual USB serial commands from Control.
 It leaves the original initramfs USB service unchanged.
@@ -219,7 +219,7 @@ user emulator, Bubblewrap and at least 512 MiB available on /dev/shm.
 SENEMOS_QEMU="$EMU" SENEMOS_QEMU_SHA256="$EMU_SHA" \
     bash tests/boot-dispatch/fedora-dualboot-profile.sh \
     "$CAPTURE" "$CAPTURE_SHA" "$SOURCE" "$SOURCE_SHA" "$E2IMAGE" "$E2IMAGE_SHA" \
-    "$CONTROL_RPMDB" "$CONTROL_RPM" "$CONTROL_SHA"
+    "$CONTROL_RPMDB" "$CONTROL_RPM" "$CONTROL_SHA" "$FUSER" "$FUSER_SHA"
 ```
 
 This checks the private member, service definitions, board identity
