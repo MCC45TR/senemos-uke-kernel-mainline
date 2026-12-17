@@ -167,6 +167,13 @@ for patch application, reversal and Blueprint formatting. Run
 Verify that the merged APK requests the subscription permission. The
 window adapter rejects a disabled device unlock listener before registering.
 
+With aapt2, zipalign and dexdump on PATH, run
+`bash tests/session/penguin-apk.sh HOSTED_APK` on the full PenguinSystemUI
+APK before any DEX stripping. It checks the merged permission, alignment,
+ARM64 library, JNI exports and class definitions. Use
+`--inputs BASE_APK SHELL_DEX ARM64_LIBRARY` for separate PC inputs.
+Neither check validates the package signature or starts Android.
+
 Use an Android 17 platform with both KeyguardManager lock listeners.
 The trusted Shell process needs SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE.
 Register both listeners before opening application windows. A lock
