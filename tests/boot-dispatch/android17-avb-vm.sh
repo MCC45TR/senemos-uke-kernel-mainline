@@ -69,6 +69,9 @@ tee_vendor_files() {
             overlay) file=$tee_overlay/$path;;
             *) return 1;;
         esac
+        if [[ ${1:-} == --penguin && $path == vendor/etc/selinux/vendor_sepolicy.cil ]];then
+            continue
+        fi
         if [[ $graphics_test == 1 && $path == vendor/etc/selinux/vendor_sepolicy.cil ]]; then
             sum=541162b8fc06fb117fd3eea8bbb2a47de09ea8eccafc2f51cade15eac112b205
         fi

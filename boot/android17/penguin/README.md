@@ -157,3 +157,38 @@ userdata partition. It must attempt a no-format mount, report the missing
 physical slot information on virtio and wait for the security maintenance
 service. The test rejects any successful data mount or formatting request.
 It cannot qualify a real slot, KeyMint or a usable Android session.
+
+## Split UFS guest
+
+Use a separate PC development output for this test. Keep the prepared
+Senemos Android configuration, including the built-in virtio block driver,
+and enable the upstream PCI UFS driver for QEMU. Rebuild the matching
+module tree. Never mix modules between local builds with the same release.
+
+```bash
+cp "$SENEMOS_CONFIG" "$GUEST_CONFIG"
+"$LINUX_SOURCE/scripts/config" --file "$GUEST_CONFIG" --enable SCSI_UFSHCD_PCI
+SENEMOS_SOURCE="$LINUX_SOURCE" SENEMOS_CONFIG="$GUEST_CONFIG" ./senemos-derle.sh --image-only
+"$SENEMOS/boot/android17/penguin/check-senemos.sh" "$LINUX_SOURCE" \
+    "$GUEST_OUTPUT" "$GUEST_MODULE_TREE"
+"$SENEMOS/tests/boot-dispatch/android17-penguin-init.sh" \
+    --framework "$PRODUCT_OUT" --storage "$UKE_REFERENCE" --ufs \
+    "$GUEST_OUTPUT" "$GUEST_MODULE_TREE" "$PRODUCT_OUT/ramdisk/init" \
+    "$ANDROID_ROOT/device/uke/senemos-storage/first_stage_ramdisk/fstab.qcom" \
+    "$INSPECTOR" "$VM_LAUNCHER" "$NEW_LOGS"
+```
+
+This variant requires QEMU UFS and sfdisk with 4096-byte sector support.
+The virtio disk holds only the Linux launcher. UFS LU 4 carries the slot
+partitions and LU 0 carries metadata, misc, super, vbmeta_system and blank
+userdata. The guest first checks the failure when the boot UUID selects
+only LU 4. It then selects the discovered controller and requires Boot
+Control registration and a checkpoint request for an unconfirmed slot.
+All disks use temporary snapshots and are checked for changes on exit.
+
+Optionally append `--qtee "$TRANSPORT"` immediately after `--ufs`.
+Supply the private output of `boot/initramfs/android/prepare-android17-qtee.sh`
+and the matching Uke qtee inputs. The guest keeps the PenguinOS compiled
+policy. This test expects the KeyMint process to start, the listener to
+exit and the encrypted mount to remain pending on a VM without Qualcomm
+secure hardware. It cannot establish KeyMint registration or data access.
