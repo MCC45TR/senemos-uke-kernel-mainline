@@ -42,6 +42,13 @@ sed -i '/ uke_native_panels$/d' invalid/System.map
 (cd invalid;sha256sum Image config modules.tar.zst kernel.release sm7675-xiaomi-uke.dtb signing_key.x509 System.map Module.symvers >SHA256SUMS)
 if bash "$here/check-senemos.sh" "$linux" invalid refused >refusal 2>&1;then exit 1;fi
 [[ ! -e refused ]]
+for sym in pm_wake_lock pm_wake_unlock;do
+    sed "/ $sym\$/d" "$src/System.map" >invalid/System.map
+    (cd invalid;sha256sum Image config modules.tar.zst kernel.release sm7675-xiaomi-uke.dtb signing_key.x509 System.map Module.symvers >SHA256SUMS)
+    if bash "$here/check-senemos.sh" "$linux" invalid refused >refusal 2>&1;then exit 1;fi
+    grep -Fxq "Missing $sym" refusal
+    [[ ! -e refused ]]
+done
 cp "$src/System.map" invalid/
 # An internally consistent archive digest cannot replace a signed dependency.
 mkdir unpack

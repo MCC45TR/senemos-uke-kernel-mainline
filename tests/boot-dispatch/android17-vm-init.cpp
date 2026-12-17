@@ -17,6 +17,42 @@
 #include "../../boot/initramfs/uke-boot-dispatch.cpp"
 #undef main
 
+// Only after verifying the signed, disposable UFS fixture. The listener
+// uses O_APPEND for both operations. Bound the hold time even on failure.
+static void test_guest_wakeup()
+{
+    constexpr auto flags = MS_NOSUID | MS_NODEV | MS_NOEXEC;
+    require(umount("/sys") == 0 && mount("sysfs", "/sys", "sysfs", flags, nullptr) == 0,
+            "mount isolated guest sysfs");
+    constexpr auto active = "/sys/power/wake_lock";
+    constexpr auto idle = "/sys/power/wake_unlock";
+    const auto expect = [](const char* path, std::string_view expected) {
+        const File file{open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)};
+        char data[128];
+        require(file.fd >= 0, "open guest wakeup list");
+        const auto size = read(file.fd, data, sizeof data);
+        require(size >= 0, "read guest wakeup list");
+        if (std::string_view(data, size_t(size)) != expected)
+            throw std::runtime_error("unexpected guest wakeup state");
+    };
+    const auto send = [](const char* path, std::string_view value) {
+        const File file{open(path, O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC)};
+        require(file.fd >= 0 && write(file.fd, value.data(), value.size()) == ssize_t(value.size()),
+                "update guest wakeup source");
+    };
+    expect(active, "\n");
+    expect(idle, "\n");
+    send(active, "uke_vm 5000000000");
+    expect(active, "uke_vm\n");
+    expect(idle, "\n");
+    send(idle, "uke_vm");
+    expect(active, "\n");
+    expect(idle, "uke_vm\n");
+    require(umount("/sys") == 0 && mount("sysfs", "/sys", "sysfs", flags | MS_RDONLY, nullptr) == 0,
+            "restore read-only guest sysfs");
+    std::fprintf(stderr, "vm-init: acquired and released the guest wakeup source\n");
+}
+
 // Only the disposable UFS guest uses this trace. Select the daemon
 // before enabling any events. No payload buffers or ioctl data.
 static void trace_guest_listener()
@@ -133,6 +169,7 @@ int main()
                 if (!matches("/sys/class/misc/hw_random/rng_current", "virtio_rng.0\n"))
                     throw std::runtime_error("missing virtual hardware RNG");
                 std::fprintf(stderr, "vm-init: VirtIO hardware RNG selected\n");
+                test_guest_wakeup();
                 trace_guest_listener();
                 std::fprintf(stderr, "vm-init: observing guest listener opens\n");
             }

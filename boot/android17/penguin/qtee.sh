@@ -144,6 +144,12 @@ verify_output() (
     [[ -s vendor/build.prop || -s vendor/etc/build.prop ]]
     awk -F= '$1=="ro.vendor.qti.load_dlkm.service" && $2!="" {exit 1}' "${props[@]}" ||
         fail 'alternate module loader enabled'
+    # The pinned Gatekeeper init service stays disabled until this trigger.
+    awk -F= '$1=="vendor.gatekeeper.is_security_level_spu" {
+                 if ($0!="vendor.gatekeeper.is_security_level_spu=0") exit 1
+                 enabled++
+             } END {if (enabled!=1) exit 1}' "${props[@]}" ||
+        fail 'missing or conflicting Gatekeeper selector'
     local keymaster=vendor/lib64/android.hardware.keymaster@4.1.so
     local file service path lock=$here/../../../initramfs/android/evolutionx-uke-20260821-qtee.json
     local policy=vendor/etc/selinux/vendor_sepolicy.cil
@@ -165,10 +171,20 @@ verify_output() (
             .key=="lib64/hw/libqtigatekeeper.so")|.value+"  vendor/"+.key),
         (.listener_files|to_entries[]|.value+"  vendor/lib64/"+.key)' "$lock" |
         sha256sum --strict -c --quiet -
-    awk '$1=="/dev/block/platform/soc/1d84000.ufshc/by-name/ssd" {
-             if ($2!="u:object_r:vendor_ssd_block_device:s0") exit 1
-             seen++
-         } END {if (seen!=1) exit 1}' "$ctx"
+    # Android ueventd uses the sysfs basename for BSG devices. Fedora's
+    # /dev/bsg hierarchy does not describe their Android device paths.
+    awk 'BEGIN {
+             required["/dev/block/platform/soc/1d84000.ufshc/by-name/ssd"]="vendor_ssd_block_device"
+             required["/dev/ufs-bsg.*"]="vendor_bsg_device"
+             required["/dev/0:0:0:49476"]="vendor_bsg_device"
+             required["/dev/0:0:0:4"]="vendor_ufs_lun4_bsg_device"
+         }
+         $1 in required {
+             if ($2!="u:object_r:" required[$1] ":s0") exit 1
+             seen[$1]++
+         }
+         END {for (path in required) if (seen[path]!=1) exit 1}' "$ctx" ||
+        fail 'missing or conflicting UFS listener label'
     grep -Eq '^/dev/tee\[0-9\][+] +u:object_r:tee_device:s0$' vendor/etc/selinux/vendor_file_contexts
     grep -Eq '^vendor[.]sys[.]listeners[.]registered +u:object_r:vendor_tee_listener_prop:s0$' vendor/etc/selinux/vendor_property_contexts
     grep -Fxq '(allow tee_202604 vendor_tee_listener_prop (property_service (set)))' "$policy"

@@ -25,6 +25,63 @@ static bool expect(const char* source, const char* target, const char* cls, cons
     return true;
 }
 
+static bool sysfsLabel(const char* path, const char* kind, const char* context) {
+    sepol_security_class_t category{};
+    sepol_security_id_t actual{}, expected{};
+    if (sepol_string_to_security_class(kind, &category) ||
+        sepol_genfs_sid("sysfs", path, category, &actual) ||
+        sepol_context_to_sid(context, std::strlen(context) + 1, &expected) ||
+        !expected || expected != actual) {
+        std::fprintf(stderr, "Expected %s on /sys%s\n", context, path);
+        return false;
+    }
+    return true;
+}
+
+static int checkQtee() {
+    constexpr auto listener = "u:r:tee:s0";
+    constexpr auto sys = "u:object_r:vendor_sysfs_uke_tee:s0";
+    constexpr auto wake = "u:object_r:sysfs_wake_lock:s0";
+    constexpr auto prop = "u:object_r:vendor_tee_listener_prop:s0";
+    constexpr auto endpoint = "u:object_r:tee_device:s0";
+    if (!sysfsLabel("/power/wake_lock", "file", wake) ||
+        !sysfsLabel("/power/wake_unlock", "file", wake) ||
+        !sysfsLabel("/class/tee", "dir", sys) ||
+        !sysfsLabel("/class/tee/tee0", "lnk_file", sys) ||
+        !sysfsLabel("/devices/virtual/tee/tee0/implementation_id", "file", sys)) return 1;
+    for (auto domain : {listener, "u:r:vendor_hal_keymint_qti:s0",
+                        "u:r:vendor_hal_gatekeeper_qti:s0", "u:r:untrusted_app:s0",
+                        "u:r:isolated_app:s0"}) {
+        const bool daemon = !std::strcmp(domain, listener);
+        const bool client = daemon || std::strstr(domain, "vendor_hal_");
+        for (auto op : {"open", "read", "write", "ioctl"}) {
+            if (!expect(domain, endpoint, "chr_file", op, client) ||
+                !expect(domain, "u:object_r:vendor_ssd_block_device:s0", "blk_file", op, daemon))
+                return 1;
+            for (auto dev : {"u:object_r:vendor_bsg_device:s0", "u:object_r:vendor_ufs_lun4_bsg_device:s0"})
+                if (!expect(domain, dev, "chr_file", op, daemon)) return 1;
+        }
+        if (!expect(domain, prop, "property_service", "set", daemon) ||
+            !expect(domain, sys, "file", "write", false) ||
+            !expect(domain, sys, "file", "read", client) ||
+            !expect(domain, sys, "dir", "read", client) ||
+            !expect(domain, wake, "file", "write", daemon)) return 1;
+        if (!client) continue;
+        if (!expect(domain, sys, "dir", "open", true) ||
+            !expect(domain, sys, "dir", "search", true) ||
+            !expect(domain, sys, "lnk_file", "read", true) ||
+            !expect(domain, sys, "file", "open", true) ||
+            !expect(domain, endpoint, "chr_file", "getattr", true) ||
+            !expect(domain, prop, "file", "read", true)) return 1;
+    }
+    if (!expect(listener, wake, "file", "open", true) ||
+        !expect(listener, wake, "file", "append", true) ||
+        !expect(listener, listener, "capability2", "block_suspend", true) ||
+        !expect(listener, listener, "capability", "sys_rawio", true)) return 1;
+    std::puts("PASS Android QTEE discovery, UFS listener and wakeup policy");
+    return 0;
+}
+
 static int checkMinigbm() {
     constexpr auto vkms = "u:object_r:vendor_uke_vkms_device:s0";
     constexpr auto metadata = "u:object_r:hal_graphics_allocator_default_tmpfs:s0";
@@ -48,13 +105,15 @@ static int checkMinigbm() {
 
 int main(int argc, char** argv) {
     const bool minigbm = argc == 3 && !std::strcmp(argv[1], "--minigbm");
-    if (minigbm) ++argv;
+    const bool qtee = argc == 3 && !std::strcmp(argv[1], "--qtee");
+    if (minigbm || qtee) ++argv;
     else if (argc != 2) return 2;
     auto* file = std::fopen(argv[1], "re");
     if (!file) return 1;
     const int status = sepol_set_policydb_from_file(file);
     std::fclose(file);
     if (status) return 1;
+    if (qtee) return checkQtee();
     if (minigbm) return checkMinigbm();
     constexpr auto kernel = "u:r:kernel:s0";
     constexpr auto display = "u:object_r:vendor_uke_display_fw:s0";

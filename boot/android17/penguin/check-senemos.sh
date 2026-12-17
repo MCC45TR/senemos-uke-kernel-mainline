@@ -31,6 +31,14 @@ for key in CONFIG_QCOM_UKE_ABL_DT=y CONFIG_FW_LOADER=y CONFIG_BOOT_CONFIG=y CONF
     grep -Fxq "$key" config || { echo "Missing $key" >&2;exit 1; }
 done
 grep -Fxq 'CONFIG_INITRAMFS_SOURCE=""' config
+# The UFS listener uses the legacy Android suspend blockers. Check the
+# resolved image, including the bound and cleanup of idle names.
+for key in CONFIG_PM_WAKELOCKS=y CONFIG_PM_WAKELOCKS_LIMIT=100 CONFIG_PM_WAKELOCKS_GC=y;do
+    grep -Fxq "$key" config || { echo "Missing $key" >&2;exit 1; }
+done
+for sym in pm_wake_lock pm_wake_unlock;do
+    grep -Eq "^[[:xdigit:]]+ [tT] $sym$" System.map || { echo "Missing $sym" >&2;exit 1; }
+done
 # The small standalone DTB identifies the board. The real boot path
 # transforms the bootloader FDT and selects a fitted panel in the kernel.
 for sym in uke_abl_prepare_fdt uke_abl_prepare_cmdline tee_device_alloc \

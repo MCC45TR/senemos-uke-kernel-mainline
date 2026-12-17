@@ -182,6 +182,12 @@ grep '^[(]genfscon sysfs ' ../labels.cil >>"$cil"
 cat "$rules/file_contexts" >>vendor/etc/selinux/vendor_file_contexts
 compile "$policy"
 if cmp -s ../reference.binary "$policy";then exit 1;fi
+lib=${ANDROID_LIBSEPOL_DIR:-$(dirname "$compiler")/libsepol}
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I"$lib/include" \
+    "$repo/tests/boot-dispatch/android17-firmware-policy.cpp" \
+    -Wl,--gc-sections "$lib/src/libsepol.a" -o ../policy-check
+../policy-check --qtee "$policy"
+reject ../policy-check --qtee ../reference.binary
 cut -c67- policy.sha256 |xargs sha256sum >../updated
 mv ../updated policy.sha256
 # Only this offline fixture uses a reference HIDL implementation.
@@ -218,10 +224,21 @@ for path in etc/init/qseecomd.rc lib64/libQSEEComAPI.so lib64/libqtikeymint.so \
     mv ../original "vendor/$path"
 done
 ctx=vendor/etc/selinux/vendor_file_contexts
-cp "$ctx" ../original
-sed -i '/1d84000[.]ufshc.*by-name.*ssd /d' "$ctx"
-reject bash "$here/qtee.sh" verify .
-mv ../original "$ctx"
+for node in /dev/block/platform/soc/1d84000.ufshc/by-name/ssd '/dev/ufs-bsg.*' /dev/0:0:0:49476 /dev/0:0:0:4;do
+    cp "$ctx" ../original
+    awk -v node="$node" '$1!=node' ../original >"$ctx"
+    reject bash "$here/qtee.sh" verify .
+    grep -Fq 'missing or conflicting UFS listener label' refusal
+    mv ../original "$ctx"
+done
+for selector in '' 'vendor.gatekeeper.is_security_level_spu=1';do
+    cp vendor/build.prop ../original
+    sed -i '/^vendor[.]gatekeeper[.]is_security_level_spu=/d' vendor/build.prop
+    printf '%s\n' "$selector" >>vendor/build.prop
+    reject bash "$here/qtee.sh" verify .
+    grep -Fq 'missing or conflicting Gatekeeper selector' refusal
+    mv ../original vendor/build.prop
+done
 for change in '/kgsl-3d0\/uevent" file/d' 's|/drm" dir (u object_r sysfs_gpu|/drm" (u object_r sysfs_gpu|';do
     cp "$cil" ../original
     sed -i "$change" "$cil"

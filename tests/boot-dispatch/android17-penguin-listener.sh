@@ -9,7 +9,8 @@ export LC_ALL=C
 # Only the successful setup path constructs the Tokio event loop.
 tr -d '\r' <"$1" | awk '
     /^vm-init: VirtIO hardware RNG selected$/ {rng++}
-    /init: starting service \047prng_seeder\047/ {if (rng!=1 || start++) exit 1}
+    /^vm-init: acquired and released the guest wakeup source$/ {if (rng!=1 || wake++) exit 1}
+    /init: starting service \047prng_seeder\047/ {if (wake!=1 || start++) exit 1}
     /init: Created socket \047\/dev\/socket\/prng_seeder\047/ {if (!start || socket++) exit 1}
     /started service \047prng_seeder\047 has pid / {
         if (!socket || pid || $NF !~ /^[1-9][0-9]*$/) exit 1
@@ -20,8 +21,9 @@ tr -d '\r' <"$1" | awk '
         reactor++
     }
     /prng_seeder: (Hanging forever|launch terminated)|init: Service \047prng_seeder\047 / {exit 1}
-    END {if (rng!=1 || !pid || !reactor) exit 1}
+    END {if (rng!=1 || wake!=1 || !pid || !reactor) exit 1}
 '
+echo 'PASS guest wakeup source acquired and released before Android init.'
 echo 'PASS Android prng_seeder advanced past VirtIO RNG setup to event loop creation.'
 tr -d '\r' <"$1" | awk '
     BEGIN {

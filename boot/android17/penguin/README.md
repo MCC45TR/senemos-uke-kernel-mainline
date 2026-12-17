@@ -10,7 +10,10 @@ Fedora and Android. Keep the original Fedora boot and recovery paths.
 
 Use the prepared Senemos Linux 7.3.9 source and its matching ARM64
 configuration. Apply the existing `kernel/configs/features/uke-android17.config`
-fragment to a dedicated configuration copy. Use the normal PC
+fragment to a dedicated configuration copy. It enables the legacy
+cpuset mount and the wakeup sources used by the UFS RPMB listener.
+Keep the 100-name limit and collection of inactive wakeup sources.
+Use the normal PC
 `./senemos-derle.sh --image-only` workflow in a separate development
 output. Retain forced initramfs support. Do not transfer kernel signing
 keys to a build host.
@@ -299,6 +302,10 @@ policy. Rebuild the packed launcher above and use a guest kernel with
 uses QEMU's VirtIO RNG backed by the host's urandom source. The
 test checks device selection and event loop creation in Android's
 `prng_seeder` after setup. It never logs entropy or socket payloads.
+Before Android init, the packed launcher acquires a timed guest wakeup
+source, checks its active and inactive states and releases it. This
+checks the kernel interface independently of Android credentials,
+physical suspend and secure storage.
 The test adds a blank 32 KiB synthetic
 ssd partition and verifies it remains unchanged. The virtual controller
 uses its discovered PCI path for the on-init bootdevice symlink and a
@@ -450,13 +457,17 @@ rollback and tablet qualification. Do not install standalone images.
 Use the synchronized Git object store, generated product files and
 framework overlay cache from the same completed framework build.
 Supply Android's host `secilc` from that source revision and the matching
-`bpfmt`, plus checkmodule, checkpolicy, debugfs and the raw framework images. The test
+`bpfmt`, plus G++, checkmodule, checkpolicy, debugfs and the raw
+framework images. Set `ANDROID_LIBSEPOL_DIR` to the Android libsepol
+source directory containing `include/` and `src/libsepol.a`. The test
 requires an exact binary reproduction of the original policy before
-compiling the additional rules. Use the resulting directory only with
-the test guest.
+compiling the additional rules. It checks TEE discovery, wakeup and
+UFS permissions in the binary policy, including isolation from apps.
+The vendor checks require the Gatekeeper selector and Android BSG
+device labels. Use the resulting directory only with the test guest.
 
 ```bash
-SECILC="$ANDROID_SECILC" BPFMT="$ANDROID_BPFMT" \
+SECILC="$ANDROID_SECILC" BPFMT="$ANDROID_BPFMT" ANDROID_LIBSEPOL_DIR="$ANDROID_LIBSEPOL_DIR" \
     "$SENEMOS/tests/boot-dispatch/android17-penguin-qtee.sh" \
     "$ANDROID_ROOT" "$PRODUCT_OUT" "$UKE_REFERENCE" "$TRANSPORT" \
     "$FIRMWARE" "$VENDOR_SH" "$NEW_GUEST_DIR"
