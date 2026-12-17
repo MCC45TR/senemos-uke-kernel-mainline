@@ -230,9 +230,13 @@ To test automatic return after a failed connection, insert
 `--boot "$QEMU_SYSTEM_AARCH64" "$QEMU_SHA" "$DEV/Image" "$IMAGE_SHA"`
 before the capture arguments. Use the isolated xHCI emulator described
 below with the ARM64 development kernel that accepts an external initrd
-and command line. Allow 4 GiB of available RAM. The VM has no disk,
-network or Uke Type-C controller. The check requires the USB refusal,
-the skipped transfer and a kernel restart request in order.
+and command line. Allow 4 GiB of available RAM and use sfdisk with
+4096-byte sector support. The VM uses a read-only synthetic GPT disk
+with no filesystems, network or Uke Type-C controller. A VM-only
+service checks that the backup device policy permits reading the disk
+and the named misc and userdata devices while denying direct access
+to an unrelated extended partition. The check also requires the USB
+refusal, the skipped transfer and a kernel restart request in order.
 
 The temporary service requests a normal reboot on successful transfer,
 failure or startup timeout. Only use it from a one-time RAM boot with a

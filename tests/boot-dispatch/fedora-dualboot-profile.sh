@@ -83,6 +83,20 @@ for name in uke-fedora-backup uke-fedora-gadget; do
     grep -Eq '^Conflicts=.* shutdown\.target$' "$service"
 done
 backup=$tmp/root/usr/lib/systemd/system/uke-fedora-backup.service
+grep -E '^Device(Policy|Allow)=' "$backup" |cmp - <(cat <<'POLICY'
+DevicePolicy=closed
+DeviceAllow=/dev/ttyGS0 rw
+DeviceAllow=block-sd r
+DeviceAllow=/dev/disk/by-partlabel/userdata r
+DeviceAllow=/dev/disk/by-partlabel/misc r
+POLICY
+)
+for label in userdata misc; do
+    partition=$(systemd-escape -p --suffix=device "/dev/disk/by-partlabel/$label")
+    for key in BindsTo After; do
+        sed -n "s/^$key=//p" "$backup" |tr ' ' '\n' |grep -Fx "$partition" >/dev/null
+    done
+done
 for outcome in Success Failure; do
     grep -Fxq "On$outcome=reboot.target" "$backup"
     grep -Fxq "On${outcome}JobMode=replace-irreversibly" "$backup"
@@ -132,17 +146,52 @@ echo 'PASS production ARM64 source refuses debug, conflicting writer and fake tt
 echo 'PASS private backup member, pinned inputs and offline unit verification'
 
 if [[ -n $guest ]];then
-    # This VM deliberately has no Uke USB controller or disk. The
-    # production service must refuse, then return without an operator.
+    # No Uke Type-C controller. Use a read-only blank GPT fixture with
+    # the real partition numbers but synthetic sizes and offsets.
     (( $(df -B1 --output=avail "$tmp" |tail -1)>256*1024*1024 ))
     awk '/^MemAvailable:/{ok=$2>4*1024*1024}END{exit !ok}' /proc/meminfo
     cat "$1" "$file" >"$tmp/initrd"
+    truncate -s 64M "$tmp/fixture.raw"
+    sfdisk -q --sector-size 4096 --no-reread --no-tell-kernel "$tmp/fixture.raw" <<'GPT'
+label: gpt
+fixture.raw12 : start=256,size=1024,name=misc
+fixture.raw31 : start=1280,size=128,name=unused
+fixture.raw32 : start=1536,size=6144,name=userdata
+GPT
+    # A third, VM-only member tests the service's actual cgroup policy
+    # without ever opening a physical device or modifying the sender.
+    (
+        mkdir -p "$tmp/vm/usr/lib/systemd/system/uke-fedora-gadget.service.wants"
+        cd "$tmp/vm"
+        unit=usr/lib/systemd/system/check-fedora-read.service
+        wants=usr/lib/systemd/system/uke-fedora-gadget.service.wants
+        ln -s ../check-fedora-read.service "$wants/check-fedora-read.service"
+        {
+            printf '%s\n' '[Unit]' 'DefaultDependencies=no' 'Before=uke-fedora-gadget.service'
+            grep -E '^(After|BindsTo)=dev-disk' "$backup"
+            printf '%s\n' '[Service]' 'Type=oneshot'
+            grep -E '^(DevicePolicy|DeviceAllow|NoNewPrivileges)=' "$backup"
+            cat <<'SERVICE'
+ExecStart=/usr/bin/blockdev --getsize64 /dev/sda /dev/disk/by-partlabel/misc /dev/disk/by-partlabel/userdata
+ExecStart=/usr/bin/bash -ec '[[ -b /dev/sda31 ]] && ! /usr/bin/blockdev --getsize64 /dev/sda31 || exit 1'
+StandardOutput=null
+StandardError=null
+SERVICE
+        } >"$unit"
+        find "$unit" "$wants" -print0 |cpio --quiet -o -0 -H newc --owner=0:0 |gzip -n -9 >>"$tmp/initrd"
+    )
     timeout -k 3 100 "$guest" -machine virt,gic-version=3,virtio-mmio-transports=1 \
         -cpu max -smp 2 -m 2G -accel tcg -nodefaults -no-reboot -nic none \
         -display none -monitor none -serial stdio -kernel "$image" -initrd "$tmp/initrd" \
-        -append "console=ttyAMA0 rdinit=/usr/lib/systemd/systemd rd.systemd.show_status=yes rd.systemd.log_target=console rd.systemd.log_level=info systemd.log_color=0 $flags" \
+        -drive "if=none,id=blank,format=raw,file=$tmp/fixture.raw,readonly=on" \
+        -device usb-storage,drive=blank,logical_block_size=4096,physical_block_size=4096 \
+        -append "console=ttyAMA0 rdinit=/usr/lib/systemd/systemd rd.systemd.show_status=yes rd.systemd.log_target=console rd.systemd.log_level=debug systemd.log_color=0 $flags" \
         2>&1 |head -c 2097152 >"$tmp/boot.log"
     (( $(stat -c%s "$tmp/boot.log")<2097152 ))
+    grep -Fq 'sda: sda12 sda31 sda32' "$tmp/boot.log"
+    grep -Fq "Controller 'bpf-devices' supported: yes" "$tmp/boot.log"
+    grep -Fq 'check-fedora-read.service/start finished, result=done' "$tmp/boot.log"
+    echo 'PASS read-only disk, misc and extended userdata access with adjacent partition denied'
     awk '
         /Run \/usr\/lib\/systemd\/systemd as init process/ {init++}
         /uke-fedora-gadget.service: Main process exited, code=exited, status=69\/UNAVAILABLE/ && init {refused++}

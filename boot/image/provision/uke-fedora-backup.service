@@ -6,6 +6,8 @@ ConditionKernelCommandLine=senemos.boot=fedora-backup-v1
 Requires=uke-fedora-gadget.service
 BindsTo=dev-ttyGS0.device
 After=uke-fedora-gadget.service dev-ttyGS0.device
+BindsTo=dev-disk-by\x2dpartlabel-userdata.device dev-disk-by\x2dpartlabel-misc.device
+After=dev-disk-by\x2dpartlabel-userdata.device dev-disk-by\x2dpartlabel-misc.device
 Conflicts=sysroot.mount initrd-switch-root.target uke-cdc-shell.service shutdown.target
 Before=shutdown.target
 # Only present in the temporary RAM boot. Return through the normal boot
@@ -28,7 +30,12 @@ TTYPath=/dev/ttyGS0
 NoNewPrivileges=yes
 DevicePolicy=closed
 DeviceAllow=/dev/ttyGS0 rw
+# The parent UFS disk uses the sd major. High-numbered partitions such
+# as sda32 can use blkext. Grant access only to the two named partitions
+# on that major, after udev has resolved both labels.
 DeviceAllow=block-sd r
+DeviceAllow=/dev/disk/by-partlabel/userdata r
+DeviceAllow=/dev/disk/by-partlabel/misc r
 LimitCORE=0
 UMask=0077
 RuntimeMaxSec=11200
