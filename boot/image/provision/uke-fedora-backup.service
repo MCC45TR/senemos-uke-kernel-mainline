@@ -1,0 +1,24 @@
+[Unit]
+Description=Read an offline Fedora volume for the paired PC
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+ConditionKernelCommandLine=senemos.boot=fedora-backup-v1
+Requires=uke-fedora-gadget.service
+BindsTo=dev-ttyGS0.device
+After=uke-fedora-gadget.service dev-ttyGS0.device
+Conflicts=sysroot.mount initrd-switch-root.target uke-cdc-shell.service
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/uke-fedora-source
+StandardInput=tty
+StandardOutput=null
+StandardError=journal
+TTYPath=/dev/ttyGS0
+NoNewPrivileges=yes
+DevicePolicy=closed
+DeviceAllow=/dev/ttyGS0 rw
+DeviceAllow=block-sd r
+LimitCORE=0
+UMask=0077
+RuntimeMaxSec=11200

@@ -1,0 +1,17 @@
+[Unit]
+Description=Expose the Senemos offline Fedora transfer port
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+ConditionKernelCommandLine=senemos.boot=fedora-backup-v1
+Requires=systemd-udev-trigger.service
+After=systemd-udev-trigger.service
+Before=uke-fedora-backup.service
+Conflicts=uke-cdc-shell.service sysroot.mount initrd-switch-root.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/bin/udevadm settle --timeout=10
+ExecStart=/usr/libexec/senemos-uke/uke-usb-network manual-on
+ExecStop=/usr/libexec/senemos-uke/uke-usb-network manual-off
+TimeoutStartSec=20
