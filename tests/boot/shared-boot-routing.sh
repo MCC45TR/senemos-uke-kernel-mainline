@@ -53,6 +53,36 @@ run_case 'normal profile settle registration fedora android rescue select:100' n
 run_case 'normal profile settle registration fedora android rescue select:001 rescue-prepare rescue-switch' npsgrh rescue 1
 echo 'Initramfs routing preserves non-normal boot and blocks fall-through after Android or rescue preparation.'
 
+# The command line must be parsed literally. Subsequent partition discovery
+# in the same shell must still be able to enumerate block devices.
+(
+    work=$(mktemp -d)
+    trap 'find "$work" -depth -delete' EXIT
+    sed -n '/^root_is_fedora()/,/^[})]$/p' "${1%/*}/shared-boot-initrd.sh" >"$work/root"
+    . "$work/root"
+    cd "$work"
+    mkdir -p block/a block/b
+    touch block/a/uevent block/b/uevent root=PARTLABEL=linux
+    cat() { [ "$1" = /proc/cmdline ] && printf '%s\n' "$args"; }
+    set +f
+    for args in 'root=PARTLABEL=linux' 'root=PARTLABEL=linux root=other' 'root=*' 'root=PARTLABEL=userdata'; do
+        if root_is_fedora; then
+            [ "$args" = 'root=PARTLABEL=linux' ]
+        else
+            [ "$args" != 'root=PARTLABEL=linux' ]
+        fi
+        set -- block/*/uevent
+        [ "$#" = 2 ] && [ "$1" = block/a/uevent ] && [ "$2" = block/b/uevent ] || {
+            echo 'Root validation disabled partition enumeration' >&2
+            exit 1
+        }
+    done
+    set -f
+    args='root=PARTLABEL=linux'
+    root_is_fedora
+    case $- in *f*) ;; *) exit 1;; esac
+)
+
 # Exercise the real probe and prepare functions with no device access.
 (
     work=$(mktemp -d)

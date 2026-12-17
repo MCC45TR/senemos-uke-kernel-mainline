@@ -17,7 +17,9 @@ partuuid() {
     [ "${#1}" = 36 ] && printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
 }
 
-root_is_fedora() {
+# Keep noglob local to untrusted command-line tokens. resolve_partition
+# needs pathname expansion for its duplicate partition label check.
+root_is_fedora() (
     selected=''
     set -f
     for arg in $(cat /proc/cmdline); do
@@ -27,7 +29,7 @@ root_is_fedora() {
         esac
     done
     [ "$selected" = linux ]
-}
+)
 
 shared_boot_normal() {
     "$selector" normal-boot
