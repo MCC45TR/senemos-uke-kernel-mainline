@@ -154,10 +154,31 @@ checkmodule -M -m -C -o ../uke.cil ../uke.te
 # actual vendor CIL, and secilc resolves them with neverallow checks.
 cil=vendor/etc/selinux/vendor_sepolicy.cil
 sed -e '/^(typeattributeset cil_gen_require /d' -e 's/^(allow kernel vendor_uke_display_fw /(allow kernel_202604 vendor_uke_display_fw /' ../uke.cil >>"$cil"
-awk '/^genfscon / {
-    if ($2!="sysfs" || $4!="u:object_r:vendor_sysfs_uke_tee:s0" || NF!=4)exit 1
-    print "(genfscon sysfs \"" $3 "\" (u object_r vendor_sysfs_uke_tee ((s0) (s0))))"; n++
-} END{if(n!=2)exit 1}' "$rules/genfs_contexts" >>"$cil"
+# Parse class-qualified genfs rules with checkpolicy. Only the generated
+# labels enter the Android policy. The declarations below stay local.
+cat >../labels.conf <<'CONF'
+class file
+class dir
+sid kernel
+class file { read }
+class dir { search }
+sensitivity s0;
+dominance { s0 }
+level s0;
+mlsconstrain file read (l1 dom l2);
+type sysfs_gpu;
+type vendor_sysfs_uke_tee;
+type kernel;
+role r;
+role r types kernel;
+allow kernel kernel:file read;
+user u roles { r } level s0 range s0;
+sid kernel u:r:kernel:s0
+CONF
+cat "$rules/genfs_contexts" >>../labels.conf
+checkpolicy -C -M -c 30 -o ../labels.cil ../labels.conf
+[[ $(grep -c '^[(]genfscon ' ../labels.cil) == 4 ]]
+grep '^[(]genfscon sysfs ' ../labels.cil >>"$cil"
 cat "$rules/file_contexts" >>vendor/etc/selinux/vendor_file_contexts
 compile "$policy"
 if cmp -s ../reference.binary "$policy";then exit 1;fi
@@ -201,6 +222,12 @@ cp "$ctx" ../original
 sed -i '/1d84000[.]ufshc.*by-name.*ssd /d' "$ctx"
 reject bash "$here/qtee.sh" verify .
 mv ../original "$ctx"
+for change in '/kgsl-3d0\/uevent" file/d' 's|/drm" dir (u object_r sysfs_gpu|/drm" (u object_r sysfs_gpu|';do
+    cp "$cil" ../original
+    sed -i "$change" "$cil"
+    reject bash "$here/qtee.sh" verify .
+    mv ../original "$cil"
+done
 sha256sum -c --strict --quiet policy.sha256
 bash "$here/qtee.sh" verify .
 echo 'PASS matching base policy, new Android policy and wrong Keymaster refusal'

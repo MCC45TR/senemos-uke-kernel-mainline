@@ -440,7 +440,7 @@ rollback and tablet qualification. Do not install standalone images.
 Use the synchronized Git object store, generated product files and
 framework overlay cache from the same completed framework build.
 Supply Android's host `secilc` from that source revision and the matching
-`bpfmt`, plus checkmodule, debugfs and the raw framework images. The test
+`bpfmt`, plus checkmodule, checkpolicy, debugfs and the raw framework images. The test
 requires an exact binary reproduction of the original policy before
 compiling the additional rules. Use the resulting directory only with
 the test guest.
@@ -479,8 +479,15 @@ and renderD128. The primary and control devices retain the separate
 graphics label. The build temporarily transforms the pinned Qualcomm
 file contexts and checks the generated vendor labels.
 
+For Adreno platform discovery, libdrm reads the GPU uevent file and
+lists the DRM minor directory. The Uke policy uses the existing
+`sysfs_gpu` label for the file and directories under the DRM path.
+It leaves device controls and files below the DRM directory unchanged.
+
 On the PC, use the matching Android libsepol headers and static library,
-g++ and matchpathcon to query the compiled policy.
+GCC, G++, objcopy and matchpathcon to query the compiled policy. Use
+the offline transport test output or a fresh vendor build to check GPU
+discovery. The original framework build exercises the denial case.
 
 ```bash
 "$SENEMOS/tests/boot-dispatch/android17-penguin-render.sh" \
@@ -489,5 +496,6 @@ g++ and matchpathcon to query the compiled policy.
 
 For known framework and offline test inputs this test models the proposed
 labels. For a vendor build it requires the actual generated labels.
-The test checks SELinux access vectors. It cannot check the board's
-device enumeration, per-ioctl restrictions or GPU operation.
+The test runs the pinned libdrm platform enumeration on a simulated
+filesystem with the policy decisions for an ordinary app. It cannot check
+live device enumeration, per-ioctl restrictions or GPU operation.

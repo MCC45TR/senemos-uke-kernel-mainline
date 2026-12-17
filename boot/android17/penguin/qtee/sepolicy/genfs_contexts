@@ -1,3 +1,7 @@
 # SPDX-License-Identifier: MIT
 genfscon sysfs /class/tee           u:object_r:vendor_sysfs_uke_tee:s0
 genfscon sysfs /devices/virtual/tee u:object_r:vendor_sysfs_uke_tee:s0
+# libdrm reads the platform OF identity and lists DRM minor names.
+# Restrict the directory rule to directories, excluding their files.
+genfscon sysfs /devices/platform/soc/3d00000.qcom,kgsl-3d0/uevent -- u:object_r:sysfs_gpu:s0
+genfscon sysfs /devices/platform/soc/3d00000.qcom,kgsl-3d0/drm -d u:object_r:sysfs_gpu:s0

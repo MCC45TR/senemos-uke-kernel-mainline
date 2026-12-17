@@ -179,6 +179,12 @@ verify_output() (
         grep -Eq "^\\(genfscon sysfs \"?$path\"? .*vendor_sysfs_uke_tee " "$policy"
     done
     grep -Fxq '(type vendor_sysfs_uke_tee)' "$policy"
+    # Primary and render minors resolve to this platform device. Neither
+    # discovery rule should label all GPU controls or the rest of sysfs.
+    local gpu=/devices/platform/soc/3d00000.qcom,kgsl-3d0
+    grep -Fxq "(genfscon sysfs \"$gpu/uevent\" file (u object_r sysfs_gpu ((s0) (s0))))" "$policy"
+    grep -Fxq "(genfscon sysfs \"$gpu/drm\" dir (u object_r sysfs_gpu ((s0) (s0))))" "$policy"
+    [[ $(grep -c '^[(]genfscon sysfs .* object_r sysfs_gpu ' "$policy") == 2 ]]
     [[ -s odm/etc/selinux/precompiled_sepolicy ]]
     for path in plat system_ext product;do
         local origin=$path
