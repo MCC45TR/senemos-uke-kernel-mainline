@@ -147,6 +147,30 @@ empty. Never apply it to a running installation or use it in the
 dual-boot RPM. Keep recovery intact. The development outputs have no
 approved root signature, rollback floor or device installation plan.
 
+### Standalone root signing request
+
+The offline signer accepts the measured prefix of the **existing**
+recovery for the target slot. It includes its digest without packaging
+the recovery. Use the child output from `sign-framework.sh`, a separate
+RSA-4096 public root key, the actual child key length and independently
+approved rollback indexes. Verify the current device floors, recovery,
+key identities, slot and all input digests before authorizing signing.
+Do not infer these values from a VM or an older slot capture.
+
+```bash
+args=("$V4_DIR" "$SUPER_DIR" "$DTBO" "$GEOMETRY" "$RECOVERY_PREFIX" \
+      "$CHILD_DIR" "$ROOT_PUBLIC_PEM" "$ROOT_INDEX" "$CHILD_INDEX" b "$CHILD_BITS")
+"$pg/sign-standalone.sh" "${args[@]}" "$REQUEST_DIR"
+# Only after independent review of request.txt
+"$pg/sign-standalone.sh" "${args[@]}" "$REVIEWED_SHA256" "$ROOT_HELPER" "$SIGNED_DIR"
+```
+
+The first invocation produces a request without calling a signer. The
+second reconstructs it from disk, compares its SHA-256 digest, then
+checks the returned signature, child chain at location 1 and referenced
+partitions. Keep the results separate from shared-kernel deliveries.
+An offline signature does not establish a safe installation layout.
+
 ## Android userspace
 
 Start with a dedicated clean checkout of the

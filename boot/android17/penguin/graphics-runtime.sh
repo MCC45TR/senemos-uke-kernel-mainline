@@ -22,11 +22,22 @@ done
 for path in "${files[@]:0:3}";do
     [[ -s $path && ! -L $path ]] || fail "Missing $path"
 done
-sha256sum --strict --quiet -c - <<'SUM' || fail 'Unexpected minigbm declarations'
+sha256sum --strict --quiet -c - <<'SUM' || fail 'Unexpected minigbm service'
 6399fd2e6ab2b4297a64eac9d3593d9c4dd9c0cfd12094ac75f3858f1ff7ad4e  vendor/etc/init/allocator.rc
+SUM
+# assemble_vintf emits schema 9 with fqnames for the installed pair.
+# Source fixtures use schema 1 with interface elements. Reject mixed sets.
+if grep -Fxq '<manifest version="9.0" type="device">' "${files[1]}";then
+    sha256sum --strict --quiet -c - <<'SUM' || fail 'Unexpected installed minigbm declarations'
+7f2924173b7b9a4ec765986032fda70c67dba08bc1b1241505be2aaa3f20454a  vendor/etc/vintf/manifest/allocator.xml
+89ea599e25d05f4316d88982b4ea9aa817add552da1817895d5e104e3a33d4c6  vendor/etc/vintf/manifest/mapper.minigbm.xml
+SUM
+else
+    sha256sum --strict --quiet -c - <<'SUM' || fail 'Unexpected source minigbm declarations'
 84c750101c40305411b6ef10fc608352e7751972b51f2273a37f172f2e5ee160  vendor/etc/vintf/manifest/allocator.xml
 f0ac3ccce6dc2c0e9e129cad271c92192f7e19d8b3efa7c8f88e2eb80574819f  vendor/etc/vintf/manifest/mapper.minigbm.xml
 SUM
+fi
 needs() {
     readelf -dW "$1" | grep -F '(NEEDED)' | grep -F "[$2.so]" >/dev/null || fail "Missing $2 dependency in $1"
 }
