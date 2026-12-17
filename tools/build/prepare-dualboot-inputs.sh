@@ -176,6 +176,39 @@ printf '%s\n' CONFIG_QUOTA_TREE=y CONFIG_DM_VERITY_FEC=y CONFIG_DM_SNAPSHOT=m \
     CONFIG_DM_DEFAULT_KEY=m >>resolved
 bash proof/boot/image/prepare-android-device-mapper.sh --project resolved > prior
 grep 'CONFIG_PM_WAKELOCKS' prior | cmp - <(echo '# CONFIG_PM_WAKELOCKS is not set')
+# The cumulative 7.3.9 recipe stages the controller wrapper immediately
+# after Axion. It authenticates its parent before installing itself.
+controllers=uke-fastrpc-controllers-738.tar.xz
+old_controllers=
+if grep -Fq "$controllers" "inputs/$spec";then
+    old_controllers=b4910aaf7d82f077babe311a0a1ea60b537f588af28f2acf4ef4fc7a01e4fe7b
+    old_mapper=7fe7f456c0c8f917a746bc7cfe59c60cd02282e5638135a7cc15e8853f2eb126
+    [[ $(grep -Fc "$old_controllers" "inputs/$spec") == 2 ]]
+    cp "$base/SOURCES/$controllers" inputs/
+    echo "$old_controllers  inputs/$controllers" | sha256sum --strict --quiet -c -
+    tar -xJpf "inputs/$controllers"
+    (cd uke-fastrpc-ready-738; sha256sum --strict --quiet -c SHA256SUMS)
+    (
+        cd oss-738
+        sha256sum --strict --quiet -c SHA256SUMS
+        [[ $(grep -Fc "$old_mapper" stage.sh) == 1 ]]
+        mapper=$(sha256sum <"../$layer/axion-config.sh" | cut -d' ' -f1)
+        sed -i "s/$old_mapper/$mapper/" stage.sh
+        sed -i "s/^.*  stage.sh$/$(sha256sum stage.sh)/" SHA256SUMS
+        sha256sum --strict --quiet -c SHA256SUMS
+    )
+    pack . "$controllers" uke-fastrpc-ready-738 oss-738
+    extra+=("$controllers")
+    tar -xJpf "result/$controllers" -C overlay
+    diff -qr uke-fastrpc-ready-738 overlay/uke-fastrpc-ready-738
+    bash overlay/oss-738/stage.sh "$tmp/proof"
+    cmp "$layer/axion-config.sh" proof/boot/image/prepare-android-device-mapper-axion.sh
+    cat resolved overlay/oss-738/{controllers,inactive}.config > cumulative
+    bash proof/boot/image/prepare-android-device-mapper.sh --project cumulative > historical
+    cat overlay/oss-738/{controllers,inactive}.config > delta
+    bash overlay/oss-738/controllers.sh --project-controllers delta > projected
+    cat prior projected | cmp - historical
+fi
 git -C proof apply --check --whitespace=error-all "$tmp/inputs/uke-shared-proof-order-738.patch"
 grep -q 'Android storage contains a LUKS header' check/boot/initramfs/uke-boot-dispatch.cpp
 
@@ -186,6 +219,11 @@ for value in "$old_pin" "$old_commit" "$old_layer"; do
     [[ $(grep -Fc "$value" "inputs/$spec") == 1 ]]
 done
 sed -e "s/$old_pin/$pin/" -e "s/$old_commit/$rev/" -e "s/$old_layer/$layer_pin/" "inputs/$spec" > updated.spec
+if [[ -n $old_controllers ]];then
+    # Keep the source check and publication metadata in agreement.
+    controllers_pin=$(sha256sum <"result/$controllers" | cut -d' ' -f1)
+    sed -i "s/$old_controllers/$controllers_pin/g" updated.spec
+fi
 if [[ -n $penguin ]];then
     old_inputs=4d4692caac564052e3c26d5572288cb406502f1e678ead5461e0e2b7271ca2fc
     old_child=c6087a6faf9485577cca422b86317117bb7c51783149c0dbe936e5fab20287a0
