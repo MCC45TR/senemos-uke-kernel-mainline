@@ -5,7 +5,22 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
-[[ $# == 7 ]] || { echo "Usage: $0 DEV MODULES INIT FSTAB INSPECTOR LAUNCHER NEW_LOG_DIR" >&2; exit 2; }
+services=
+userdata_mb=0
+penguin_images=
+if [[ ${1:-} == --framework ]];then
+    penguin_images=$(realpath -e "$2")
+    shift 2
+    if [[ ${1:-} == --storage ]];then
+        inputs=$(realpath -e "$2")
+        services=$inputs/services
+        data_test=1
+        ufs_test=0
+        userdata_mb=512
+        shift 2
+    fi
+fi
+[[ $# == 7 ]] || { echo "Usage: $0 [--framework PRODUCT_OUT [--storage UKE_REFERENCE]] DEV MODULES INIT FSTAB INSPECTOR LAUNCHER NEW_LOG_DIR" >&2; exit 2; }
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 dev=$(realpath -e "$1")
 modules=$(realpath -e "$2")
@@ -18,7 +33,12 @@ logs=$(realpath -e "$7")
 qemu=$(command -v "${QEMU_SYSTEM_AARCH64:-qemu-system-aarch64}")
 [[ $(stat -f -c %T /dev/shm) == tmpfs && $(df --output=avail -B1 /dev/shm|tail -1) -gt 1073741824 ]]
 work=$(mktemp -d /dev/shm/uke-init-vm.XXXXXXXX)
-trap 'find "$work" -depth -delete' EXIT
+scratch=
+cleanup(){
+    find "$work" -depth -delete
+    if [[ -n $scratch ]];then find "$scratch" -depth -delete;fi
+}
+trap cleanup EXIT
 cd "$work"
 export TMPDIR=$work
 release=$(<"$dev/kernel.release")
@@ -36,14 +56,125 @@ install -m755 "$init" guest/init
 install -m644 "$fstab" guest/first_stage_ramdisk/fstab.qcom
 ln -s guest early
 mode=--signed
-minigbm= tee_overlay= graphics_test=0
+minigbm= tee_overlay= graphics_test=0 composer_test=0
 super_mb=128
 logical=(system system_ext system_dlkm vendor vendor_dlkm product odm)
 source "$repo/tests/boot-dispatch/android17-avb-vm.sh"
-make_vm_chain
+check() {
+    [[ -f $1 && ! -L $1 && $2 =~ ^[a-f0-9]{64}$ ]]
+    echo "$2  $1" | sha256sum --strict --quiet -c -
+}
+
+# Include the private Uke VINTF and Boot Control fixtures only in the
+# storage guest. Keep the framework and the compiled policy together.
+penguin_storage_files() {
+    local part=$1 digest perm context path
+    while read -r digest perm context path;do
+        if [[ $path == "$part/build.prop" || $path == "$part/etc/build.prop" ]];then
+            [[ $perm == 0600 ]]
+            check "$services/$path" "$digest"
+            install -Dm600 "$services/$path" "$part.fs/${path#*/}"
+            check "$part.fs/${path#*/}" "$digest"
+            continue
+        fi
+        [[ $path == "$part/etc/vintf/"* ]] || continue
+        [[ $path =~ ^(vendor|odm)/etc/vintf/(manifest/)?[a-zA-Z0-9._@+-]+[.]xml$ ]]
+        [[ $perm == 0644 && -f $services/$path && ! -L $services/$path ]]
+        install -Dm644 "$services/$path" "$part.fs/${path#*/}"
+        echo "$digest  $part.fs/${path#*/}" | sha256sum --strict --quiet -c -
+    done <"$repo/tests/boot-dispatch/android17-vm-services.tsv"
+    [[ $part == vendor ]] || return 0
+    [[ -s vendor.fs/etc/vintf/manifest.xml ]]
+    grep -Fxq 'ro.product.first_api_level=32' vendor.fs/build.prop
+    awk '$2=="/data" {n++;if ($1!="/dev/block/bootdevice/by-name/userdata" || $3!="f2fs" ||
+        $5!~/wrappedkey_v0/ || $5~/formattable/) exit 1} END{if(n!=1)exit 1}' vendor.fs/etc/fstab.qcom
+    install -d -m755 vendor.fs/etc/init
+    cat >vendor.fs/etc/init/vm-storage.rc <<'RC'
+on early-init
+    symlink /dev/block/platform/${ro.boot.boot_devices} /dev/block/bootdevice
+on late-fs
+    wait_for_prop hwservicemanager.ready true
+    mount_all /vendor/etc/fstab.qcom --late
+RC
+    chmod 0644 vendor.fs/etc/init/vm-storage.rc
+    printf '\n%s\n' '/dev/block/by-name/misc u:object_r:misc_block_device:s0' \
+        '/dev/block/by-name/userdata u:object_r:userdata_block_device:s0' \
+        '/dev/block/by-name/metadata u:object_r:metadata_block_device:s0' >>vendor.fs/etc/selinux/vendor_file_contexts
+}
+
+penguin_policy_files() {
+    local part=$1 path label digest
+    [[ $part == vendor || $part == odm ]] || return 0
+    while read -r digest path;do
+        [[ $digest =~ ^[0-9a-f]{64}$ && $path =~ ^(vendor|odm)/etc/selinux/[a-zA-Z0-9_][a-zA-Z0-9._-]*$ ]]
+        [[ $path == "$part/"* ]] || continue
+        [[ -f $penguin_images/$path && ! -L $penguin_images/$path ]]
+        install -Dm644 "$penguin_images/$path" "$part.fs/${path#*/}"
+        echo "$digest  $part.fs/${path#*/}" | sha256sum --strict --quiet -c -
+    done <"$penguin_images/policy.sha256"
+    if [[ -n $services ]];then penguin_storage_files "$part";fi
+    find "$part.fs" -printf '/%P\n' | sort > "$part.paths"
+    while read -r path;do
+        label=$(matchpathcon -n -f plat.contexts "/$part${path%/}")
+        [[ $label =~ ^u:object_r:([a-zA-Z0-9_]+):s0$ ]]
+        echo "${BASH_REMATCH[1]} $path"
+    done < "$part.paths" >"$part.labels"
+    if [[ -n $services && $part == vendor ]];then bootctl_payload;fi
+}
+if [[ -n $penguin_images ]];then
+    # Keep the temporary private keys in tmpfs. Only disposable copies
+    # of large, read-only image inputs and virtual disks need PC storage.
+    [[ $(df --output=avail -B1 "$logs"|tail -1) -gt 48000000000 ]]
+    scratch=$(mktemp -d "$logs/scratch.XXXXXXXX")
+    (cd "$penguin_images"; sha256sum --strict --quiet -c framework.sha256 -c init.sha256)
+    cmp "$init" "$penguin_images/ramdisk/init"
+    for part in system system_ext product;do
+        src=$penguin_images/$part.img
+        [[ -f $src && ! -L $src ]]
+        if [[ $(od -An -N4 -tx4 "$src"|tr -d ' ') == ed26ff3a ]];then
+            simg2img "$src" "$scratch/$part.img"
+        else
+            cp --reflink=auto --sparse=always "$src" "$scratch/$part.img"
+        fi
+        ln -s "$scratch/$part.img" "$part.img"
+        size=$(stat -Lc%s "$part.img")
+        (( size > 0 && size <= 8321499136 && size % 4096 == 0 ))
+        super_mb=$((super_mb + (size+1048575)/1048576))
+        avbtool info_image --image "$part.img" > "$logs/$part.info"
+        grep -Eq "Partition Name: +$part$" "$logs/$part.info"
+        grep -Eq 'Hash Algorithm: +sha256$' "$logs/$part.info"
+        avbtool verify_image --image "$part.img"
+    done
+    (( super_mb <= 7936 ))
+    (cd "$penguin_images"; sha256sum --strict --quiet -c policy.sha256)
+    debugfs -R 'cat /system/etc/selinux/plat_file_contexts' system.img > plat.contexts 2>debugfs.log
+    [[ -s plat.contexts ]]
+    debugfs -R 'cat /system/bin/init' system.img 2>>debugfs.log | cmp - "$penguin_images/system/bin/init"
+    debugfs -R 'cat /system/build.prop' system.img >build.prop 2>>debugfs.log
+    for prop in ro.product.system.device=uke ro.build.version.sdk=37 ro.build.version.release=17;do
+        grep -Fx "$prop" build.prop
+    done
+    for apk in PenguinSystemUI Launcher3QuickStep Settings;do
+        debugfs -R "ls -p /priv-app/$apk" system_ext.img 2>>debugfs.log |
+            awk -F/ -v file="$apk.apk" '$3=="100644" && $6==file && $7>0 {found++} END{exit found!=1}'
+    done
+    policy=$(awk '$2 ~ /\/precompiled_sepolicy$/ {print $2}' "$penguin_images/policy.sha256")
+    [[ $policy =~ ^(odm|vendor)/etc/selinux/precompiled_sepolicy$ ]]
+    for part in system system_ext product;do
+        key=$part
+        prefix=
+        if [[ $part == system ]];then key=plat;prefix=/system;fi
+        file=${key}_sepolicy_and_mapping.sha256
+        debugfs -R "cat $prefix/etc/selinux/$file" "$part.img" 2>>debugfs.log |
+            cmp - "$penguin_images/$policy.$file"
+    done
+    ln -s "$scratch/boot.raw" boot.raw
+    ln -s "$scratch/super.test" super.test
+fi
+if [[ -n $penguin_images ]];then make_vm_chain --penguin-framework;else make_vm_chain;fi
 truncate -s 64M metadata.test
 mkfs.f2fs -q -f metadata.test
-truncate -s 352M boot.raw
+truncate -s "$((super_mb+224+userdata_mb))M" boot.raw
 {
     echo 'label: gpt'
     echo 'start=2048, size=196608, type=L, name=linux'
@@ -51,6 +182,10 @@ truncate -s 352M boot.raw
         case $part in metadata) size=64;; super) size=$super_mb;; *) size=4;; esac
         echo "size=${size}M, name=$part"
     done
+    if (( userdata_mb ));then
+        echo "size=4M, name=misc"
+        echo "size=${userdata_mb}M, name=userdata"
+    fi
 } | sfdisk -q --no-reread --no-tell-kernel boot.raw
 mkfs.ext4 -qF -b4096 -E offset=1048576,no_copy_xattrs -d guest boot.raw 24576
 sfdisk -J boot.raw >table
@@ -60,8 +195,8 @@ for part in metadata super vbmeta_a vbmeta_system_a;do
         *) src=${part%_a}.img;;
     esac
     read -r sector count < <(jq -er --arg p "$part" '.partitiontable | select(.sectorsize==512) | .partitions[]|select(.name==$p)|[.start,.size]|@tsv' table)
-    (( $(stat -c%s "$src") <= count*512 ))
-    dd if="$src" of=boot.raw bs=1M seek="$((sector*512))" oflag=seek_bytes conv=notrunc status=none
+    (( $(stat -Lc%s "$src") <= count*512 ))
+    dd if="$src" of=boot.raw bs=1M seek="$((sector*512))" oflag=seek_bytes conv=notrunc,sparse status=none
 done
 sha256sum boot.raw >disk.sha256
 for test in discover signed mismatch;do
@@ -81,7 +216,9 @@ CONFIG
     : >cfg
     bootconfig -a args cfg >/dev/null
     rc=0
-    (ulimit -f 4096;exec timeout -k 3 30 "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1536M \
+    limit=30
+    if [[ $test == signed && -n $services ]];then limit=55;fi
+    (ulimit -f 4096;exec timeout -k 3 "$limit" "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1536M \
         -accel tcg -no-reboot -nodefaults -display none -monitor none -serial stdio -nic none \
         -kernel "$dev/Image" -initrd cfg -drive if=none,id=os,format=raw,file=boot.raw,snapshot=on \
         -device virtio-blk-device,drive=os) >"$logs/$test.log" 2>&1 || rc=$?
@@ -102,7 +239,35 @@ CONFIG
     for part in "${logical[@]}";do grep -Fq "Created logical partition ${part}_a on device /dev/block/dm-" normalized;done
     if [[ $test == signed ]];then
         if grep -E 'Built verity table: .*check_at_most_once' normalized;then exit 1;fi
-        check_vm_mounts
+        if [[ -n $penguin_images ]];then
+            grep -Fq 'Returning avb_handle with status: Success' normalized
+            grep -Fq "Switching root to '/system'" normalized
+            [[ $(grep -c 'Built verity table: .* sha256 .* restart_on_corruption' normalized) == 7 ]]
+            for part in "${logical[@]}";do
+                grep -Eq "__mount\(source=/dev/block/dm-[0-9]+,target=/$part,type=(erofs|ext4)\)=0: Success" normalized
+            done
+            grep -Fq 'init: Opening SELinux policy' normalized
+            grep -Fq 'init: Loading SELinux policy' normalized
+            grep -Eq 'enforcing=1 .*enabled=1 .*res=1' normalized
+            grep -Fq 'init: init second stage started!' normalized
+            grep -Eq 'apexd-bootstrap: Activated [1-9][0-9]* packages' normalized
+            grep -Eq "Service 'apexd-bootstrap' .*exited with status 0 " normalized
+            for service in logd lmkd servicemanager hwservicemanager vold;do
+                grep -Eq "started service '$service' has pid [1-9]" normalized
+                if grep -Eq "Service '$service' .* (received SIG|exited)" normalized;then exit 1;fi
+            done
+            if grep -Eq 'Kernel panic|InitFatalReboot|verity: .*corrupted|Failed to setup verity|enforcing=0 old_enforcing=1' normalized;then exit 1;fi
+            echo 'PASS PenguinOS framework verified and second stage started with enforcing SELinux'
+            if [[ -n $services ]];then
+                for hal in Device Framework;do
+                    grep -Fq "servicemanager: get${hal}HalManifest: Successfully processed VINTF information" normalized
+                done
+                check_vm_bootctl --mount-all
+                check_vm_data
+            fi
+        else
+            check_vm_mounts
+        fi
     else
         grep -Fq 'vbmeta digest mismatch' normalized
         grep -Fq "Failed to setup verity for '/system'" normalized

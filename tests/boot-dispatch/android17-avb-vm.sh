@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Sourced only by android17-init-vm.sh inside a disposable tmpfs.
+# Sourced by the Android init guest tests inside a disposable tmpfs.
 [[ ${BASH_SOURCE[0]} != "$0" && $PWD == /dev/shm/uke-init-vm.* && $PWD == "$work" ]] || exit 2
 
 system_root() {
@@ -12,7 +12,7 @@ if [[ -n $minigbm ]]; then source "$repo/tests/boot-dispatch/android17-minigbm-v
 
 # Only the disposable VM disk gets this translation. Preserve the
 # vendor policy and its misc type. Never supply a physical device here.
-bootctl_files() {
+bootctl_payload() {
     local sum perm label path
     install -d -m751 vendor.fs/bin vendor.fs/bin/hw
     printf '%s\n' 'vendor_file /bin' 'vendor_file /bin/hw' 'vendor_file /lib64' \
@@ -25,6 +25,10 @@ bootctl_files() {
         check "vendor.fs/${path#*/}" "$sum"
         echo "$label /${path#*/}" >> vendor.labels
     done < "$repo/tests/boot-dispatch/android17-vm-bootctl.tsv"
+}
+
+bootctl_files() {
+    bootctl_payload
     if [[ -n $tee_overlay ]]; then tee_vendor_files; fi
     printf '%s\n' 'on early-init' '    symlink /dev/block/platform/${ro.boot.boot_devices} /dev/block/bootdevice' \
         > vendor.fs/etc/init/vm-storage.rc
@@ -272,7 +276,9 @@ make_vm_chain() {
     done
     avbtool extract_public_key --key child.pem --output child.avbpubkey
     for part in "${logical[@]}"; do
-        if [[ $part == system && $mode != --signed ]]; then
+        if [[ ${1:-} == --penguin-framework && $mode == --signed && $part =~ ^(system|system_ext|product)$ ]];then
+            [[ -L $part.img && -f $part.img && $(readlink "$part.img") == "$scratch/$part.img" ]]
+        elif [[ $part == system && $mode != --signed ]]; then
             check "$inputs/logical/system.img" "$(jq -er .logical_partitions.system "$profile")"
             cp -- "$inputs/logical/system.img" system.img
             check system.img "$(jq -er .logical_partitions.system "$profile")"
@@ -285,14 +291,16 @@ make_vm_chain() {
                 install -Dm644 early/first_stage_ramdisk/fstab.qcom vendor.fs/etc/fstab.qcom
             fi
             if [[ $mode == --policy || $mode == --services ]]; then policy_files "$part"; fi
+            if [[ ${1:-} == --penguin-framework ]];then penguin_policy_files "$part";fi
             local fs_mb=12
+            if [[ ${1:-} == --penguin-framework && $part == vendor && -n $services ]]; then fs_mb=24; fi
             if [[ $part == vendor && -n $minigbm ]]; then fs_mb=24; fi
             if [[ $part == vendor && -n $tee_overlay ]]; then fs_mb=24; fi
             if [[ $part == vendor && $graphics_test == 1 ]]; then fs_mb=24; fi
             if [[ $part == vendor && $graphics_test == 1 && -n $tee_overlay ]]; then fs_mb=48; fi
             truncate -s "${fs_mb}M" "$part.img"
             mkfs.ext4 -qF -b 4096 -E no_copy_xattrs -d "$part.fs" "$part.img"
-            if [[ $mode == --policy || $mode == --services ]]; then label_fixture "$part"; fi
+            if [[ $mode == --policy || $mode == --services || ${1:-} == --penguin-framework ]]; then label_fixture "$part"; fi
             avbtool add_hashtree_footer --image "$part.img" --partition_name "$part" \
                 --partition_size "$(((fs_mb+4)*1048576))" --hash_algorithm sha256 --do_not_generate_fec
         fi
@@ -300,7 +308,7 @@ make_vm_chain() {
             system|system_ext|product) child+=(--include_descriptors_from_image "$part.img");;
             *) root+=(--include_descriptors_from_image "$part.img");;
         esac
-        size=$(stat -c%s "$part.img")
+        size=$(stat -Lc%s "$part.img")
         lp+=(-p "${part}_a:readonly:$size" -i "${part}_a=$part.img")
     done
     if [[ $mode == --policy || $mode == --services ]]; then check_policy_pair; fi
@@ -367,6 +375,13 @@ check_vm_bootctl() {
     fi
     grep -Fq 'gpt_get_header: Failed to open /dev/block/mmcblk0' normalized
     grep -Fq 'vold: IsSlotMarkedSuccessful(0) failed' normalized
+    if [[ ${1:-} == --mount-all ]];then
+        # The framework guest calls vdc directly inside mount_all. Only
+        # the separate init exec in the system_ext fixture logs an exit.
+        grep -Fq 'init: Calling: /system/bin/vdc checkpoint needsCheckpoint' normalized
+        echo 'bootctl: AIDL started, virtio slot query failed. No A/B acceptance.'
+        return
+    fi
     grep -Eq 'vdc checkpoint needsCheckpoint.*exited with status 0 ' normalized
     echo 'bootctl: AIDL started, virtual slot query failed as expected despite vdc status 0. No A/B acceptance.'
 }

@@ -124,3 +124,36 @@ seven logical partitions and switch root. The guest uses temporary
 keys and empty test filesystems. A mismatched boot digest must prevent
 the root switch. The signed case stops at the missing second-stage
 executable. Neither case qualifies a complete ROM or physical device.
+
+## Android framework guest
+
+For the next stage, copy the three framework images, both init executables
+and the vendor and ODM SELinux files with their original relative paths.
+Use the same build for all files and include the three checksum lists.
+
+```bash
+(cd "$PRODUCT_OUT" && sha256sum -c framework.sha256 init.sha256 policy.sha256)
+tests/boot-dispatch/android17-penguin-init.sh --framework "$PRODUCT_OUT" \
+    "$SENEMOS_OUTPUT" "$NEW_MODULE_TREE" "$PRODUCT_OUT/ramdisk/init" \
+    "$ANDROID_ROOT/device/uke/senemos-storage/first_stage_ramdisk/fstab.qcom" \
+    "$INSPECTOR" "$VM_LAUNCHER" "$NEW_LOGS"
+```
+
+This mode needs debugfs, matchpathcon, simg2img for sparse images and
+48 GB free on the logs filesystem. It checks the Uke Android 17 identity,
+the SystemUI, launcher and Settings APK entries and the policy hashes.
+It uses system, system_ext and product from the build with four temporary
+filesystems, including the matching SELinux policy. Temporary AVB keys
+remain in tmpfs. The test requires enforcing SELinux, second-stage init
+and rejection of an invalid boot digest. It does not test graphical login,
+encrypted userdata or the board-specific HALs.
+
+For a separate storage test, add `--storage "$UKE_REFERENCE"` directly
+after `--framework "$PRODUCT_OUT"`. Provide the private services and
+bootctl directories matching the two VM checksum tables. This adds the
+Uke device properties, hardware declarations and Boot Control service to
+the temporary vendor and ODM filesystems. The VM uses a blank 512 MiB
+userdata partition. It must attempt a no-format mount, report the missing
+physical slot information on virtio and wait for the security maintenance
+service. The test rejects any successful data mount or formatting request.
+It cannot qualify a real slot, KeyMint or a usable Android session.
