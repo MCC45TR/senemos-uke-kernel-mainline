@@ -10,6 +10,27 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+#ifdef UKE_VM_PACKED_ANDROID
+// Compile the actual private loader into this test translation unit. Keep
+// the guest route out of the product binary and its command line.
+#define main unused_dispatcher_entry
+#include "../../boot/initramfs/uke-boot-dispatch.cpp"
+#undef main
+
+static void load_guest_ramdisk(std::string_view release)
+{
+    const auto text = read_manifest("/handoff/manifest", true);
+    const auto manifest = systemd_manifest(text);
+    if (manifest.release != release)
+        throw std::runtime_error("guest kernel release mismatch");
+    const File child{open("/dev/sda4", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+    require(child.fd >= 0, "open guest vbmeta_system_a");
+    verify_vbmeta(child.fd, manifest);
+    const auto archive = uke::boot::load_payload("/handoff/first-stage.cpio.gz", manifest.payload);
+    stage_android_root(systemd_android_entries(archive), "/sysroot.android");
+}
+#endif
+
 static bool matches(const char* path, const char* expected)
 {
     const int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -70,16 +91,37 @@ int main()
     char disk[256]{};
     if (readlink("/sys/class/block/vda", disk, sizeof disk - 1) > 0)
         std::fprintf(stderr, "vm-init: virtual disk %s\n", disk);
-    if (matches("/proc/bootconfig", "uke.vm_guard = \"isolated-ufs\"")) {
-        if (!test_partition_guards()) {
+    const bool packed = matches("/proc/bootconfig", "uke.vm_guard = \"isolated-ufs\"");
+    if (packed) {
+        if (!test_partition_guards() ||
+            !matches("/sys/class/block/sda4/uevent", "PARTNAME=vbmeta_system_a\n")) {
             std::fprintf(stderr, "vm-init: UFS protection failed, refusing Android\n");
             return 2;
         }
         std::fprintf(stderr, "vm-init: Fedora and persist writes refused, userdata and LU writable\n");
+#ifdef UKE_VM_PACKED_ANDROID
+        try {
+            load_guest_ramdisk(os.release);
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "vm-init: archive refused: %s\n", error.what());
+            return 2;
+        }
+#else
+        std::fprintf(stderr, "vm-init: rebuild with the packed Android loader\n");
+        return 2;
+#endif
     }
     if (klogctl(8, nullptr, 8) || umount("/proc") || umount("/sys")) {
         std::perror("vm-init: prepare");
         return 2;
+    }
+    if (packed) {
+        if (umount2("/dev", MNT_DETACH) || chdir("/sysroot.android") ||
+            mount(".", "/", nullptr, MS_MOVE, nullptr) || chroot(".") || chdir("/")) {
+            std::perror("vm-init: switch to Android tmpfs");
+            return 2;
+        }
+        std::fprintf(stderr, "vm-init: switched to verified Android archive on tmpfs\n");
     }
     std::fprintf(stderr, "vm-init: kernel %s, executing /init as PID 1\n", os.release);
     char init[] = "/init";

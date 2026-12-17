@@ -76,10 +76,13 @@ grep -Fxq "release=$release" "$modules/senemos.txt"
 grep '  Image$' "$modules/senemos.txt" | (cd "$dev";sha256sum --strict -c -)
 file "$init" |grep -q 'ARM aarch64.*statically linked.*Android 37'
 sha256sum "$init" "$launcher" "$inspector" "$fstab" "$dev/Image" > "$logs/inputs"
-mkdir -p guest/{sbin,dev,proc,sys,run,tmp,mnt,debug_ramdisk,second_stage_resources,first_stage_ramdisk,metadata}
-cp -r "$modules/first_stage_ramdisk/lib" guest/
-install -m755 "$launcher" guest/sbin/init
-install -m755 "$init" guest/init
+mkdir -p guest/first_stage_ramdisk
+if (( !ufs_test ));then
+    mkdir -p guest/{sbin,dev,proc,sys,run,tmp,mnt,debug_ramdisk,second_stage_resources,metadata}
+    cp -r "$modules/first_stage_ramdisk/lib" guest/
+    install -m755 "$launcher" guest/sbin/init
+    install -m755 "$init" guest/init
+fi
 install -m644 "$fstab" guest/first_stage_ramdisk/fstab.qcom
 ln -s guest early
 mode=--signed
@@ -257,6 +260,17 @@ if [[ -n $penguin_images ]];then
     ln -s "$scratch/super.test" super.test
 fi
 if [[ -n $penguin_images ]];then make_vm_chain --penguin-framework;else make_vm_chain;fi
+if (( ufs_test ));then
+    # No loose Android /init, fstab or modules on the virtio launcher.
+    # Bind the archive to the actual child built for these seven volumes.
+    bash "$repo/boot/android17/penguin/first-stage.sh" "${GEN_INIT_CPIO:?set GEN_INIT_CPIO}" \
+        "$inspector" "$dev" "$modules" "$penguin_images" "$fstab" vbmeta_system.img packed
+    (cd packed;sha256sum --strict --quiet -c SHA256SUMS)
+    cp packed/{manifest,android-ramdisk.json} vbmeta_system.img "$logs/"
+    mkdir -p launcher/{dev,proc,sys,sbin,handoff}
+    install -m755 "$launcher" launcher/sbin/init
+    install -m400 packed/{manifest,first-stage.cpio.gz} launcher/handoff/
+fi
 truncate -s 64M metadata.test
 mkfs.f2fs -q -f metadata.test
 drives=(-drive if=none,id=os,format=raw,file=boot.raw,snapshot=on -device virtio-blk-device,drive=os)
@@ -315,7 +329,19 @@ truncate -s "${boot_mb}M" boot.raw
         fi
     fi
 } | sfdisk -q --no-reread --no-tell-kernel boot.raw
-mkfs.ext4 -qF -b4096 -E offset=1048576,no_copy_xattrs -d guest boot.raw 24576
+if (( ufs_test ));then
+    # Build separately so debugfs can set the root ownership required
+    # by read_manifest without privileged mounts or a device node.
+    mkfs.ext4 -qF -b4096 -E no_copy_xattrs -d launcher launcher.ext4 24576
+    for file in /handoff/manifest /handoff/first-stage.cpio.gz /sbin/init;do
+        for field in uid gid;do
+            debugfs -w -R "set_inode_field $file $field 0" launcher.ext4 2>>debugfs.log
+        done
+    done
+    dd if=launcher.ext4 of=boot.raw bs=1M seek=1 conv=notrunc,sparse status=none
+else
+    mkfs.ext4 -qF -b4096 -E offset=1048576,no_copy_xattrs -d guest boot.raw 24576
+fi
 for disk in "${disks[@]}";do
     block_size=$unit
     if [[ $disk == boot.raw ]];then block_size=512;fi
@@ -453,6 +479,7 @@ CONFIG
     grep -Fxq "vm-init: kernel $release, executing /init as PID 1" normalized
     if (( ufs_test ));then
         grep -Fxq 'vm-init: Fedora and persist writes refused, userdata and LU writable' normalized
+        grep -Fxq 'vm-init: switched to verified Android archive on tmpfs' normalized
     fi
     grep -Fq 'init: init first stage started!' normalized
     grep -Fq "init: Loaded 35 modules from /lib/modules/$release" normalized

@@ -109,6 +109,29 @@ vendor and ODM images, signed boot chain, verification of encrypted
 data, rollback checks and hardware qualification. Never flash these
 files or point Android userdata at the Fedora root.
 
+## Local first-stage archive
+
+Use the matching development output and module tree from the kernel
+check. Supply Linux's host gen_init_cpio and the Senemos dispatch
+inspector. The PC needs the host Rust build tools, cpio, gzip and jq.
+
+```bash
+export GEN_INIT_CPIO=/path/to/gen_init_cpio
+fstab="$ANDROID_ROOT/device/uke/senemos-storage/first_stage_ramdisk/fstab.qcom"
+boot/android17/penguin/first-stage.sh --payload-only "$GEN_INIT_CPIO" \
+    "$INSPECTOR" "$SENEMOS_OUTPUT" "$NEW_MODULE_TREE" "$PRODUCT_OUT" \
+    "$fstab" "$NEW_ARCHIVE_DIR"
+tests/boot-dispatch/android17-penguin-archive.sh "$GEN_INIT_CPIO" \
+    "$INSPECTOR" "$SENEMOS_OUTPUT" "$NEW_MODULE_TREE" "$PRODUCT_OUT" "$fstab"
+```
+
+The local archive contains Android init, the reviewed fstab and the
+first-stage module tree. Keep android-ramdisk.json and SHA256SUMS with
+it. Compare kernel Image and config hashes when selecting a tree. Two
+development builds can share a release string. The payload-only form
+creates no handoff manifest or boot image. Never flash this archive.
+The regression test uses temporary keys in tmpfs and requires avbtool.
+
 ## ARM64 first-stage guest
 
 Use an isolated PC guest to check the actual ramdisk init against
@@ -188,8 +211,21 @@ SENEMOS_SOURCE="$LINUX_SOURCE" SENEMOS_CONFIG="$GUEST_CONFIG" ./senemos-derle.sh
 ```
 
 This variant requires QEMU UFS, mkfs.fat and sfdisk with 4096-byte sector
-support. Rebuild the static ARM64 launcher from
-`tests/boot-dispatch/android17-vm-init.cpp` when updating the guard.
+support. Export GEN_INIT_CPIO as above and build the static ARM64 launcher
+with the target libsodium and zlib development files.
+
+```bash
+"$AARCH64_CXX" -std=c++20 -O2 -static -DUKE_VM_PACKED_ANDROID \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/boot-dispatch/android17-vm-init.cpp boot/initramfs/unified-payload.cpp \
+    -lsodium -lz -o "$VM_LAUNCHER"
+```
+
+The launcher reads the manifest, checks the kernel release and UFS
+vbmeta_system_a, verifies the archive, extracts it to tmpfs with the
+Senemos adapter code and starts Android there. The guest uses temporary
+AVB keys and a test entry point. It does not exercise systemd or the
+tablet's bootloader.
 It exercises the partition read-only ioctl used by the dispatcher,
 closes the original descriptors and checks write refusal for the Fedora
 and persist fixtures. The parent LU and userdata must remain writable.
