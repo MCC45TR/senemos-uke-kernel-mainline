@@ -30,8 +30,12 @@ and sends its diagnostics to the journal.
 
 On a compatible early framebuffer, tap and release a single finger on the
 desired entry. This requires an already active direct Uke NT36532 touchscreen
-whose axes match the display. The selector leaves driver loading to the
-initramfs. Dragging outside the entry or using multiple fingers cancels the
+whose axes match the display. For a visible registered menu the initramfs
+requests the signed MSM, O82 panel and NT36532 modules in order before
+the selector maps the framebuffer. This step is skipped for a hidden menu,
+a one-time request, a single available system or serial debugging. If a
+driver request fails the selector uses the display and controls already
+available. Dragging outside the entry or using multiple fingers cancels the
 tap. Lost synchronization disables touch for this menu. Hardware keys remain
 available. Without a framebuffer or usable controls, selection proceeds
 with the initial target.

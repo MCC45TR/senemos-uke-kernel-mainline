@@ -154,4 +154,22 @@ shared_boot_switch_rescue() {
     shared_boot_switch /sysroot.rescue
 }
 
-shared_boot_coordinate
+shared_boot_menu_display() {
+    # Only the registered interactive selector requests this path. Keep the
+    # emergency driver's automatic loading restrictions intact for udev.
+    [ -r /etc/initrd-release ] && shared_boot_normal && shared_boot_load_profile || return 1
+    line=$(cat /proc/cmdline) || return 1
+    case "$line" in *senemos.debug=cdc-acm*) return 1;; esac
+    # Match the signed emergency display stack. Panel and touch depend on
+    # the preceding module already being active. Never invoke a login shell.
+    timeout -k 1s 8s modprobe --ignore-install msm &&
+        timeout -k 1s 4s modprobe --ignore-install panel_xiaomi_o82 &&
+        timeout -k 1s 4s modprobe --ignore-install nt36532_uke_touch &&
+        udevadm settle --timeout=2
+}
+
+case $#:${1-} in
+    0:) shared_boot_coordinate;;
+    1:--prepare-menu) shared_boot_menu_display;;
+    *) exit 2;;
+esac

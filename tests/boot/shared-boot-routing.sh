@@ -125,3 +125,42 @@ echo 'Initramfs routing preserves non-normal boot and blocks fall-through after 
 prepare /dev/userdata /dev/super fixture /sysroot.android" ]
 )
 echo 'Android handoff rejects missing or changed registered partitions after menu selection.'
+
+# No device accesses. Intercept the fixed loader and the udev barrier.
+(
+    work=$(mktemp -d)
+    trap 'find "$work" -depth -delete' EXIT
+    sed -n '/^shared_boot_menu_display() {$/,/^}$/ {
+        s@/etc/initrd-release@./initrd-release@g
+        p
+    }' "${1%/*}/shared-boot-initrd.sh" >"$work/menu"
+    cd "$work"
+    . ./menu
+    shared_boot_normal() { [ "$fail" != normal ]; }
+    shared_boot_load_profile() { [ "$fail" != profile ]; }
+    cat() { [ "$1" = /proc/cmdline ] && printf '%s\n' "$args"; }
+    timeout() {
+        [ "$#" = 6 ] && [ "$1 $2 $4 $5" = "-k 1s modprobe --ignore-install" ] || exit 1
+        calls="$calls $3/$6"
+        [ "$fail" != "$6" ]
+    }
+    udevadm() { [ "$*" = "settle --timeout=2" ] || exit 1; calls="$calls settled"; }
+    run_menu() {
+        calls='' fail=$1
+        if shared_boot_menu_display;then [ "$fail" = success ];else [ "$fail" != success ];fi
+        [ "$calls" = "$2" ] || exit 1
+    }
+    args='root=PARTLABEL=linux'
+    run_menu missing ''
+    touch initrd-release
+    run_menu normal ''
+    run_menu profile ''
+    args='root=PARTLABEL=linux senemos.debug=cdc-acm'
+    run_menu debug ''
+    args='root=PARTLABEL=linux'
+    run_menu msm ' 8s/msm'
+    run_menu panel_xiaomi_o82 ' 8s/msm 4s/panel_xiaomi_o82'
+    run_menu nt36532_uke_touch ' 8s/msm 4s/panel_xiaomi_o82 4s/nt36532_uke_touch'
+    run_menu success ' 8s/msm 4s/panel_xiaomi_o82 4s/nt36532_uke_touch settled'
+    echo 'PASS menu driver sequence, partial failure, profile, normal boot and serial debug exclusions'
+)

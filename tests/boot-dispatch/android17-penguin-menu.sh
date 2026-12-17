@@ -76,7 +76,13 @@ dir /sys 0755 0 0
 dir /proc 0755 0 0
 dir /lib 0755 0 0
 dir /lib64 0755 0 0
+dir /etc 0755 0 0
+dir /usr 0755 0 0
+dir /usr/libexec 0755 0 0
+file /etc/initrd-release senemos.txt 0644 0 0
+file /etc/uke-shared-boot.profile senemos.txt 0644 0 0
 file /init init 0755 0 0
+slink /usr/libexec/uke-shared-boot /init 0777 0 0
 file /selector selector 0755 0 0
 file /uinput.ko uinput.ko 0644 0 0
 file /lib/ld-linux-aarch64.so.1 files/usr/lib/ld-linux-aarch64.so.1 0755 0 0
@@ -149,6 +155,10 @@ for phase in 0 1 2 3;do
         exit 1
     fi
     grep -aE '^MENU_(ELAPSED|PASS) ' log|tee -a events
+    # Five visible menus in the input phase, then only the last Fedora
+    # preference. Skip missing Android, setup and one-shot selection.
+    requests=(5 0 0 1)
+    [[ $(grep -ac '^MENU_DRIVER_REQUEST$' log || :) == "${requests[phase]}" ]]
     if ((phase==0));then
         sha256sum --strict --quiet -c before
     else

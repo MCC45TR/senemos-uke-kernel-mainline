@@ -7,6 +7,7 @@
 #include "trial.hpp"
 #include "../offline/io.hpp"
 
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -21,6 +22,8 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace fs = std::filesystem;
 using namespace uke::boot_selector;
@@ -254,13 +257,36 @@ constexpr char usage[] =
     "uke-boot-selector trial-health STATE_UUID fedora|android COHORT\n"
     "COHORT is SLOT(a|b) RELEASE BOOT_SHA256 RECEIPT_SHA256\n";
 
-Selection choose(const Layout &layout, const State &state) {
+// Ask the verified initramfs to prepare the display before mapping fb0.
+// Do not hold a SimpleDRM mapping across native display takeover.
+void prepare_menu() {
+    if (access("/etc/initrd-release", R_OK) || access("/etc/uke-shared-boot.profile", R_OK))
+        return;
+    const auto child = fork();
+    if (child == 0) {
+        if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0) _exit(126);
+        execl("/usr/libexec/uke-shared-boot", "uke-shared-boot", "--prepare-menu",
+              static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    int status = 0;
+    if (child > 0) {
+        while (waitpid(child, &status, 0) < 0) {
+            if (errno != EINTR) return;
+        }
+        if (WIFEXITED(status) && !WEXITSTATUS(status)) return;
+    }
+    std::cerr << "Boot menu will use the available display and controls\n";
+}
+
+Selection choose(const Layout &layout, const State &state, bool registered) {
     auto choice = select(layout, state, std::nullopt);
     if (!layout.fedora || !layout.android) return choice;
     Controls controls(false);
     if (state.mode == Mode::cover) choice = select(layout, state, Controls(true).lid());
     if (!choice.menu && controls.menu_held()) choice = {choice.target, true, State{}.timeout};
     if (!choice.menu) return choice;
+    if (registered) prepare_menu();
     Screen screen;
     if (!screen.ready()) return {choice.target, false, 0};
     controls.attach_touch(screen.layout());
@@ -511,7 +537,7 @@ int main(int argc, char **argv) {
             if (const auto target = ab::take_request(device.fd, state, layout, kernel.release))
                 return print_choice({*target, false, 0}, true);
         }
-        if (decide) return print_choice(interactive ? choose(layout, state) : select(layout, state, lid), route);
+        if (decide) return print_choice(interactive ? choose(layout, state, registered) : select(layout, state, lid), route);
         if (!initialize && !register_layout && !current)
             throw std::runtime_error("Boot selector state needs initialization");
         if (journal) {

@@ -202,7 +202,13 @@ void touch_route(int panel, int keys, volatile unsigned *pixels, bool retry) {
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+    if (getpid()!=1 && argc==2 && !strcmp(argv[1],"--prepare-menu")) {
+        // Simulate a refused driver request. The existing framebuffer and
+        // input devices must still work. No text may enter the route pipe.
+        std::puts("MENU_DRIVER_REQUEST");
+        return 1;
+    }
     if (getpid()!=1) return 2;
     setbuf(stdout,nullptr);
     check(!mount("sysfs","/sys","sysfs",MS_RDONLY,nullptr), "sysfs");
