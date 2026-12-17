@@ -6,8 +6,8 @@ set -Eeuo pipefail
 umask 077
 export LC_ALL=C
 die(){ echo "$*" >&2;exit 1; }
-[[ $# == 5 && $EUID != 0 && $(uname -sm) == 'Linux x86_64' ]] ||
-    die "Usage: $0 ANDROID_SPARSE COPY_DIR COPY_JSON_SHA256 PLAN_SHA256 NEW_DIRECTORY"
+[[ ( $# == 5 || ( $# == 6 && $6 == --measure ) ) && $EUID != 0 && $(uname -sm) == 'Linux x86_64' ]] ||
+    die "Usage: $0 ANDROID_SPARSE COPY_DIR COPY_JSON_SHA256 PLAN_SHA256 NEW_DIRECTORY [--measure]"
 [[ -x $1 && -f $1 && $3 =~ ^[a-f0-9]{64}$ && $4 =~ ^[a-f0-9]{64}$ &&
    ! -L $2 && -d $2 && -O $2 && ! -e $5 && ! -L $5 ]] || die 'Invalid paths or pins'
 codec=$(realpath -e "$1")
@@ -33,13 +33,31 @@ bytes=$(jq -ser --arg plan "$4" '
            (.image_bytes | size and .>=134217728 and .<=68719476736) and .image_bytes<=.linux_partition_bytes and
            all(.image_sha256,.backup_sha256;type=="string" and test("^[a-f0-9]{64}$"))) |
     .image_bytes' copy.json) || die 'Copy and reviewed setup plan disagree'
-# One explicit RAW chunk per 4 KiB block is the worst case. Keep the
-# additional 8 GiB reserve and use a read-only snapshot of the input.
-(( $(df -B1 --output=avail . |tail -1) > bytes+bytes*12/4096+28+8589934592 )) ||
-    die 'Insufficient free space for a complete sparse image'
+reserve=8589934592
+(( $(df -B1 --output=avail . |tail -1) > reserve )) || die 'Insufficient recovery reserve'
 cp --reflink=always "$src/linux.ext4" raw
+[[ $(stat -c%s raw) == "$bytes" ]] || die 'Fedora copy digest or length mismatch'
+# Bound the output even if the codec or the report differs. Each block
+# needs at most a 12-byte header and 4096 bytes, or four for zero fill.
+limit=$((bytes+bytes*12/4096+28))
+if [[ ${6:-} == --measure ]];then
+    # util-linux opens the private clone read-write even for reporting.
+    chmod 0600 raw
+    zeros=$(fallocate --report-holes --verbose raw | awk -v size="$bytes" '
+        /^(data|file) hole: offset / {
+            if ($4 !~ /^[0-9]+$/ || $6 !~ /^[0-9]+$/ || $4+0<end || $6+0<=$4+0 || $6+0>size) exit 1
+            end=$6+0
+            blocks=int(end/4096)-int(($4+4095)/4096)
+            if (blocks>0) total+=blocks
+        }
+        END {print total+0}
+    ') || die 'Invalid hole report'
+    (( zeros>=0 && zeros<=bytes/4096 )) || die 'Unexpected zero range'
+    limit=$((limit-zeros*4092))
+    printf 'Zero blocks=%d sparse upper bound=%d bytes\n' "$zeros" "$limit"
+fi
 chmod 0400 raw
-[[ $(stat -c%s raw) == "$bytes" && $(digest raw) == "$(jq -r .image_sha256 copy.json)" ]] ||
+[[ $(digest raw) == "$(jq -r .image_sha256 copy.json)" ]] ||
     die 'Fedora copy digest or length mismatch'
 [[ $(blkid -p -s TYPE -o value raw) == ext4 && $(blkid -p -s LABEL -o value raw) == UKE_LINUX ]] ||
     die 'Unexpected root filesystem'
@@ -67,7 +85,10 @@ for unit in uke-install-profile uke-root-grow uke-userdata-update uke-userdata-a
 done
 debugfs -R 'cat /var/lib/senemos/installation/profile' raw 2>profile.log |cmp - <(printf 'format=1\nroot=linux\n')
 mkdir result
-"$codec" encode raw result/linux.img
+(( $(df -B1 --output=avail . |tail -1) > limit+reserve )) ||
+    die 'Insufficient free space for a complete sparse image'
+prlimit --fsize="$limit:$limit" -- "$codec" encode raw result/linux.img
+(( $(stat -c%s result/linux.img)<=limit )) || die 'Sparse bound exceeded'
 "$codec" compare result/linux.img raw
 jq --arg receipt "$3" --arg sha "$(digest result/linux.img)" --argjson bytes "$(stat -c%s result/linux.img)" '
     {schema_version:1,scope:"offline-fedora-sparse",partition:"linux",flash_targets:[],

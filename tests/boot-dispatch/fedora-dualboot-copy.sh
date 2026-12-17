@@ -76,9 +76,16 @@ if (( $# == 4 ));then
     dumpe2fs -h source 2>/dev/null |grep -E '^(Block count|Block size|Inode count|Inodes per group|Total journal size):'
     echo "Testing sparse ext4, $source_bytes bytes to $compact MiB and $linux_bytes bytes"
 fi
+copy_options=()
+if [[ ${UKE_FEDORA_REFLINK:-0} == 1 ]];then
+    e2image -ra source allocated
+    mv allocated source
+    chmod 0400 source
+    copy_options=(--reflink)
+fi
 pin=$(digest source)
 layout=$(digest plan)
-"$tool" source "$pin" plan "$layout" "$compact" output
+"$tool" source "$pin" plan "$layout" "$compact" output "${copy_options[@]}"
 image=output/linux.ext4
 uuid=$(blkid -p -s UUID -o value source)
 jq -e --arg h "$(digest "$image")" --arg p "$pin" --arg s "$layout" \
@@ -104,7 +111,14 @@ verify "$image"
 if [[ -n ${UKE_ANDROID_SPARSE:-} ]];then
     export_tool=$here/../../tools/boot/export-fedora-dualboot.sh
     cp_pin=$(digest output/copy.json)
-    "$export_tool" "$UKE_ANDROID_SPARSE" output "$cp_pin" "$layout" sparse
+    if [[ ${UKE_FEDORA_REFLINK:-0} == 1 ]];then
+        "$export_tool" "$UKE_ANDROID_SPARSE" output "$cp_pin" "$layout" sparse --measure | tee measured
+        awk -F'[= ]' -v bytes="$(stat -c%s sparse/linux.img)" -v full="$(stat -c%s "$image")" '
+            /^Zero blocks=/ && $3>0 && $7>=bytes && $7<full {ok=1}
+            END {exit !ok}' measured
+    else
+        "$export_tool" "$UKE_ANDROID_SPARSE" output "$cp_pin" "$layout" sparse
+    fi
     (cd sparse;sha256sum -c --strict --quiet SHA256SUMS)
     jq -e --arg p "$layout" --arg c "$cp_pin" --arg s "$(digest sparse/linux.img)" \
         --slurpfile r output/copy.json '
@@ -115,6 +129,22 @@ if [[ -n ${UKE_ANDROID_SPARSE:-} ]];then
     if (( $# == 1 ));then
         simg2img sparse/linux.img android.raw
         cmp android.raw "$image"
+        if [[ ${UKE_FEDORA_REFLINK:-0} == 1 ]];then
+            # A codec that tries to write the entire raw image must hit
+            # the measured file size limit before a result is published.
+            cat > oversize <<'SH'
+#!/usr/bin/env bash
+ulimit -c 0
+trap '' XFSZ
+if [[ $1 == encode ]];then
+    truncate -s "$(stat -c%s "$2")" "$3" || { echo 'size limit hit';exit 1; }
+fi
+SH
+            chmod 0700 oversize
+            if "$export_tool" ./oversize output "$cp_pin" "$layout" bad --measure >reason 2>&1;then exit 1;fi
+            grep -Fxq 'size limit hit' reason
+            [[ ! -e bad && ! -L bad ]]
+        fi
         for args in "$cp_pin $pin" "$layout $layout";do
             read -r a b <<<"$args"
             if "$export_tool" "$UKE_ANDROID_SPARSE" output "$a" "$b" bad >reason 2>&1;then exit 1;fi
@@ -170,6 +200,19 @@ reject source "$layout" plan "$layout" 192 denied
 reject source "$pin" plan "$pin" 192 denied
 reject source "$pin" plan "$layout" 192 output
 reject source "$pin" plan "$layout" 49152 denied
+reject source "$pin" plan "$layout" 192 denied --unknown
+if [[ ${UKE_FEDORA_REFLINK:-0} == 1 ]];then
+    cp --reflink=always source stale
+    chmod 0600 stale
+    free_block=$(debugfs -R ffb stale 2>/dev/null | awk '/^Free blocks found:/ {print $4}')
+    [[ $free_block =~ ^[1-9][0-9]*$ ]]
+    printf 'STALE' | dd of=stale bs=4096 seek="$free_block" conv=notrunc status=none
+    e2fsck -fn stale >/dev/null
+    reject stale "$(digest stale)" plan "$layout" 192 denied --reflink
+    grep -Fxq 'Reflink requires an exact e2image -ra backup' rejected
+    chmod 0600 source
+    echo 'PASS verified reflink and stale free-block refusal'
+fi
 ln -s source alias
 reject alias "$pin" plan "$layout" 192 denied
 jq '.new_rows+= [.new_rows[-1]]' plan > duplicate

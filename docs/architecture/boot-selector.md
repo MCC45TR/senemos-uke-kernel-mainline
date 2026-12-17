@@ -130,6 +130,13 @@ tools/boot/prepare-fedora-dualboot.sh "$BACKUP" "$BACKUP_SHA256" \
   "$PLAN" "$PLAN_SHA256" "$COMPACT_MIB" "$NEW_OUTPUT"
 ```
 
+For a verified offline backup already in the exact raw format produced
+by `e2image -ra`, append `--reflink` on a filesystem supporting shared
+extents. The tool checks the clone against a fresh allocated-block stream
+before editing. This avoids allocating a second set of used blocks.
+Allow the full compact size, 8 GiB of reserve and space for concurrent
+work and temporary filesystem changes. Keep the original backup.
+
 The tool reads regular files as an unprivileged account. It prepares
 `linux.ext4` and `copy.json` in a new directory. The copy retains the
 Fedora filesystem UUID, root growth policy, private persist mount and
@@ -151,6 +158,13 @@ Supply the recorded digest of `copy.json` and the original setup plan
 digest. Use a separate output directory on the same reflink-capable
 filesystem. Budget the raw image length, 12 bytes per block, a 28-byte
 header and 8 GiB of free space.
+
+Append `--measure` to count complete zero blocks using util-linux
+`fallocate --report-holes` on the private clone. The encoder can store
+each as a four-byte fill. The tool applies the resulting upper bound
+with `prlimit` and retains the 8 GiB reserve. It still compares all
+expanded bytes. Set `UKE_FEDORA_REFLINK=1` alongside `UKE_ANDROID_SPARSE`
+in the fixture below to exercise shared extents and measured export.
 
 ```sh
 tools/boot/export-fedora-dualboot.sh "$ANDROID_SPARSE" "$COPY_DIR" \

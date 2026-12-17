@@ -5,8 +5,8 @@ set -Eeuo pipefail
 export LC_ALL=C
 umask 077
 die() { echo "$*" >&2; exit 1; }
-[[ $# == 6 && $EUID != 0 && $(uname -sm) == 'Linux x86_64' ]] ||
-    die "Usage: $0 BACKUP SHA256 PLAN PLAN_SHA256 COMPACT_MIB NEW_DIRECTORY (unprivileged PC)"
+[[ ( $# == 6 || ( $# == 7 && $7 == --reflink ) ) && $EUID != 0 && $(uname -sm) == 'Linux x86_64' ]] ||
+    die "Usage: $0 BACKUP SHA256 PLAN PLAN_SHA256 COMPACT_MIB NEW_DIRECTORY [--reflink] (unprivileged PC)"
 [[ -f $1 && ! -L $1 && -O $1 && -f $3 && ! -L $3 && ! -e $6 && ! -L $6 &&
    $2 =~ ^[0-9a-f]{64}$ && $4 =~ ^[0-9a-f]{64}$ && $5 =~ ^[1-9][0-9]{2,5}$ ]] ||
     die 'Expected a private regular backup, two pins, a size and an unused destination'
@@ -68,23 +68,40 @@ unused=$(field 'Free blocks')
 used=$(((blocks-unused)*4096))
 (( blocks*4096 == $(stat -Lc %s "$src") && target < blocks*4096 &&
    used > 0 && used < target )) || die 'Incompatible backup or insufficient target capacity'
-available=$(df -B1 --output=avail . | tail -1)
-(( available > used + target + 8589934592 )) || die 'Insufficient workspace and recovery reserve'
+check_space() {
+    local available
+    available=$(df -B1 --output=avail . | tail -1)
+    (( available > $1 + target + 8589934592 )) || die 'Insufficient workspace and recovery reserve'
+}
+clone_bytes=$used
+if [[ ${7:-} == --reflink ]]; then clone_bytes=0; fi
+check_space "$clone_bytes"
 e2fsck -fn "$src" > source-check
 image=result/linux.ext4
-e2image -ra "$src" "$image"
+if [[ ${7:-} == --reflink ]]; then
+    # Only share extents when the independent backup is already identical
+    # to an allocated-block image. Never propagate stale free-space data.
+    cp --reflink=always -- "$src" "$image"
+    e2image -ra "$src" - | cmp - "$image" > clone-compare ||
+        die 'Reflink requires an exact e2image -ra backup'
+else
+    e2image -ra "$src" "$image"
+fi
 [[ $(identity) == "$before" ]] || die 'Backup changed during copy'
 chmod 0600 "$image"
 e2fsck -fn "$image" > clone-check
+check_space 0
 
 profile=/var/lib/senemos/installation/profile
 units=/etc/systemd/system
 check_inode() {
     local path=$1 type=$2 mode=$3
     debugfs -R "stat $path" "$image" > stat 2> debug
-    grep -Eq "^Inode: +[0-9]+ +Type: $type +Mode: +$mode " stat &&
-        grep -Eq '^User: +0 +Group: +0 ' stat &&
-        grep -Eq '^Links: 1 ' stat || die "Unexpected inode for $path"
+    if ! grep -Eq "^Inode: +[0-9]+ +Type: $type +Mode: +$mode " stat ||
+        ! grep -Eq '^User: +0 +Group: +0 ' stat ||
+        ! grep -Eq '^Links: 1 ' stat; then
+        die "Unexpected inode for $path"
+    fi
     debugfs -R "ea_get -f context $path security.selinux" "$image" >/dev/null 2> debug
     [[ -s context ]] || die "Missing SELinux label for $path"
 }
@@ -149,6 +166,7 @@ for unit in uke-userdata-update.service uke-userdata-accept.service; do
 done > edits
 debugfs -w -f edits "$image" > edits-log 2>&1
 e2fsck -pf "$image" > before-resize
+check_space 0
 resize2fs "$image" "${5}M"
 e2fsck -fn "$image" > final-check
 [[ $(stat -c %s "$image") == "$target" && $(blkid -p -s UUID -o value "$image") == "$uuid" &&
@@ -163,6 +181,7 @@ for unit in uke-userdata-update.service uke-userdata-accept.service; do
 done
 debugfs -R 'cat /etc/fstab' "$image" 2> debug | cmp new-fstab -
 debugfs -R "cat $profile" "$image" 2> debug | cmp new-profile -
+[[ $(identity) == "$before" ]] || die 'Backup changed during preparation'
 jq -n --arg src "$2" --arg plan "$4" --arg hash "$(digest "$image")" \
     --argjson capacity "$capacity" --argjson bytes "$target" \
     '{schema_version:1,scope:"offline-fedora-copy",partition:"linux",backup_sha256:$src,
