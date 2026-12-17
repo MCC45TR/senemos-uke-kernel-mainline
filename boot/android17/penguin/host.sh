@@ -245,6 +245,10 @@ if [[ $1 == vendor ]];then
     [[ ${#targets[@]} == 30 ]]
     targets+=(device/uke/penguin/aospa_uke_senemos.mk)
     bash "$here/qtee.sh" apply "$save"
+    contexts=device/qcom/sepolicy_vndr/generic/vendor/common/file_contexts
+    targets+=("$contexts")
+    bash "$here/render-contexts.sh" prepare "$contexts" >"$save/31.next"
+    bash "$here/render-contexts.sh" verify "$save/31.next"
     partitions+=(vendor odm)
     more_images+=(vendorimage odmimage)
     cache=.repo/uke-penguin-vendor-overlay
@@ -316,6 +320,7 @@ sha256sum system.img system_ext.img product.img > framework.sha256
 sha256sum "${graphics[@]}" > graphics.sha256
 if [[ $1 == vendor ]];then
     bash "$here/qtee.sh" verify .
+    bash "$here/render-contexts.sh" verify vendor/etc/selinux/vendor_file_contexts
     bash "$here/graphics-runtime.sh" . >graphics-runtime.sha256.tmp
     mv -fT graphics-runtime.sha256.tmp graphics-runtime.sha256
     sha256sum vendor.img odm.img > vendor.sha256
