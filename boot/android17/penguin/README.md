@@ -191,6 +191,40 @@ retains only the receipts and inventories. Omit `--inspect` with a new
 output path to keep the ramdisk, system_dlkm.img and vendor_dlkm.img
 together. These raw images still require AVB integration. Do not flash them.
 
+## Shared Senemos build inputs
+
+For the pinned Dev recipe, put the raw ARM64 ramdisk `init`, reviewed
+first-stage `fstab.qcom` and signed `vbmeta_system.img` in a private
+directory. Verify the child against the intended ROM signer and the
+system, system_ext and product images before approving its digest.
+Use a SHA256SUMS file in the order shown below and an independently
+approved digest of that file. Keep guest keys and images out of release
+builds.
+
+```bash
+(cd "$ROM_INPUTS" && sha256sum init fstab.qcom vbmeta_system.img | cmp - SHA256SUMS)
+tools/build/prepare-dualboot-inputs.sh --penguin "$ROM_INPUTS" "$INPUT_PIN" \
+    "$RPM_TOPDIR" "$NEW_INPUTS"
+(cd "$NEW_INPUTS" && sha256sum --strict -c SHA256SUMS)
+```
+
+This option changes the source inputs for the existing kernel recipe.
+It selects the PenguinOS builder after the compatibility patches run.
+The builder uses the newly signed modules and certificate to construct
+the Android ramdisk before the final kernel link. The default invocation
+keeps the original ROM. Neither command installs a boot image.
+
+On a PC with Rust and the RPM build tools, check the staged producer
+against the corresponding signed core report. This command needs the
+extracted signed modules and public certificate. It discards the boot
+fragment and reports any missing Android kernel settings.
+
+```bash
+tests/boot-dispatch/android17-penguin-prelink.sh "$STAGED_PRODUCER" \
+    "$REPORT_DIR" "$GEN_INIT_CPIO" "$LINUX_SOURCE" "$MODULE_ROOT" \
+    "$DER_CERT" "$INSPECTOR" "$ARM64_ADAPTER" "$ROM_INPUTS" "$INPUT_PIN"
+```
+
 ## Local system and vendor module images
 
 Use the same development output, verified module tree and raw system
