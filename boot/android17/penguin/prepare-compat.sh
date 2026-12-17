@@ -39,6 +39,9 @@ done
 rev=f94b92825fe40b51ad03cc000abea3405ed148f4
 git -C "$compat" archive "$rev" libinput | tar xf - -C export/input-compat
 git -C "$compat" show "$rev:libaudioclient/AudioTrack.cpp" >export/input-compat/AudioTrack.cpp
+for ext in cpp h;do
+    git -C "$compat" show "$rev:libgui/SurfaceComposerClient.$ext" >"export/input-compat/SurfaceComposerClient.$ext"
+done
 git -C "$compat" show "$rev:Android.bp" | sed -n '1,6p;404,420p' >export/input-compat/Android.bp
 (cd export/input-compat; sha256sum --strict --quiet -c "$here/input.sha256")
 mv -Tn export "$dest"

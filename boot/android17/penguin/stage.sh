@@ -42,6 +42,9 @@ TARGET_NO_KERNEL_OVERRIDE := true
 TARGET_MOUNT_POINTS_SYMLINKS := false
 include vendor/xiaomi/uke/BoardConfigVendor.mk
 include device/uke/penguin/board-extra.mk
+BOARD_AVB_SYSTEM_ADD_HASHTREE_FOOTER_ARGS += --hash_algorithm sha256
+BOARD_AVB_SYSTEM_EXT_ADD_HASHTREE_FOOTER_ARGS += --hash_algorithm sha256
+BOARD_AVB_PRODUCT_ADD_HASHTREE_FOOTER_ARGS += --hash_algorithm sha256
 MK
 sed 's/lineage_uke_senemos/aospa_uke_senemos/g' "$linux/BoardConfigExtra.mk" >"$tmp/board-extra.mk"
 cat >"$tmp/Android.bp" <<'BP'

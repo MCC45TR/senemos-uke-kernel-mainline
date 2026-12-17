@@ -90,13 +90,26 @@ bce61ccf90f950df87ddceac520365ffa7a08fdc4727152822c8cc7fdc3ede6b  vendor/qcom/op
 13fd84933c2c5f52c4bda899b88f1ba2a0f1ef9b1793fab9ec80b037d6a2e702  hardware/qcom/gps/etc/Android.bp
 5371275d91d7464d8ec4454ee5e10cd7ab3c54c8c902406d12772aaf08cf275e  hardware/lineage/compat/libaudioclient/AudioTrack.cpp
 e3fbd284bd2dcf65f94d5933d52c2b7f94d314226da06ecd98e2c27fbe6f9700  system/fs/fs_mgr/libfs_avb/avb_util.cpp
+53562d7a899276b116bc8f712ed354e0942ddb79f6bc315c3851e0c5a17f718c  device/xiaomi/sm8635-common/sepolicy/vendor/file_contexts
+ebf20e5671ece45e4649e3b15aa6e4e9351f8759e1f9d4f0da701a21da7ff16d  device/qcom/common/sepolicy/qva/vendor/common/file_contexts
+d1cbc08c62d577a472be03bea9b1eb0545831335bd57ca8cbd4faabf0c7620f1  hardware/lineage/compat/libgui/SurfaceComposerClient.cpp
+b10f22113eb0b452f98bb5eac16cab76673f31d29b59261eb4460fc17d27c39c  device/uke/senemos/msm/sepolicy/hal_graphics_allocator_default.te
+be8c900977d474cc68ed065629413353e52076e5560b4ccacfb4223c07b60f03  device/qcom/sepolicy/generic/product/private/isolated_compute_app.te
 SUM
 targets=("$board" "$base" vendor/xiaomi/{uke,sm8635-common}/Android.bp vendor/xiaomi/sm8635-common/sm8635-common-vendor.mk
          hardware/qcom/wlan/qcwcn/wpa_supplicant_8_lib/Android.mk
          device/qcom/kernelscripts/kernel_definitions.mk
          vendor/qcom/opensource/core-utils/build/AndroidBoardCommon.mk device/xiaomi/uke/Android.mk
          hardware/qcom/gps/etc/Android.bp system/fs/fs_mgr/libfs_avb/avb_util.cpp
-         hardware/lineage/compat/libaudioclient/AudioTrack.cpp)
+         hardware/lineage/compat/libaudioclient/AudioTrack.cpp
+         device/xiaomi/sm8635-common/sepolicy/vendor/file_contexts
+         hardware/lineage/compat/libgui/SurfaceComposerClient.cpp)
+# Pin both the definitions and the public API contract.
+echo "b5ec0d5138e9b6e5667078dc0f966e041f685657ea5a703eca7588acb6eb9b9e  frameworks/base/core/api/current.txt" | sha256sum -c --quiet -
+sha256sum --strict --quiet -c "$here/api.sha256"
+while read -r digest file;do targets+=("$file");done < "$here/api.sha256"
+targets+=(device/uke/senemos/msm/sepolicy/hal_graphics_allocator_default.te
+         device/qcom/sepolicy/generic/product/private/isolated_compute_app.te)
 save=$(mktemp -d .repo/uke-board.XXXXXXXX)
 restore(){
     local failed=0 n path
@@ -185,6 +198,45 @@ sed '/^    \/\/ Always check only once$/,+1d' "${targets[10]}" > "$save/10.next"
 if grep -Fq 'CheckAtMostOnce' "$save/10.next"; then die "Unexpected verity policy";fi
 # Match the Android 17 AudioTrack constructor with opPackageName.
 cp vendor/uke/input-compat/AudioTrack.cpp "$save/11.next"
+# The ROM and the Xiaomi tree label the same QRTR executable identically.
+qrtr='/(vendor|system/vendor)/bin/qrtr-lookup'
+for contexts in "${targets[12]}" device/qcom/common/sepolicy/qva/vendor/common/file_contexts;do
+    awk -v path="$qrtr" '$1==path {if(NF!=2 || $2!="u:object_r:vendor_qrtr_exec:s0")exit 1; n++} END{if(n!=1)exit 1}' "$contexts"
+done
+awk -v path="$qrtr" '$1!=path' "${targets[12]}" > "$save/12.next"
+# Bridge the five-argument virtual display call used by Uke WFD.
+# The upstream adapter forwards security, power, display ID and refresh.
+{
+    cat "${targets[13]}"
+    sed -n '1,16p' vendor/uke/input-compat/SurfaceComposerClient.h
+    sed -n '27,32p' vendor/uke/input-compat/SurfaceComposerClient.cpp
+    printf '}\n}\n'
+} > "$save/13.next"
+# Keep the ROM-private declarations internal. Metalava expects @hide
+# as a block tag. Preserve the public API and full validation.
+for n in 14 15 17 18;do
+    sed 's/{@hide}/@hide/g' "${targets[n]}" > "$save/$n.next"
+done
+sed -e '6085,6115s/{@hide}/@hide/g' -e '7004i\        /** @hide */' \
+    "${targets[16]}" > "$save/16.next"
+# Attach the existing permission-group documentation to the group.
+sed -e '933,936d' -e '946i\    <!-- @hide @SystemApi -->' "${targets[19]}" > "$save/19.next"
+sed '1230s/{@hide}/@hide/' "${targets[20]}" > "$save/20.next"
+sed '2351i\    /** @hide */
+2353i\    /** @hide */' "${targets[21]}" > "$save/21.next"
+# Keep the ROM helpers internal as in the SDK 37.0 stubs. Preserve
+# the implementations and the TestApi annotations. Remove only their
+# matching additional system/module signatures and duplicate test entry.
+sed '2024d;2035d' "${targets[22]}" > "$save/22.next"
+sed '317d;410d' "${targets[23]}" > "$save/23.next"
+sed '8246s/@SystemApi/@SystemApi(client = SystemApi.Client.MODULE_LIBRARIES)/' "${targets[24]}" > "$save/24.next"
+sed '4505d;12155,12159d' "${targets[25]}" > "$save/25.next"
+sed '102a\    method @NonNull public android.os.UserHandle getUser();
+583,587d' "${targets[26]}" > "$save/26.next"
+sed '1932d' "${targets[27]}" > "$save/27.next"
+# Keep isolated processes out of DSP discovery and allocator tmpfs.
+sed 's/^allow hal_graphics_allocator_client /allow { hal_graphics_allocator_client -isolated_app_all } /' "${targets[28]}" > "$save/28.next"
+sed '4,5d' "${targets[29]}" > "$save/29.next"
 cache=.repo/uke-penguin-overlay
 [[ ! -L $cache ]]
 mkdir -p "$cache"
@@ -216,10 +268,11 @@ for stage in ramdisk/init system/bin/init;do
     readelf -hW "$stage" | grep -Eq 'Machine: +AArch64$'
 done
 sha256sum ramdisk/init system/bin/init > init.sha256)
-"$soong" --make-mode -j48 systemimage systemextimage productimage \
+"$soong" --make-mode -j48 systemimage systemextimage productimage selinux_policy precompiled_sepolicy \
     com.android.hardware.graphics.composer.drm_hwcomposer \
     android.hardware.graphics.allocator-service.minigbm mapper.minigbm gralloc.minigbm \
     libgallium_dri libEGL_mesa libGLESv1_CM_mesa libGLESv2_mesa vulkan.freedreno
+avbtool=$PWD/$OUT_DIR/host/linux-x86/bin/avbtool
 (cd "$OUT_DIR/target/product/uke"
 graphics=(vendor/apex/com.android.hardware.graphics.composer.drm_hwcomposer.apex
           vendor/bin/hw/android.hardware.graphics.allocator-service.minigbm
@@ -234,6 +287,16 @@ done
 for image in boot init_boot vendor_boot recovery userdata vbmeta vbmeta_system super vendor odm system_dlkm vendor_dlkm; do
     [[ ! -e $image.img && ! -L $image.img ]] || die "Unrelated $image.img in output directory"
 done
+for part in system system_ext product;do
+    "$avbtool" info_image --image "$part.img" > "$part.avb-info"
+    grep -Eq "Partition Name: +$part$" "$part.avb-info"
+    grep -Eq 'Hash Algorithm: +sha256$' "$part.avb-info"
+done
+[[ -s vendor/etc/selinux/plat_sepolicy_vers.txt &&
+   ( -s vendor/etc/selinux/precompiled_sepolicy || -s odm/etc/selinux/precompiled_sepolicy ) ]]
+dirs=(vendor)
+if [[ -d odm ]];then dirs+=(odm);fi
+find "${dirs[@]}" -path '*/etc/selinux/*' -type f -print0 | sort -z | xargs -0 -r sha256sum >policy.sha256
 sha256sum system.img system_ext.img product.img > framework.sha256
 sha256sum "${graphics[@]}" > graphics.sha256
 echo 'Framework partitions and graphics modules only. Do not flash these files.')
