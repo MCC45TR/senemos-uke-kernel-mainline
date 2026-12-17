@@ -246,6 +246,51 @@ Treat that operation as a change to boot metadata. A successful replay
 checks command targets and order. Physical partition writes, retry
 counters and subsequent Android startup require independent verification.
 
+### Factory images with the Uke block device paths
+
+The optional PC machine presents a USB mass storage disk through a
+virtual xHCI controller at guest address 0x1d84000. The Linux SCSI
+driver exposes the disk as sda. Android can use the existing GPT and
+partition labels in the signed vendor image. The test creates a
+scratch GPT with disposable auxiliary filesystems. It has no access
+to physical data, calibration or keys.
+
+Use the signed Fedora 46 qemu-11.2.0-0.1.rc0.fc46 source RPM and a
+new directory. The preparation tool verifies the Fedora signature,
+source tarball and machine definition before and after the change.
+The machine uses two 8 MiB virtual flash banks. Its single MMIO
+transport is reserved for xHCI. Other transport counts are rejected.
+Keep this development emulator separate from the system emulator.
+
+The upstream QEMU configure process uses its bundled Python build
+tools to generate the AArch64 target and Meson build files. Keep
+these on the x86_64 PC. Provide Ninja, Meson, GLib development
+headers, zlib, libfdt and upstream QEMU's offline build dependencies.
+
+```bash
+tests/boot-dispatch/android17-penguin-machine.sh "$QEMU_SRPM" "$NEW_MACHINE"
+(
+    cd "$NEW_MACHINE/build"
+    ../source/configure --target-list=aarch64-softmmu --without-default-features \
+        --enable-tcg --enable-fdt=system --disable-werror --disable-download \
+        --disable-docs --disable-tools --disable-guest-agent --disable-debug-info \
+        --disable-plugins --disable-strip --disable-lto
+    ninja -j8 qemu-system-aarch64
+)
+export QEMU_SYSTEM_AARCH64="$NEW_MACHINE/build/qemu-system-aarch64"
+```
+
+In the signed QEMU command above, add `--factory-soc` immediately
+after `"$RECOVERY_PREFIX"`. The test checks the machine layout before
+creating a guest disk. It checks the matching AVB pair, seven logical
+images, six auxiliary mounts and Boot Control registration with
+SELinux enforcing. A separate VirtIO PCI device supplies entropy.
+The empty DSP filesystem uses the vendor's root directory label.
+The test requires a checkpoint query followed by the request to
+mount encrypted userdata. This does not establish that the mount
+completed. The transport cannot exercise Qualcomm ICE, the physical
+UFS logical units or the tablet's secure world.
+
 ## Android userspace
 
 Start with a dedicated clean checkout of the

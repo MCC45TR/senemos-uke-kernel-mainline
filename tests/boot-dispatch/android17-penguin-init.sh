@@ -19,6 +19,8 @@ standalone=0
 penguin_full=0
 boot_chain=0
 soc_guest=0
+factory_soc=0
+machine=virt,gic-version=3
 factory_super=
 factory_avb=
 if [[ ${1:-} == --standalone ]];then
@@ -38,7 +40,7 @@ if [[ ${1:-} == --standalone ]];then
     fi
     if [[ ${1:-} == --super ]];then
         (( penguin_full && boot_chain && !soc_guest )) || {
-            echo 'The SoC guest needs temporary block labels. Use --super separately for exact factory readback.' >&2
+            echo 'Use --factory-soc after --factory-avb for exact factory readback.' >&2
             exit 2
         }
         factory_super=$(realpath -e "$2")
@@ -50,11 +52,17 @@ if [[ ${1:-} == --standalone ]];then
             factory_recovery=$(realpath -e "$5")
             [[ -f $factory_recovery && $(stat -c%s "$factory_recovery") -le 104787968 ]]
             shift 5
+            if [[ ${1:-} == --factory-soc ]];then
+                shift
+                soc_guest=1
+                factory_soc=1
+                machine+=,virtio-mmio-transports=1
+            fi
         fi
     fi
     [[ ( ${1:-} == --framework && $# == 9 ) ||
        ( ${1:-} == --slot-b && ${2:-} == --framework && $# == 10 ) ]] || {
-        echo 'Use --standalone [--boot-chain DTBO GEOMETRY] [--full [--soc-guest] [--super DIR [--factory-avb SIGNED PIN ROOT_PIN RECOVERY]]] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
+        echo 'Use --standalone [--boot-chain DTBO GEOMETRY] [--full [--soc-guest] [--super DIR [--factory-avb SIGNED PIN ROOT_PIN RECOVERY [--factory-soc]]]] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
         exit 2
     }
 fi
@@ -120,6 +128,21 @@ cleanup(){
 trap cleanup EXIT
 cd "$work"
 export TMPDIR=$work
+if (( factory_soc ));then
+    # Fail before creating a scratch disk on a stock machine. This guest
+    # expects a single virtual transport outside the resized flash window.
+    "$qemu" -machine "$machine,dumpdtb=virt.dtb" -cpu max -smp 2 -m 1536M \
+        -accel tcg -nodefaults -display none -monitor none -nic none
+    [[ $(fdtget -l virt.dtb / |grep '^usb@') == usb@1d84000 &&
+       $(fdtget virt.dtb /usb@1d84000 compatible) == generic-xhci &&
+       $(fdtget -tx virt.dtb /flash@0 reg) == '0 0 0 800000 0 800000 0 800000' &&
+       $(fdtget -tx virt.dtb /usb@1d84000 interrupts) == '0 10 4' &&
+       $(fdtget -tx virt.dtb /usb@1d84000 reg) == '0 1d84000 0 4000' ]] || {
+        echo 'Need the PC Uke virtual transport at 0x1d84000' >&2
+        exit 1
+    }
+    sha256sum "$qemu" >"$logs/emulator.sha256"
+fi
 release=$(<"$dev/kernel.release")
 [[ $release == 7.3.9-uke-local ]]
 (cd "$dev";sha256sum --strict --quiet -c SHA256SUMS)
@@ -389,7 +412,7 @@ if [[ -n $penguin_images ]];then
         grep -Eq "Partition Name: +$part$" "$logs/$part.info"
         grep -Eq 'Hash Algorithm: +sha256$' "$logs/$part.info"
         avbtool verify_image --image "$part.img"
-        if [[ $part == vendor && $soc_guest == 1 ]];then
+        if [[ $part == vendor && $soc_guest == 1 && $factory_soc == 0 ]];then
             source "$repo/tests/boot-dispatch/android17-penguin-soc.sh"
             penguin_guest_labels
         fi
@@ -452,6 +475,12 @@ fi
 truncate -s 64M metadata.test
 mkfs.f2fs -q -f metadata.test
 drives=(-drive if=none,id=os,format=raw,file=boot.raw,snapshot=on -device virtio-blk-device,drive=os)
+if (( factory_soc ));then
+    # The unmodified vendor policy labels the whole GPT device as sda.
+    drives=(-drive if=none,id=os,format=raw,file=boot.raw,snapshot=on -device usb-storage,drive=os)
+    drives+=(-object rng-random,filename=/dev/urandom,id=entropy
+             -device virtio-rng-pci,rng=entropy)
+fi
 if [[ -n $tee_overlay ]];then
     # No SMCCC firmware in this VM. Android prng_seeder needs /dev/hwrng
     # before logd and the Android data filesystem are available.
@@ -573,6 +602,15 @@ if (( soc_guest ));then
     for p in persist "dsp_$slot";do
         mkfs.ext4 -qF -b4096 "$p.test" 8192
     done
+    if (( factory_soc ));then
+        # An empty ext4 image would report the root as unlabeled.
+        awk '$1=="/vendor/dsp(/.*)?" && $2=="u:object_r:adsprpcd_file:s0" {n++} END{exit n!=1}' \
+            "$penguin_images/vendor/etc/selinux/vendor_file_contexts"
+        printf 'u:object_r:adsprpcd_file:s0\0' >dsp.label
+        debugfs -w -R 'ea_set -f dsp.label / security.selinux' "dsp_$slot.test" 2>>debugfs.log
+        debugfs -R 'ea_get -f observed.label / security.selinux' "dsp_$slot.test" 2>>debugfs.log
+        cmp dsp.label observed.label
+    fi
     for p in "modem_$slot" "bluetooth_$slot" qmcs spunvm;do
         mkfs.fat -S 512 -s 1 -F 16 -C "$p.test" 32768
     done
@@ -678,23 +716,42 @@ if (( standalone ));then
     if (( penguin_full ));then kernel_args[1]+=' ignore_loglevel';fi
     # QEMU virt allocates the single virtio disk on the last MMIO bus.
     # The UUID probe returns an empty controller for this non-PCI path.
-    "$qemu" -machine virt,gic-version=3,dumpdtb=virt.dtb -cpu max -smp 2 -m 1536M \
-        -accel tcg -nodefaults -display none -monitor none -nic none
-    node=$(fdtget -l virt.dtb / |sed -n 's/^virtio_mmio@//p' |sort -r |head -1)
-    [[ $node == a003e00 ]]
-    controller=$node.virtio_mmio
+    if (( !factory_soc ));then
+        "$qemu" -machine "$machine,dumpdtb=virt.dtb" -cpu max -smp 2 -m 1536M \
+            -accel tcg -nodefaults -display none -monitor none -nic none
+    fi
+    if (( factory_soc ));then
+        node=1d84000
+        transport=usb
+        compatible=generic-xhci
+        name=ufshc
+    else
+        node=$(fdtget -l virt.dtb / |sed -n 's/^virtio_mmio@//p' |sort -r |head -1)
+        transport=virtio_mmio
+        compatible=virtio,mmio
+        name=$transport
+        [[ $node == a003e00 ]]
+    fi
+    controller=$node.$name
     if (( soc_guest ));then
         # Model init.target.rc's /dev/block/platform/soc/<controller>.
         # Keep the guest MMIO address, interrupt and device type intact.
-        dtc -q -I dtb -O dts virt.dtb |awk '
-            /^[[:space:]]*virtio_mmio@a003e00 \{$/ {
+        dtc -q -I dtb -O dts virt.dtb |awk -v node="$node" -v name="$name" -v transport="$transport" '
+            $1==transport "@" node && $2=="{" {
                 print "soc { compatible = \"simple-bus\"; #address-cells = <2>; #size-cells = <2>; ranges;"
+                $1=name "@" node
                 copy=1
             }
             {print}
             copy && /^[[:space:]]*};$/ {print "};"; copy=0; n++}
             END {if(n!=1 || copy)exit 1}' |dtc -q -I dts -O dtb -o soc.dtb
-        [[ $(fdtget soc.dtb "/soc/virtio_mmio@$node" compatible) == virtio,mmio ]]
+        [[ $(fdtget soc.dtb "/soc/$name@$node" compatible) == "$compatible" ]]
+        for prop in reg interrupts;do
+            before=$(fdtget -tx virt.dtb "/$transport@$node" "$prop")
+            after=$(fdtget -tx soc.dtb "/soc/$name@$node" "$prop")
+            [[ -n $before && $before == "$after" ]]
+        done
+        cp soc.dtb "$logs/"
         kernel_args+=(-dtb soc.dtb)
         controller=soc/$controller
     fi
@@ -753,7 +810,7 @@ CONFIG
         [[ -f write-layer/active.raw && ! -L write-layer/active.raw && ! write-layer/active.raw -ef lu0.raw ]]
     fi
     # Cap the log independently of writes to the large disposable disk.
-    timeout -k 3 "$limit" "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1536M \
+    timeout -k 3 "$limit" "$qemu" -machine "$machine" -cpu max -smp 2 -m 1536M \
         -accel tcg -no-reboot -nodefaults -display none -monitor none -serial stdio -nic none \
         -kernel "$dev/Image" "${kernel_args[@]}" -initrd cfg "${drives[@]}" 2>&1 | head -c 4194304 >"$logs/$test.log" || rc=$?
     [[ $rc == 0 || $rc == 124 ]]
@@ -836,6 +893,15 @@ CONFIG
                     done
                     grep -Fq 'android.hardware.boot-service.qti: IBootControl AIDL service running' normalized
                     if grep -Eq "Service 'vendor.boot-qti' .* (received|exited)|avc: +denied.*hal_bootctl_default|Could not read merge status" normalized;then exit 1;fi
+                    if (( factory_soc ));then
+                        grep -Fq '[sda] Attached SCSI disk' normalized
+                        grep -Fq "started service 'prng_seeder' has pid" normalized
+                        grep -Fq 'hal_bootctl_default:s0) Found android.hardware.boot.IBootControl/default' normalized
+                        grep -Fq 'Calling: /system/bin/vdc checkpoint needsCheckpoint' normalized
+                        grep -Fq 'Calling: /system/bin/vdc cryptfs mountFstab /dev/block/bootdevice/by-name/userdata /data' normalized
+                        if grep -Eq "IsSlotMarkedSuccessful.*failed|gpt-utils: .*Failed|bootcontrolhal: .*Failed to get disk info|prng_seeder: (Hanging forever|launch terminated)|init: Service 'prng_seeder' |HWRNG read failed" normalized;then exit 1;fi
+                        echo 'PASS signed factory guest reached the encrypted data mount request'
+                    fi
                     echo 'PASS six isolated mounts and Boot Control registration. No physical slot result.'
                 fi
             fi
