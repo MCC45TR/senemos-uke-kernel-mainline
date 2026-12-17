@@ -353,6 +353,23 @@ mount encrypted userdata. This does not establish that the mount
 completed. The transport cannot exercise Qualcomm ICE, the physical
 UFS logical units or the tablet's secure world.
 
+To test 4096-byte guest sectors, pass `--factory-4k` immediately after
+`--factory-soc`. This keeps the single virtual disk. Alternatively, pass
+`--factory-split` in the same position to model the Uke disk names
+with six consecutive SCSI units on one virtual USB controller. The
+three intermediate units are empty. The split test uses one virtual
+CPU to reduce races in SCSI disk discovery and checks the observed
+disk names against the logical unit numbers. On the other three units the
+test places metadata, super and userdata on sda, the boot partitions
+and firmware fixtures on sde and the empty persist fixture on sdf.
+The PC needs sfdisk with explicit 4096-byte sector support, mkfs.fat,
+mkfs.f2fs and the emulator's usb-bot and scsi-hd devices.
+
+Both options use an empty 64 MiB F2FS metadata filesystem and 512 MiB
+of scratch userdata. The split test preserves the partition numbers
+used for discovery while assigning synthetic offsets. Keep these
+fixtures on the PC. The tests never read physical partition contents.
+
 ### Observing a USB handoff
 
 Run the PC observer with the existing authenticated tablet SSH helper.

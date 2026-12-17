@@ -20,6 +20,9 @@ penguin_full=0
 boot_chain=0
 soc_guest=0
 factory_soc=0
+boot_unit=512
+factory_split=0
+guest_cpus=2
 machine=virt,gic-version=3
 factory_super=
 factory_avb=
@@ -57,12 +60,22 @@ if [[ ${1:-} == --standalone ]];then
                 soc_guest=1
                 factory_soc=1
                 machine+=,virtio-mmio-transports=1
+                if [[ ${1:-} == --factory-4k || ${1:-} == --factory-split ]]; then
+                    if [[ $1 == --factory-split ]];then
+                        # Reduce races between asynchronous SCSI probes. Still
+                        # require the actual Uke disk names in the boot log.
+                        factory_split=1
+                        guest_cpus=1
+                    fi
+                    boot_unit=4096
+                    shift
+                fi
             fi
         fi
     fi
     [[ ( ${1:-} == --framework && $# == 9 ) ||
        ( ${1:-} == --slot-b && ${2:-} == --framework && $# == 10 ) ]] || {
-        echo 'Use --standalone [--boot-chain DTBO GEOMETRY] [--full [--soc-guest] [--super DIR [--factory-avb SIGNED PIN ROOT_PIN RECOVERY [--factory-soc]]]] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
+        echo 'Use --standalone [--boot-chain DTBO GEOMETRY] [--full [--soc-guest] [--super DIR [--factory-avb SIGNED PIN ROOT_PIN RECOVERY [--factory-soc [--factory-4k|--factory-split]]]]] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
         exit 2
     }
 fi
@@ -131,7 +144,7 @@ export TMPDIR=$work
 if (( factory_soc ));then
     # Fail before creating a scratch disk on a stock machine. This guest
     # expects a single virtual transport outside the resized flash window.
-    "$qemu" -machine "$machine,dumpdtb=virt.dtb" -cpu max -smp 2 -m 1536M \
+    "$qemu" -machine "$machine,dumpdtb=virt.dtb" -cpu max -smp "$guest_cpus" -m 1536M \
         -accel tcg -nodefaults -display none -monitor none -nic none
     [[ $(fdtget -l virt.dtb / |grep '^usb@') == usb@1d84000 &&
        $(fdtget virt.dtb /usb@1d84000 compatible) == generic-xhci &&
@@ -441,7 +454,14 @@ if [[ -n $penguin_images ]];then
             cmp - "$penguin_images/$policy.$file"
     done
     if [[ -n $graphics_out ]];then penguin_vkms_policy;fi
-    ln -s "$scratch/boot.raw" boot.raw
+    if (( factory_split ));then
+        mkdir -m700 "$scratch/disks"
+        bash "$repo/tests/boot-dispatch/android17-penguin-disks.sh" "$scratch/disks"
+        ln -s "$scratch/disks/lu0.raw" boot.raw
+        for n in 1 2 3 4 5;do ln -s "$scratch/disks/lu$n.raw" "lu$n.raw";done
+    else
+        ln -s "$scratch/boot.raw" boot.raw
+    fi
     ln -s "$scratch/super.test" super.test
 fi
 if [[ $slot == b ]];then
@@ -476,8 +496,19 @@ truncate -s 64M metadata.test
 mkfs.f2fs -q -f metadata.test
 drives=(-drive if=none,id=os,format=raw,file=boot.raw,snapshot=on -device virtio-blk-device,drive=os)
 if (( factory_soc ));then
-    # The unmodified vendor policy labels the whole GPT device as sda.
-    drives=(-drive if=none,id=os,format=raw,file=boot.raw,snapshot=on -device usb-storage,drive=os)
+    if (( factory_split ));then
+        # Contiguous LUNs preserve the vendor disk names on this controller.
+        drives=(-device usb-bot,id=uke)
+        for n in 0 1 2 3 4 5;do
+            disk=lu$n.raw
+            if (( n == 0 ));then disk=boot.raw;fi
+            drives+=(-drive "if=none,id=d$n,format=raw,file=$disk,snapshot=on"
+                -device "scsi-hd,bus=uke.0,scsi-id=0,lun=$n,drive=d$n,logical_block_size=4096,physical_block_size=4096")
+        done
+    else
+        drives=(-drive if=none,id=os,format=raw,file=boot.raw,snapshot=on
+                -device "usb-storage,drive=os,logical_block_size=$boot_unit,physical_block_size=$boot_unit")
+    fi
     drives+=(-object rng-random,filename=/dev/urandom,id=entropy
              -device virtio-rng-pci,rng=entropy)
 fi
@@ -488,7 +519,7 @@ if [[ -n $tee_overlay ]];then
              -device virtio-rng-device,rng=entropy)
 fi
 disks=(boot.raw)
-unit=512
+unit=$boot_unit
 boot_mb=$((super_mb+224+userdata_mb))
 if (( boot_chain ));then boot_mb=$((super_mb+768));fi
 if (( soc_guest ));then boot_mb=$((boot_mb+1024));fi
@@ -532,6 +563,9 @@ if (( ufs_test ));then
              -device ufs-lu,bus=ufs0,drive=main,lun=0
              -device ufs-lu,bus=ufs0,drive=slots,lun=4)
 fi
+if (( factory_split ));then
+    disks+=(lu4.raw lu5.raw)
+else
 truncate -s "${boot_mb}M" boot.raw
 {
     echo 'label: gpt'
@@ -547,7 +581,7 @@ truncate -s "${boot_mb}M" boot.raw
             done
             # QSEECom initializes its SSD provider before opening QTEE.
             # Use only an empty 32 KiB region in the snapshot guest.
-            if (( factory_soc ));then echo 'size=64, name=ssd';fi
+            if (( factory_soc ));then echo "size=$((32768/boot_unit)), name=ssd";fi
         fi
         for suffix in a b;do
             for part in boot dtbo init_boot recovery vendor_boot;do
@@ -577,7 +611,8 @@ truncate -s "${boot_mb}M" boot.raw
             echo "size=${userdata_mb}M, name=userdata"
         fi
     fi
-} | sfdisk -q --no-reread --no-tell-kernel boot.raw
+} | sfdisk -q --sector-size "$boot_unit" --no-reread --no-tell-kernel boot.raw
+fi
 if (( ufs_test ));then
     # Build separately so debugfs can set the root ownership required
     # by read_manifest without privileged mounts or a device node.
@@ -593,7 +628,7 @@ elif (( !standalone ));then
 fi
 for disk in "${disks[@]}";do
     block_size=$unit
-    if [[ $disk == boot.raw ]];then block_size=512;fi
+    if [[ $disk == boot.raw ]];then block_size=$boot_unit;fi
     sfdisk --sector-size "$block_size" -J "$disk" >"$disk.table"
 done
 fat_state=()
@@ -603,7 +638,9 @@ if [[ -n $factory_avb ]];then images+=("recovery_$slot");fi
 if (( soc_guest ));then
     # Empty virtual filesystems only. No physical calibration or firmware.
     for p in persist "dsp_$slot";do
-        mkfs.ext4 -qF -b4096 "$p.test" 8192
+        blocks=8192
+        if [[ $factory_split == 1 && $p == dsp_* ]];then blocks=16384;fi
+        mkfs.ext4 -qF -b4096 "$p.test" "$blocks"
     done
     if (( factory_soc ));then
         # An empty ext4 image would report the root as unlabeled.
@@ -615,7 +652,16 @@ if (( soc_guest ));then
         cmp dsp.label observed.label
     fi
     for p in "modem_$slot" "bluetooth_$slot" qmcs spunvm;do
-        mkfs.fat -S 512 -s 1 -F 16 -C "$p.test" 32768
+        kb=32768
+        fat=16
+        if (( factory_split ));then
+            case $p in
+                modem_*) kb=206848;;
+                bluetooth_*) kb=4096;fat=12;;
+                qmcs) kb=30720;;
+            esac
+        fi
+        mkfs.fat -S "$boot_unit" -s 1 -F "$fat" -C "$p.test" "$kb"
     done
     images+=(persist "modem_$slot" "dsp_$slot" "bluetooth_$slot" qmcs spunvm)
 fi
@@ -638,12 +684,26 @@ for part in "${images[@]}";do
         *) src=$part.test;;
     esac
     disk=boot.raw
+    if (( factory_split ));then
+        case $part in
+            metadata|super|vbmeta_system_*) ;;
+            persist) disk=lu5.raw;;
+            *) disk=lu4.raw;;
+        esac
+    fi
     if (( ufs_test ));then
         disk=lu0.raw
         if [[ $part == "vbmeta_$slot" ]];then disk=lu4.raw;fi
     fi
     read -r sector count < <(jq -er --arg p "$part" --argjson unit "$unit" '.partitiontable | select(.sectorsize==$unit) | .partitions[]|select(.name==$p)|[.start,.size]|@tsv' "$disk.table")
     (( $(stat -Lc%s "$src") <= count*unit ))
+    if (( factory_split ));then
+        case $part in
+            boot_*|dtbo_*|init_boot_*|vendor_boot_*|vbmeta_*|recovery_*)
+                jq -e --arg p "$part" --argjson size "$((count*unit))" '.partitions[$p]==$size' "$geometry" >/dev/null;;
+            *) (( $(stat -Lc%s "$src") == count*unit ));;
+        esac
+    fi
     if (( ufs_test ));then
         case $part in
             metadata) meta_start=$((sector*unit));meta_end=$(((sector+count)*unit));;
@@ -655,9 +715,10 @@ for part in "${images[@]}";do
     dd if="$src" of="$disk" bs=1M seek="$((sector*unit))" oflag=seek_bytes conv=notrunc,sparse status=none
 done
 if (( factory_soc ));then
-    ssd=$(jq -er '.partitiontable | select(.sectorsize==512) | [.partitions[] | select(.name=="ssd")] |
-        select(length==1 and .[0].size==64) | .[0].start' boot.raw.table)
-    dd if=boot.raw bs=512 skip="$ssd" count=64 status=none |cmp -n 32768 - /dev/zero
+    ssd=$(jq -er --argjson unit "$boot_unit" '.partitiontable | select(.sectorsize==$unit) |
+        [.partitions[] | select(.name=="ssd")] |
+        select(length==1 and .[0].size*$unit==32768) | .[0].start' boot.raw.table)
+    dd if=boot.raw bs="$boot_unit" skip="$ssd" count=$((32768/boot_unit)) status=none |cmp -n 32768 - /dev/zero
 fi
 check_lu0() {
     # Signed init mounts F2FS metadata. Compare every other byte with
@@ -765,6 +826,7 @@ if (( standalone ));then
     fi
     jq -e 'all(.partitiontable.partitions[]; .name!="linux")' boot.raw.table >/dev/null
     cp boot.raw.table "$logs/"
+    if (( factory_split ));then cp lu4.raw.table lu5.raw.table "$logs/";fi
 fi
 if [[ $slot == b && $ufs_test == 1 ]];then cases=(wrong-slot "${cases[@]}");fi
 for test in "${cases[@]}";do
@@ -818,7 +880,7 @@ CONFIG
         [[ -f write-layer/active.raw && ! -L write-layer/active.raw && ! write-layer/active.raw -ef lu0.raw ]]
     fi
     # Cap the log independently of writes to the large disposable disk.
-    timeout -k 3 "$limit" "$qemu" -machine "$machine" -cpu max -smp 2 -m 1536M \
+    timeout -k 3 "$limit" "$qemu" -machine "$machine" -cpu max -smp "$guest_cpus" -m 1536M \
         -accel tcg -no-reboot -nodefaults -display none -monitor none -serial stdio -nic none \
         -kernel "$dev/Image" "${kernel_args[@]}" -initrd cfg "${drives[@]}" 2>&1 | head -c 4194304 >"$logs/$test.log" || rc=$?
     [[ $rc == 0 || $rc == 124 ]]
@@ -915,6 +977,15 @@ CONFIG
                         grep -Fq "started service 'vendor.keymint-qti' has pid" normalized
                         if grep -Eq 'avc: +denied.*(vendor_ssd_block_device|vendor_bsg_device|tee_device|vendor_sysfs_uke_tee|vendor_tee_listener_prop)' normalized;then exit 1;fi
                         grep -Fq '[sda] Attached SCSI disk' normalized
+                        grep -Eq "\\[sda\\] [0-9]+ ${boot_unit}-byte logical blocks" normalized
+                        if (( factory_split ));then
+                            for mapping in 0:sda 4:sde 5:sdf;do
+                                grep -Eq "sd 0:0:0:${mapping%:*}: \\[${mapping#*:}\\] [0-9]+ 4096-byte logical blocks" normalized
+                            done
+                            grep -Fq 'sda: sda2 sda12 sda17 sda18 sda21 sda31 sda32' normalized
+                            grep -Fq 'sde: sde6 sde7 sde9 sde11 sde14 sde15 sde21 sde22 sde24 sde26 sde34 sde35 sde37 sde39 sde42 sde43 sde49 sde51 sde53 sde64' normalized
+                            grep -Fq 'sdf: sdf7' normalized
+                        fi
                         grep -Fq "started service 'prng_seeder' has pid" normalized
                         grep -Fq 'hal_bootctl_default:s0) Found android.hardware.boot.IBootControl/default' normalized
                         grep -Fq 'Calling: /system/bin/vdc checkpoint needsCheckpoint' normalized
