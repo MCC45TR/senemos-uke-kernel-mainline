@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Disposable PC transport for Android's fastboot TCP v1 protocol.
-// Run only from android17-penguin-fastboot.sh in a private namespace.
+// Run only from the PC Fastboot tests in a private namespace.
 #include <arpa/inet.h>
 #include <endian.h>
 #include <net/if.h>
@@ -39,7 +39,7 @@ void reply(int fd, const string& message) {
             "response failed");
 }
 
-void discard(int fd, const string& hex) {
+void download(int fd, const string& hex, bool ram = false) {
     unsigned remaining = 0;
     const auto end = hex.data() + hex.size();
     const auto result = std::from_chars(hex.data(), end, remaining, 16);
@@ -47,6 +47,13 @@ void discard(int fd, const string& hex) {
             remaining && remaining <= 0x10000000, "invalid download");
     reply(fd, "DATA" + hex);
     std::array<char, 65536> buffer;
+    std::array<char, 65536> expected;
+    std::ifstream image;
+    if (ram) {
+        image.open("/expected.img", std::ios::binary | std::ios::ate);
+        require(image && image.tellg() == remaining, "RAM download length differs");
+        image.seekg(0);
+    }
     while (remaining) {
         uint64_t n;
         require(receive(fd, &n, sizeof n), "missing data");
@@ -56,6 +63,11 @@ void discard(int fd, const string& hex) {
         while (n) {
             auto size = std::min<uint64_t>(n, buffer.size());
             require(receive(fd, buffer.data(), size), "truncated download");
+            if (ram) {
+                image.read(expected.data(), size);
+                require(image && std::equal(buffer.begin(), buffer.begin() + size, expected.begin()),
+                        "RAM payload differs");
+            }
             n -= size;
         }
     }
@@ -68,7 +80,10 @@ int main(int argc, char** argv) try {
     require(interfaces && interfaces[0].if_name && string(interfaces[0].if_name) == "lo" &&
             !interfaces[1].if_name && access("/dev/bus/usb", F_OK) != 0, "isolation missing");
     if_freenameindex(interfaces);
-    string slot = argv[1];
+    const bool ram = string(argv[1]) == "--ram" || string(argv[1]) == "--ram-disconnect";
+    const bool disconnect = string(argv[1]) == "--ram-disconnect";
+    require(!ram || argc == 2, "unexpected RAM arguments");
+    string slot = ram ? "a" : argv[1];
     require(slot == "a" || slot == "b", "unexpected slot");
     std::map<string,string> vars{
         {"product","uke"}, {"unlocked","yes"}, {"is-userspace","no"}, {"slot-count","2"},
@@ -103,6 +118,11 @@ int main(int argc, char** argv) try {
     auto child = fork();
     require(child >= 0, "cannot start fastboot");
     if (!child) {
+        if (ram) {
+            execl("/usr/bin/fastboot", "fastboot", "-s", target.c_str(), "boot", "/ram.img",
+                  static_cast<char*>(nullptr));
+            _exit(127);
+        }
         execl("/usr/bin/fastboot", "fastboot", "-s", target.c_str(), "--skip-reboot",
               "--skip-secondary", "update", "/factory.zip", static_cast<char*>(nullptr));
         _exit(127);
@@ -113,6 +133,7 @@ int main(int argc, char** argv) try {
     require(fd >= 0 && receive(fd, version, 4) && string(version,4) == "FB01" &&
             send(fd, version, 4, MSG_NOSIGNAL) == 4, "TCP version mismatch");
     bool pending = false, selected = false, queried = false;
+    bool boot_requested = false;
     std::vector<string> writes;
     uint64_t length;
     while (receive(fd, &length, sizeof length)) {
@@ -127,10 +148,20 @@ int main(int argc, char** argv) try {
             continue;
         }
         require(!negative, "client attempted to modify rejected device");
-        if (cmd == "set_active:" + slot && writes.empty() && !pending && !selected) {
+        if (ram) {
+            if (cmd.starts_with("download:") && !pending && !boot_requested) {
+                download(fd, cmd.substr(9), true);
+                pending = true;
+            } else {
+                require(cmd == "boot" && pending && !boot_requested, "unexpected RAM operation");
+                boot_requested = true;
+                pending = false;
+                if (disconnect) break;
+            }
+        } else if (cmd == "set_active:" + slot && writes.empty() && !pending && !selected) {
             selected = true;
         } else if (cmd.starts_with("download:") && !pending) {
-            discard(fd, cmd.substr(9));
+            download(fd, cmd.substr(9));
             pending = true;
         } else if (cmd.starts_with("flash:") && pending) {
             const auto name = cmd.substr(6);
@@ -144,6 +175,13 @@ int main(int argc, char** argv) try {
     close(fd);
     int status = 0;
     require(waitpid(child, &status, 0) == child && WIFEXITED(status), "fastboot terminated");
+    if (ram) {
+        require(boot_requested && !pending && !selected && writes.empty(), "RAM boot request missing");
+        require((WEXITSTATUS(status) != 0) == disconnect, "unexpected RAM client result");
+        std::printf("PASS exact RAM transfer, one boot request, no writes, %s\n",
+                    disconnect ? "lost response" : "acknowledged");
+        return 0;
+    }
     if (negative) {
         require(queried && WEXITSTATUS(status) == 1, "variable check did not reject device");
         return 0;

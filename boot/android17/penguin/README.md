@@ -385,13 +385,47 @@ The guest must archive the tagged missing-provider result in both the
 pstore file and the journal. Only a routing trace and digests are kept.
 This cannot establish that tablet firmware preserves RAM across resets.
 
-After a separately authorized physical trial, use the fresh tag and the
-same SSH helper as the USB observer. The command reads the current boot's
-systemd-pstore journal on the tablet and returns only a recognized result.
-It never requests a reboot. A missing record leaves the outcome unknown.
+### Matching a physical RAM test to a Fedora return
+
+Use the same SSH helper as the USB observer. Keep the observation file
+private. It contains a per-test device fingerprint, a per-test boot
+fingerprint, the kernel release, slot and installed image digest.
+Start with a fresh tag and verify the running Fedora RPM's installed
+image, the reserved console layout and access to the system journal.
 
 ```bash
-bash "$tests/android17-penguin-ram-log.sh" --fedora "$RAM_RESULTS/tag" "$SSH_HELPER"
+bash "$tests/android17-penguin-ram-observe.sh" --before \
+    "$SSH_HELPER" "$GEOMETRY" "$RAM_BUILD/tag" "$BEFORE"
+```
+
+The optional PC wrapper uses the reviewed Uke boot v4 OS word from
+the installed Fedora profile. It reruns the diskless tests and compares
+every byte outside that word with the VM container. Supply the SHA-256
+of the previously checked raw Image and the observation file. A private
+loopback peer compares the complete Fastboot payload and checks the
+single boot request with both an acknowledgement and a lost response.
+
+```bash
+bash "$tests/android17-penguin-ram-package.sh" \
+    "$RAM_BUILD" "$IMAGE_SHA" "$BEFORE" "$BEFORE_SHA" "$NEW_PROBE"
+```
+
+The wrapper is unsigned and contains only the temporary kernel and its
+embedded diagnostic process. Never flash it. These checks send nothing
+to a physical Fastboot endpoint. A transport acknowledgement alone cannot
+establish execution. A lost response must not trigger an automatic retry.
+
+After a separately authorized trial, check that a different Fedora boot
+returned on the same tablet, image, root and slot. The reader filters
+the current boot's systemd-pstore journal on the tablet. If the result
+is incomplete, it can report the last observed stage and a fault flag
+without exporting console text. Stages before the tagged start cannot
+identify a specific attempt. Partial and missing records return failure
+and leave the outcome unknown.
+
+```bash
+bash "$tests/android17-penguin-ram-observe.sh" --after \
+    "$SSH_HELPER" "$GEOMETRY" "$RAM_BUILD/tag" "$BEFORE"
 ```
 
 ## Android userspace
