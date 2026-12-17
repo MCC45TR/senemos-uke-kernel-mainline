@@ -210,6 +210,17 @@ verify_output() (
     done
     echo 'Verified ARM64 QTEE inputs, listener files, Keymaster ABI markers and policy pairing.'
 )
+# Verify the default AIDL instances in the installed device manifest and
+# Xiaomi fragment. Version 1 is implicit for unversioned AIDL entries.
+require_instance() {
+    local file=$1 package=$2 interface=$3 version=$4 selector valid
+    [[ -s $file && -f $file && $(realpath -e "$file") == "$PWD/$file" ]] || fail "missing staged $file"
+    selector="/manifest[@type='device']/hal[name='android.hardware.$package']/fqname[.='$interface/default']"
+    valid="@format='aidl' and not(@override='true') and count(name)=1 and
+        ((count(version)=1 and version='$version') or (not(version) and $version=1))"
+    [[ $(xmllint --nonet --xpath "count($selector)=1 and $selector/parent::hal[$valid]" "$file") == true ]] ||
+        fail "missing or conflicting VINTF $interface"
+}
 # Compare the actual raw ext4 payload to the checked staging tree. Never
 # mount a filesystem or use host ownership as Android delivery evidence.
 verify_images() (
@@ -223,12 +234,19 @@ verify_images() (
     echo '23205642da85c49bb3fc5216fc702ebcd6fbbb6faad853400b5c9de3ffd3694c  odm/etc/ueventd.rc' |
         sha256sum --strict --quiet -c -
     [[ -s vendor/build.prop && -s odm/etc/build.prop ]] || fail 'missing Uke build properties'
+    local manifest=vendor/etc/vintf/manifest.xml
+    local keymint=vendor/etc/vintf/manifest/android.hardware.security.keymint-service-qti.xml
+    require_instance "$manifest" gatekeeper IGatekeeper 1
+    require_instance "$keymint" security.keymint IKeyMintDevice 3
+    require_instance "$keymint" security.keymint IRemotelyProvisionedComponent 3
+    require_instance "$keymint" security.sharedsecret ISharedSecret 1
+    require_instance "$keymint" security.secureclock ISecureClock 1
     dir=$(mktemp -d)
     trap 'find "$dir" -depth -delete' EXIT
     jq -er '.transport | (.vendor_files|keys[]|"vendor/"+.),
         (.listener_files|keys[]|"vendor/lib64/"+.)' "$lock" >"$dir/paths"
     awk '{print $2}' "$here/transport.sha256" >>"$dir/paths"
-    printf '%s\n' odm/etc/ueventd.rc vendor/etc/selinux/vendor_{sepolicy.cil,file_contexts,property_contexts} \
+    printf '%s\n' "$manifest" "$keymint" odm/etc/ueventd.rc vendor/etc/selinux/vendor_{sepolicy.cil,file_contexts,property_contexts} \
         odm/etc/selinux/{odm_sepolicy.cil,precompiled_sepolicy} \
         odm/etc/selinux/precompiled_sepolicy.{plat,system_ext,product}_sepolicy_and_mapping.sha256 >>"$dir/paths"
     for file in vendor/{,etc/}build.prop odm/{,etc/}build.prop;do

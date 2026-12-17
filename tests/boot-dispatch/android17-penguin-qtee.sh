@@ -254,7 +254,7 @@ sha256sum -c --strict --quiet policy.sha256
 bash "$here/qtee.sh" verify .
 echo 'PASS matching base policy, new Android policy and wrong Keymaster refusal'
 bash "$repo/tests/boot-dispatch/android17-penguin-qtee-images.sh" \
-    "$PWD" "$android/device/uke/senemos-storage" "$product"
+    "$PWD" "$android/device/uke/senemos-storage" "$product" "$android"
 cd ..
 mv -nT guest "$dest"
 [[ ! -e guest ]]

@@ -564,9 +564,13 @@ debugfs and the Android host simg2img tool to check the packaged fstab,
 charger mounts and ten pinned init files in raw or sparse ext4 images.
 To repeat the vendor build check, run
 `bash "$profile/verify-storage.sh" --qtee "$PRODUCT_OUT"` with both
-tools on PATH. The report includes the observed partition hashes and
+tools and xmllint on PATH. The report includes the observed partition hashes and
 `qtee_files` entries for the listener, KeyMint and Gatekeeper services,
-libraries, init and ueventd rules, build properties and policy files.
+libraries, init and ueventd rules, build properties, policy files and
+the vendor manifest and KeyMint fragment. The XML checks require the
+default Gatekeeper, KeyMint, remote provisioning, shared secret and
+secure clock AIDL instances at the device profile versions. They do
+not establish runtime service registration or full VINTF compatibility.
 Each entry records the packaged SHA-256, mode, owner, group and SELinux
 type. The storage-only invocation omits `--qtee` and reports a null
 inventory. It cannot qualify the transport. Neither check authorizes
