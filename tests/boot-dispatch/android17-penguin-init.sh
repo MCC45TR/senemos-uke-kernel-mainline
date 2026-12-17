@@ -18,6 +18,7 @@ penguin_images=
 standalone=0
 penguin_full=0
 boot_chain=0
+soc_guest=0
 factory_super=
 if [[ ${1:-} == --standalone ]];then
     shift
@@ -29,14 +30,22 @@ if [[ ${1:-} == --standalone ]];then
         shift 3
     fi
     if [[ ${1:-} == --full ]];then penguin_full=1;shift;fi
-    if [[ ${1:-} == --super ]];then
+    if [[ ${1:-} == --soc-guest ]];then
         (( penguin_full && boot_chain ))
+        soc_guest=1
+        shift
+    fi
+    if [[ ${1:-} == --super ]];then
+        (( penguin_full && boot_chain && !soc_guest )) || {
+            echo 'The SoC guest needs temporary block labels. Use --super separately for exact factory readback.' >&2
+            exit 2
+        }
         factory_super=$(realpath -e "$2")
         shift 2
     fi
     [[ ( ${1:-} == --framework && $# == 9 ) ||
        ( ${1:-} == --slot-b && ${2:-} == --framework && $# == 10 ) ]] || {
-        echo 'Use --standalone [--boot-chain DTBO GEOMETRY] [--full [--super DIR]] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
+        echo 'Use --standalone [--boot-chain DTBO GEOMETRY] [--full [--soc-guest] [--super DIR]] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
         exit 2
     }
 fi
@@ -371,6 +380,10 @@ if [[ -n $penguin_images ]];then
         grep -Eq "Partition Name: +$part$" "$logs/$part.info"
         grep -Eq 'Hash Algorithm: +sha256$' "$logs/$part.info"
         avbtool verify_image --image "$part.img"
+        if [[ $part == vendor && $soc_guest == 1 ]];then
+            source "$repo/tests/boot-dispatch/android17-penguin-soc.sh"
+            penguin_guest_labels
+        fi
     done
     (( super_mb <= 7936 ))
     (cd "$penguin_images"; sha256sum --strict --quiet -c policy.sha256)
@@ -440,6 +453,7 @@ disks=(boot.raw)
 unit=512
 boot_mb=$((super_mb+224+userdata_mb))
 if (( boot_chain ));then boot_mb=$((super_mb+768));fi
+if (( soc_guest ));then boot_mb=$((boot_mb+1024));fi
 if (( ufs_test ));then
     # The Linux launcher stays on virtio. All Android partitions must
     # come from the two independent UFS logical units in this mode.
@@ -487,6 +501,13 @@ truncate -s "${boot_mb}M" boot.raw
     if [[ ( $slot == b && $ufs_test == 0 ) || $boot_chain == 1 ]];then
         echo 'size=64M, name=metadata'
         echo "size=${super_mb}M, name=super"
+        if (( soc_guest ));then
+            echo 'size=4M, name=misc'
+            echo 'size=512M, name=userdata'
+            for p in persist "modem_$slot" "dsp_$slot" "bluetooth_$slot" qmcs spunvm;do
+                echo "size=32M, name=$p"
+            done
+        fi
         for suffix in a b;do
             for part in boot dtbo init_boot recovery vendor_boot;do
                 size=4
@@ -537,6 +558,16 @@ done
 fat_state=()
 images=(metadata super "vbmeta_$slot" "vbmeta_system_$slot")
 if (( boot_chain ));then images+=("boot_$slot" "init_boot_$slot" "vendor_boot_$slot" "dtbo_$slot");fi
+if (( soc_guest ));then
+    # Empty virtual filesystems only. No physical calibration or firmware.
+    for p in persist "dsp_$slot";do
+        mkfs.ext4 -qF -b4096 "$p.test" 8192
+    done
+    for p in "modem_$slot" "bluetooth_$slot" qmcs spunvm;do
+        mkfs.fat -S 512 -s 1 -F 16 -C "$p.test" 32768
+    done
+    images+=(persist "modem_$slot" "dsp_$slot" "bluetooth_$slot" qmcs spunvm)
+fi
 if (( ufs_test ));then
     for part in fedora_fixture persist;do
         mkdir "$part.fixture"
@@ -632,6 +663,9 @@ kernel_args=()
 if (( standalone ));then
     cases=(mismatch signed)
     kernel_args=(-append 'console=ttyAMA0 bootconfig printk.devkmsg=on')
+    # The full vendor init changes the console log level during early-init.
+    # Keep the guest serial trace visible without altering the vendor image.
+    if (( penguin_full ));then kernel_args[1]+=' ignore_loglevel';fi
     # QEMU virt allocates the single virtio disk on the last MMIO bus.
     # The UUID probe returns an empty controller for this non-PCI path.
     "$qemu" -machine virt,gic-version=3,dumpdtb=virt.dtb -cpu max -smp 2 -m 1536M \
@@ -639,6 +673,21 @@ if (( standalone ));then
     node=$(fdtget -l virt.dtb / |sed -n 's/^virtio_mmio@//p' |sort -r |head -1)
     [[ $node == a003e00 ]]
     controller=$node.virtio_mmio
+    if (( soc_guest ));then
+        # Model init.target.rc's /dev/block/platform/soc/<controller>.
+        # Keep the guest MMIO address, interrupt and device type intact.
+        dtc -q -I dtb -O dts virt.dtb |awk '
+            /^[[:space:]]*virtio_mmio@a003e00 \{$/ {
+                print "soc { compatible = \"simple-bus\"; #address-cells = <2>; #size-cells = <2>; ranges;"
+                copy=1
+            }
+            {print}
+            copy && /^[[:space:]]*};$/ {print "};"; copy=0; n++}
+            END {if(n!=1 || copy)exit 1}' |dtc -q -I dts -O dtb -o soc.dtb
+        [[ $(fdtget soc.dtb "/soc/virtio_mmio@$node" compatible) == virtio,mmio ]]
+        kernel_args+=(-dtb soc.dtb)
+        controller=soc/$controller
+    fi
     jq -e 'all(.partitiontable.partitions[]; .name!="linux")' boot.raw.table >/dev/null
     cp boot.raw.table "$logs/"
 fi
@@ -654,6 +703,9 @@ CONFIG
     if (( standalone )) && [[ $profile == --split-v4 ]];then
         sed -i '/^androidboot\.hardware = /d' args
         cat vendor_boot/bootconfig >>args
+    fi
+    if (( soc_guest ));then
+        echo "androidboot.bootdevice = \"${controller#soc/}\"" >>args
     fi
     if (( ufs_test ));then
         echo 'androidboot.bootdevice = "qemu.ufshc"' >>args
@@ -679,6 +731,10 @@ CONFIG
     bootconfig -a args cfg >/dev/null
     rc=0
     limit=30
+    # The six physical Qualcomm partitions are absent on the virtio guest.
+    # fs_mgr waits up to 20 seconds for each before moving to the next stage.
+    if [[ $test == signed && $penguin_full == 1 ]];then limit=210;fi
+    if [[ $test == signed && $soc_guest == 1 ]];then limit=95;fi
     if [[ $test == signed && -n $services ]];then limit=55;fi
     if [[ $test == signed && -n $softpipe ]];then limit=220;fi
     if (( ufs_test ));then
@@ -759,6 +815,20 @@ CONFIG
             grep -Fq 'init: Loading SELinux policy' normalized
             grep -Eq 'enforcing=1 .*enabled=1 .*res=1' normalized
             grep -Fq 'init: init second stage started!' normalized
+            if (( penguin_full ));then
+                if grep -E 'VINTF parse error|NULL VINTF MANIFEST' normalized;then exit 1;fi
+                for manifest in Device Framework;do
+                    grep -Fq "get${manifest}HalManifest: Successfully processed VINTF information" normalized
+                done
+                if (( soc_guest ));then
+                    for p in persist "modem_$slot" "dsp_$slot" "bluetooth_$slot" qmcs spunvm;do
+                        grep -Eq "__mount\(source=/dev/block/bootdevice/by-name/$p,target=.*\)=0: Success" normalized
+                    done
+                    grep -Fq 'android.hardware.boot-service.qti: IBootControl AIDL service running' normalized
+                    if grep -Eq "Service 'vendor.boot-qti' .* (received|exited)|avc: +denied.*hal_bootctl_default|Could not read merge status" normalized;then exit 1;fi
+                    echo 'PASS six isolated mounts and Boot Control registration. No physical slot result.'
+                fi
+            fi
             grep -Eq 'apexd-bootstrap: Activated [1-9][0-9]* packages' normalized
             grep -Eq "Service 'apexd-bootstrap' .*exited with status 0 " normalized
             for service in logd lmkd servicemanager hwservicemanager vold;do

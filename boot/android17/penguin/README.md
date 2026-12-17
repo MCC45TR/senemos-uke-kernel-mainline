@@ -142,6 +142,14 @@ For A, use `a` in the builder and omit `--slot-b`. The guest compares
 the logical partitions to independent inputs, uses the expanded super
 image and verifies the boot descriptors with its ephemeral root. It
 imports the six board settings and supplies virtual storage discovery.
+For a virtual SoC bus, replace `--super "$SUPER_DIR"` with `--soc-guest`. This wraps
+the virtio controller in a simple bus in the guest DT, supplies boot
+device aliases and adds disposable misc, userdata and six ancillary
+partitions. The test assigns the four Uke block types to their virtual
+counterparts in a private copy of vendor, then regenerates its tree and
+parity. No additional permissions are granted. Keep this separate from
+the exact factory image test. The guest cannot validate board firmware
+or hardware keys.
 This is a whole-device factory layout with the opposite logical slot
 empty. Never apply it to a running installation or use it in the
 dual-boot RPM. Keep recovery intact. The development outputs have no
@@ -170,6 +178,26 @@ second reconstructs it from disk, compares its SHA-256 digest, then
 checks the returned signature, child chain at location 1 and referenced
 partitions. Keep the results separate from shared-kernel deliveries.
 An offline signature does not establish a safe installation layout.
+
+### Factory ZIP assembly
+
+Use `fastboot-archive.sh` only for a dedicated Android layout with
+independently checked recovery and separate Android data. Pass the
+approved SHA-256 of the signed directory's SHA256SUMS and the approved
+SHA-256 of the root public key in AVB binary form. The assembler writes
+a ZIP64 file, verifies its member list and compares all contents after
+extraction. No command here accesses the tablet.
+
+```bash
+"$pg/fastboot-archive.sh" "$V4_DIR" "$SUPER_DIR" "$DTBO" "$GEOMETRY" \
+    "$RECOVERY_PREFIX" "$SIGNED_DIR" "$SIGNED_PIN" "$ROOT_KEY_PIN" b "$NEW_ZIP"
+```
+
+The archive targets the specified current slot and replaces the entire
+super device. It contains no erase command, userdata, metadata, recovery,
+firmware or bootloader image. Fastboot cannot infer the ownership of an
+existing userdata filesystem. Never apply this archive on a Fedora data
+layout. Use a separate signed shared-kernel cohort for dual boot.
 
 ## Android userspace
 

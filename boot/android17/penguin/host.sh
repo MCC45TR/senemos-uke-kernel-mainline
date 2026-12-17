@@ -130,7 +130,6 @@ restore(){
     rmdir "$save"
 }
 trap restore EXIT
-printf '%s\n' "${targets[@]}" > "$save/paths"
 cp "$overlay" "$save/0.next"
 sed '/^    gralloc\.default \\$/d' "$base" >"$save/1.next"
 ! grep -Fq gralloc.default "$save/1.next" || die "Unrecognized vendor package list"
@@ -268,6 +267,15 @@ if [[ $1 == vendor ]];then
 SUM
     targets+=("$audio")
     sed '368,370d' "$audio" >"$save/33.next"
+    # Uke already provides ILights/default through the Xiaomi service.
+    # The platform linkfile would add the same AIDL instance a second time.
+    lights=vendor/qcom/opensource/lights/lights-vendor-product.mk
+    [[ $(git -C "${lights%/*}" rev-parse HEAD) == 3e265b787c38784b79fe0b8f328e5ee442dbf611 ]]
+    [[ vendor/qcom/defs/product-defs/vendor/lights_product.mk -ef $lights ]]
+    echo 'PRODUCT_PACKAGES += vendor.qti.hardware.lights.service' |cmp - "$lights"
+    grep -Fxq '    android.hardware.lights-service.xiaomi' device/uke/penguin/common.mk
+    targets+=("$lights")
+    echo '# ILights/default is supplied by the Uke product.' >"$save/34.next"
     partitions+=(vendor odm)
     command -v debugfs >/dev/null || die 'Missing e2fsprogs debugfs'
     more_images+=(vendorimage odmimage simg2img)
@@ -275,6 +283,7 @@ SUM
     verify+=(--vendor)
 fi
 [[ ! -L $cache ]]
+printf '%s\n' "${targets[@]}" > "$save/paths"
 mkdir -p "$cache"
 for n in "${!targets[@]}";do
     path=${targets[n]}
@@ -339,6 +348,12 @@ find "${dirs[@]}" -path '*/etc/selinux/*' -type f -print0 | sort -z | xargs -0 -
 sha256sum system.img system_ext.img product.img > framework.sha256
 sha256sum "${graphics[@]}" > graphics.sha256
 if [[ $1 == vendor ]];then
+    lights=vendor.qti.hardware.lights.service
+    for item in "bin/hw/$lights" "etc/init/$lights.rc" "etc/vintf/manifest/$lights.xml";do
+        [[ ! -e vendor/$item ]] || die 'Duplicate QTI lights service'
+    done
+    [[ -x vendor/bin/hw/android.hardware.lights-service.xiaomi ]]
+    grep -Fq '<fqname>ILights/default</fqname>' vendor/etc/vintf/manifest/android.hardware.lights-service.xiaomi.xml
     bash "$here/qtee.sh" verify .
     bash "$here/drm-primary.sh" verify "${graphics[0]}"
     bash "$here/render-contexts.sh" installed vendor/etc/selinux/vendor_file_contexts
