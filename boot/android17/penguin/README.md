@@ -445,11 +445,28 @@ bash "$tests/android17-penguin-ram-screen.sh" \
 ```
 
 Use the digest of the packaged ram-probe.img for the screen test.
-It reads the last console rows from a virtual 3200 × 2136 SimpleDRM
-framebuffer and compares all three messages with the kernel font.
-The virtual guest has no secure provider. Its expected NO_TEE message
-checks the display path only. The physical display depends on the
-bootloader passing a usable framebuffer.
+It reads the virtual 3200 × 2136 SimpleDRM framebuffer and compares
+all three messages with the kernel font. The virtual guest has no
+secure provider. The test checks the large digit 3, the NO_TEE label
+and the delay before restart. The physical display depends on the
+bootloader passing a usable framebuffer and the kernel exposing VT1.
+
+When the framebuffer is available the diskless probe displays a large
+number for about 15 seconds. Read the number next to SENEMOS RAM TEST.
+The tablet then requests a normal reboot. A black screen, automatic
+restart or Fastboot acknowledgement alone leaves the result unknown.
+
+| Number | Console result | Meaning |
+| --- | --- | --- |
+| 1 | QTEE_VERSION_OK | The version query on tee0 reports the expected provider and capabilities. |
+| 2 | WRONG_BOARD | The live device tree could not be matched to Uke. |
+| 3 | NO_TEE | The device node did not appear within the probe interval. |
+| 4 | WRONG_PROVIDER | The provider identity or capabilities differ. |
+| 5 | FAILED | An initialization or query step failed. |
+| 6 | TIMEOUT | The child did not finish before the deadline. |
+
+Even result 1 only tests the version ioctl. KeyMint, encrypted data
+mounts, Android services and graphical startup require separate tests.
 
 The wrapper is unsigned and contains only the temporary kernel and its
 embedded diagnostic process. Never flash it. These checks send nothing

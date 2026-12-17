@@ -55,6 +55,46 @@ static bool board() {
 
 enum Result { Good = 0, Foreign, Absent, Unexpected, Failed, Timeout };
 
+// A warm reset can lose the ramoops console. Keep a large, readable result
+// on VT1 without writing to storage or opening any input or USB interface.
+static void show_result(Result result) {
+    long fb = open_node("/sys/class/graphics/fb0/virtual_size");
+    if (fb < 0) return;
+    call(__NR_close, fb);
+    long tty = open_node("/dev/tty1", O_WRONLY | O_NOCTTY | O_NONBLOCK);
+    if (tty < 0) return;
+    static constexpr const char *names[] = {
+        "QTEE_VERSION_OK", "WRONG_BOARD", "NO_TEE", "WRONG_PROVIDER", "FAILED", "TIMEOUT"
+    };
+    static constexpr unsigned char digits[][5] = {
+        {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7},
+        {5,5,7,1,1}, {7,4,7,1,7}, {7,4,7,5,7}
+    };
+    // Save and restore the kernel console cursor. Leave the lower rows
+    // available for the original timestamped markers.
+    char data[1024];
+    unsigned used = 0;
+    auto append = [&](const char *s) { while (*s) data[used++] = *s++; };
+    append("\0337\033[5;8HSENEMOS RAM TEST  ");
+    data[used++] = char('1' + result);
+    append("  ");
+    append(names[result]);
+    for (unsigned row = 0; row < 20; ++row) {
+        append("\033[");
+        data[used++] = char('0' + (row + 7) / 10);
+        data[used++] = char('0' + (row + 7) % 10);
+        append(";8H");
+        for (unsigned col = 0; col < 24; ++col)
+            data[used++] = (digits[result][row / 4] & (4U >> (col / 8))) ? '#' : ' ';
+    }
+    append("\033[28;8HAUTOMATIC RESTART\0338");
+    for (int i = 0; i < 3; ++i) {
+        if (call(__NR_write, tty, long(data), used) != long(used)) break;
+        for (int delay = 0; delay < 20; ++delay) tick();
+    }
+    call(__NR_close, tty);
+}
+
 static Result probe() {
     if (!board()) return Foreign;
     for (int i = 0; i < 24; ++i) {
@@ -98,7 +138,8 @@ static Result supervise() {
 }
 
 extern "C" [[noreturn]] void _start() {
-    switch (supervise()) {
+    const auto result = supervise();
+    switch (result) {
     case Good: marker("<3>UKE_RAM_" RAM_TAG " QTEE_VERSION_OK\n"); break;
     case Foreign: marker("<3>UKE_RAM_" RAM_TAG " WRONG_BOARD\n"); break;
     case Absent: marker("<3>UKE_RAM_" RAM_TAG " NO_TEE\n"); break;
@@ -106,6 +147,7 @@ extern "C" [[noreturn]] void _start() {
     case Timeout: marker("<3>UKE_RAM_" RAM_TAG " TIMEOUT\n"); break;
     case Failed: marker("<3>UKE_RAM_" RAM_TAG " FAILED\n"); break;
     }
+    show_result(result);
     marker("<3>UKE_RAM_" RAM_TAG " RESTART\n");
     for (int i = 0; i < 12; ++i) tick();
     call(__NR_reboot, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_RESTART);

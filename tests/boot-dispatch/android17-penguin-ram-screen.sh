@@ -49,8 +49,20 @@ grep -aFq 'reboot: Restarting system' log
 if grep -aqE 'Kernel panic|Oops:|BUG:|QTEE_VERSION_OK' log;then exit 1;fi
 memory=guest.mem
 offset=$((0x90000000-0x40000000))
-# Last eight complete rows, 200 cells each. One 64-byte line per 16 pixels.
-od -An -v -tx4 -w64 -j$((offset + 58*32*12800)) -N$((8*32*12800)) "$memory" |
+# The virtual board has no TEE. Give an observer at least fifteen seconds
+# between that result and the reboot request when a display is attached.
+gawk -v key="UKE_RAM_$tag " '
+    index($0,key) {
+        if (!match($0,/^\[ *([0-9]+\.[0-9]+)\]/,stamp)) exit 1
+        if (index($0,key "NO_TEE")) start=stamp[1]+0
+        if (index($0,key "RESTART")) end=stamp[1]+0
+    }
+    END { if (!start || end-start<15) exit 1 }' log
+# Read the first 32 and last eight rows. One 64-byte line per 16 pixels.
+{
+    od -An -v -tx4 -w64 -j"$offset" -N$((32*32*12800)) "$memory"
+    od -An -v -tx4 -w64 -j$((offset + 58*32*12800)) -N$((8*32*12800)) "$memory"
+} |
 gawk -v key="UKE_RAM_$tag " '
     ARGIND==1 && $1~/^0x/ {
         for (i=1;i<=8;i+=2) {
@@ -73,21 +85,29 @@ gawk -v key="UKE_RAM_$tag " '
         raster[row,cell]=raster[row,cell] sprintf("%04x",bits)
     }
     END {
-        if (bad || n!=8192 || FNR!=51200) exit 1
+        if (bad || n!=8192 || FNR!=256000) exit 1
         for (c=32;c<127;c++) table[glyph[c]]=sprintf("%c",c)
         split("START NO_TEE RESTART",result)
-        for (r=0;r<8;r++) {
+        for (r=0;r<40;r++) {
             line=""
             for (j=0;j<70;j++) {
                 symbol=table[raster[r,j]]
                 line=line (symbol=="" ? "?" : symbol)
             }
+            lines[r]=line
+            if (index(line,"SENEMOS RAM TEST  3  NO_TEE")==8) { title=r; titles++ }
+            if (r<32) continue
             sub(/ +$/, "", line)
             if (index(line,"UKE_RAM_")) {
                 sub(/^\[ *[0-9]+\.[0-9]+\] /, "", line)
                 if (line != key result[++seen]) exit 1
             }
         }
-        if (seen!=3) exit 1
+        if (seen!=3 || titles!=1 || index(lines[title+23],"AUTOMATIC RESTART")!=8) exit 1
+        for (i=0;i<20;i++) {
+            # Three horizontal strokes with a continuous right edge.
+            expected=(int(i/4)%2 ? "                ########" : "########################")
+            if (substr(lines[title+2+i],8,24)!=expected) exit 1
+        }
     }' "$font" -
-echo 'PASS visible START, NO_TEE and RESTART glyphs in SimpleDRM'
+echo 'PASS visible START, NO_TEE, RESTART and 15-second result with large digit 3 in SimpleDRM'
