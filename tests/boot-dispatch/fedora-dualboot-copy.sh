@@ -6,13 +6,40 @@ export LC_ALL=C
 umask 077
 here=$(cd -- "$(dirname "$0")" && pwd)
 tool=$here/../../tools/boot/prepare-fedora-dualboot.sh
-[[ $# == 1 ]] || { echo "Usage: $0 PC_DISPATCHER" >&2; exit 2; }
+[[ $# == 1 || ( $# == 4 && $2 == --geometry ) ]] ||
+    { echo "Usage: $0 PC_DISPATCHER [--geometry UKE_GEOMETRY GEOMETRY_SHA256]" >&2; exit 2; }
 dispatcher=$(realpath -e "$1")
+source_bytes=$((320*1024*1024))
+compact=192
+linux_bytes=$((40*1024*1024*1024))
+data_bytes=$((64*1024*1024*1024))
+options=()
+profile_user=system_u
+if (( $# == 4 ));then
+    [[ -f $3 && ! -L $3 && $(stat -c%s "$3") -le 65536 && $4 =~ ^[a-f0-9]{64}$ ]]
+    geometry=$(realpath -e "$3")
+fi
 tmp=$(mktemp -d)
 trap 'if ! findmnt -rn -o TARGET | grep -F "$tmp/" >/dev/null; then find "$tmp" -depth -delete; fi' EXIT
 cd "$tmp"
 (( $(df -B1 --output=avail . | tail -1) > 12884901888 ))
 digest() { sha256sum < "$1" | cut -d' ' -f1; }
+if (( $# == 4 ));then
+    cp "$geometry" geometry.json
+    [[ $(digest geometry.json) == "$4" && $(stat -f -c %T .) != tmpfs ]]
+    (( $(df -B1 --output=avail . |tail -1)>96*1024*1024*1024 ))
+    source_bytes=$(jq -ser 'select(length==1) | .[0] | select(.product=="uke" and
+        .partitions.metadata==67108864 and .partitions.super==11274289152) |
+        .partitions.userdata |select(type=="number" and .==floor and .%4096==0 and
+        .>=140000000000 and .<=549755813888)' geometry.json)
+    # Synthetic sizing only. Match the URE planner's MiB alignment and
+    # reserve the 4 MiB registration before assigning the remainder.
+    linux_bytes=$((64*1024*1024*1024))
+    compact=49152
+    data_bytes=$(((source_bytes/1048576-4)*1048576-linux_bytes))
+    options=(-i 16384 -I 256 -g 32768 -G 16 -J size=64 -O "64bit,metadata_csum_seed,orphan_file")
+    profile_user=unconfined_u
+fi
 profile=/var/lib/senemos/installation/profile
 units=/etc/systemd/system
 mkdir -p "root$units" "root/var/lib/senemos/installation" root/home/test
@@ -26,33 +53,38 @@ printf '%s\n' 'PARTLABEL=userdata / ext4 defaults,noatime,x-systemd.growfs 0 0' 
 chmod 644 root/etc/fstab
 dd if=/dev/urandom of=root/home/test/data bs=1M count=4 status=none
 ln root/home/test/data root/home/test/other
-truncate -s 320M source
-mkfs.ext4 -q -b 4096 -F -L UKE_LINUX -d root source
+truncate -s "$source_bytes" source
+mkfs.ext4 -q -b 4096 -F -L UKE_LINUX "${options[@]}" -d root source
 {
     for file in /etc /etc/fstab "$profile" "$units/uke-install-profile.service"; do
         printf 'sif %s uid 0\nsif %s gid 0\n' "$file" "$file"
     done
     printf 'ea_set /etc/fstab security.selinux system_u:object_r:etc_t:s0\n'
-    printf 'ea_set %s security.selinux system_u:object_r:var_lib_t:s0\n' "$profile"
+    printf 'ea_set %s security.selinux %s:object_r:var_lib_t:s0\n' "$profile" "$profile_user"
     printf 'ea_set %s security.selinux system_u:object_r:systemd_unit_file_t:s0\n' "$units/uke-install-profile.service"
     printf 'ea_set /home/test/data user.test retained\n'
 } > setup
 debugfs -w -f setup source > setup-log 2>&1
-cat > plan <<'JSON'
+cat > plan <<JSON
 {"format":"ure-multiboot-plan","request":{"action":"setup","userdata_filesystem":"f2fs"},
  "new_rows":[
-  {"role":"userdata","label":"userdata","bytes":68719476736},
+  {"role":"userdata","label":"userdata","bytes":$data_bytes},
   {"role":"uke_boot_state","label":"uke_boot_state","bytes":4194304},
-  {"role":"linux","label":"linux","bytes":42949672960}]}
+  {"role":"linux","label":"linux","bytes":$linux_bytes}]}
 JSON
+if (( $# == 4 ));then
+    dumpe2fs -h source 2>/dev/null |grep -E '^(Block count|Block size|Inode count|Inodes per group|Total journal size):'
+    echo "Testing sparse ext4, $source_bytes bytes to $compact MiB and $linux_bytes bytes"
+fi
 pin=$(digest source)
 layout=$(digest plan)
-"$tool" source "$pin" plan "$layout" 192 output
+"$tool" source "$pin" plan "$layout" "$compact" output
 image=output/linux.ext4
 uuid=$(blkid -p -s UUID -o value source)
-jq -e --arg h "$(digest "$image")" --arg p "$pin" --arg s "$layout" '
+jq -e --arg h "$(digest "$image")" --arg p "$pin" --arg s "$layout" \
+    --argjson target "$linux_bytes" --argjson bytes "$((compact*1048576))" '
     .scope=="offline-fedora-copy" and .backup_sha256==$p and .image_sha256==$h and
-    .plan_sha256==$s and .linux_partition_bytes==42949672960 and .image_bytes==201326592
+    .plan_sha256==$s and .linux_partition_bytes==$target and .image_bytes==$bytes
 ' output/copy.json >/dev/null
 sed "s/^PARTLABEL=userdata/UUID=$uuid/" root/etc/fstab > expected
 verify() {
@@ -68,18 +100,23 @@ verify() {
 }
 verify "$image"
 cp --sparse=always "$image" restored
-# Match the actual minimum Linux partition on a sparse file. Keep the
+# Match the planned Linux partition on a sparse file. Keep the
 # original and restored copies separate throughout the replay.
 truncate -s "$(jq -r .linux_partition_bytes output/copy.json)" restored
 e2fsck -pf restored >/dev/null
 resize2fs restored >/dev/null
 e2fsck -fn restored >/dev/null
-[[ $(dumpe2fs -h restored 2>/dev/null | awk '/^Block count:/ {print $3}') == 10485760 ]]
+[[ $(dumpe2fs -h restored 2>/dev/null | awk '/^Block count:/ {print $3}') == "$((linux_bytes/4096))" ]]
 verify restored
 bash "$here/android-storage-contract.sh" "$dispatcher" storage
 "$dispatcher" --check-android-storage storage/sys restored storage/userdata storage/metadata
 if "$dispatcher" --check-android-storage storage/sys restored source storage/metadata > failure 2>&1; then exit 1; fi
 grep -Fq 'userdata has an existing Linux filesystem signature' failure
+if (( $# == 4 ));then
+    [[ $(digest source) == "$pin" && $(digest "$image") == "$(jq -r .image_sha256 output/copy.json)" ]]
+    echo 'PASS sparse Fedora capacity rehearsal, restored files, root policy and protected userdata'
+    exit 0
+fi
 reject() {
     if "$tool" "$@" > rejected 2>&1; then echo 'Accepted invalid input' >&2; exit 1; fi
     [[ ! -e denied && -z $(find . -name 'denied.work.*' -print -quit) ]]
