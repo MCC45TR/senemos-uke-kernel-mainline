@@ -17,13 +17,26 @@ softpipe=
 penguin_images=
 standalone=0
 penguin_full=0
+boot_chain=0
+factory_super=
 if [[ ${1:-} == --standalone ]];then
     shift
     standalone=1
+    if [[ ${1:-} == --boot-chain ]];then
+        dtbo=$(realpath -e "$2")
+        geometry=$(realpath -e "$3")
+        boot_chain=1
+        shift 3
+    fi
     if [[ ${1:-} == --full ]];then penguin_full=1;shift;fi
+    if [[ ${1:-} == --super ]];then
+        (( penguin_full && boot_chain ))
+        factory_super=$(realpath -e "$2")
+        shift 2
+    fi
     [[ ( ${1:-} == --framework && $# == 9 ) ||
        ( ${1:-} == --slot-b && ${2:-} == --framework && $# == 10 ) ]] || {
-        echo 'Use --standalone [--full] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
+        echo 'Use --standalone [--boot-chain DTBO GEOMETRY] [--full [--super DIR]] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
         exit 2
     }
 fi
@@ -112,7 +125,7 @@ if (( standalone ));then
     (cd "$launcher";sha256sum --strict --quiet -c SHA256SUMS)
     profile=--payload-only
     if [[ -e $launcher/boot.img ]];then profile=--split-v4;fi
-    if (( penguin_full ));then [[ $profile == --split-v4 ]];fi
+    if (( penguin_full || boot_chain ));then [[ $profile == --split-v4 ]];fi
     bash "$repo/boot/android17/penguin/first-stage.sh" "$profile" "${GEN_INIT_CPIO:?}" \
         "$inspector" "$dev" "$modules" "$penguin_images" "$fstab" packed
     cmp packed/android-ramdisk.json "$launcher/android-ramdisk.json"
@@ -121,10 +134,20 @@ if (( standalone ));then
             unpack_bootimg --boot_img "$launcher/$part.img" --out "$part" >"$logs/$part.header"
         done
         cmp "$dev/Image" boot/kernel
+        echo 'a821ef8a65487a850744194ff8c9749d526b11dd1762a56119188883603e5cb5  vendor_boot/bootconfig' |
+            sha256sum --strict --quiet -c -
         cmp packed/platform.cpio.gz vendor_boot/vendor_ramdisk00
         cmp packed/generic.cpio.gz init_boot/ramdisk
         cat vendor_boot/vendor_ramdisk00 init_boot/ramdisk >packed/abl.cpio.gz
         cmp packed/abl.cpio.gz "$launcher/abl.cpio.gz"
+        if (( boot_chain ));then
+            bash "$repo/boot/android17/penguin/standalone-leaves.sh" "$launcher" \
+                "$(sha256sum <"$launcher/SHA256SUMS"|cut -d' ' -f1)" "$dtbo" "$geometry" leaves
+            cp "$launcher"/{boot.img,init_boot.img,vendor_boot.img} .
+            cp "$dtbo" dtbo.img
+            sha256sum --strict --quiet -c leaves/inputs.sha256
+            cp -r leaves "$logs/"
+        fi
         launcher=$PWD/packed/abl.cpio.gz
     else
         cmp packed/first-stage.cpio.gz "$launcher/first-stage.cpio.gz"
@@ -389,7 +412,10 @@ if [[ $slot == b ]];then
         grep -Eq "^super: .*: ${part}_b " "$logs/super-b.txt"
     done
     if grep -Eq '^super: .*: .*_a ' "$logs/super-b.txt";then exit 1;fi
-elif [[ -n $penguin_images ]];then make_vm_chain --penguin-framework;else make_vm_chain;fi
+elif [[ -n $penguin_images ]];then
+    if [[ -n $factory_super ]];then super_mb=10752;fi
+    make_vm_chain --penguin-framework
+else make_vm_chain;fi
 if (( ufs_test ));then
     # No loose Android /init, fstab or modules on the virtio launcher.
     # Bind the archive to the actual child built for these seven volumes.
@@ -413,6 +439,7 @@ fi
 disks=(boot.raw)
 unit=512
 boot_mb=$((super_mb+224+userdata_mb))
+if (( boot_chain ));then boot_mb=$((super_mb+768));fi
 if (( ufs_test ));then
     # The Linux launcher stays on virtio. All Android partitions must
     # come from the two independent UFS logical units in this mode.
@@ -457,12 +484,23 @@ truncate -s "${boot_mb}M" boot.raw
 {
     echo 'label: gpt'
     if (( !standalone ));then echo 'start=2048, size=196608, type=L, name=linux';fi
-    if [[ $slot == b && $ufs_test == 0 ]];then
+    if [[ ( $slot == b && $ufs_test == 0 ) || $boot_chain == 1 ]];then
         echo 'size=64M, name=metadata'
         echo "size=${super_mb}M, name=super"
         for suffix in a b;do
             for part in boot dtbo init_boot recovery vendor_boot;do
-                echo "size=4M, name=${part}_$suffix"
+                size=4
+                if (( boot_chain ));then
+                    case $part in
+                        boot|vendor_boot) size=96;;
+                        init_boot) size=8;;
+                        recovery) size=100;;
+                        dtbo) size=24;;
+                    esac
+                    jq -e --arg p "${part}_$suffix" --argjson mb "$size" \
+                        '.partitions[$p]==$mb*1048576' "$geometry" >/dev/null
+                fi
+                echo "size=${size}M, name=${part}_$suffix"
             done
             echo "size=128K, name=vbmeta_$suffix"
             echo "size=128K, name=vbmeta_system_$suffix"
@@ -498,6 +536,7 @@ for disk in "${disks[@]}";do
 done
 fat_state=()
 images=(metadata super "vbmeta_$slot" "vbmeta_system_$slot")
+if (( boot_chain ));then images+=("boot_$slot" "init_boot_$slot" "vendor_boot_$slot" "dtbo_$slot");fi
 if (( ufs_test ));then
     for part in fedora_fixture persist;do
         mkdir "$part.fixture"
@@ -513,7 +552,7 @@ if (( ufs_test ));then
 fi
 for part in "${images[@]}";do
     case $part in
-        vbmeta_* ) src=${part%_*}.img;;
+        vbmeta_*|boot_*|init_boot_*|vendor_boot_*|dtbo_*) src=${part%_*}.img;;
         *) src=$part.test;;
     esac
     disk=boot.raw
@@ -612,6 +651,10 @@ androidboot.hardware = "qcom"
 androidboot.slot_suffix = "_$slot"
 androidboot.fstab_suffix = "qcom"
 CONFIG
+    if (( standalone )) && [[ $profile == --split-v4 ]];then
+        sed -i '/^androidboot\.hardware = /d' args
+        cat vendor_boot/bootconfig >>args
+    fi
     if (( ufs_test ));then
         echo 'androidboot.bootdevice = "qemu.ufshc"' >>args
         echo 'uke.vm_guard = "isolated-ufs"' >>args

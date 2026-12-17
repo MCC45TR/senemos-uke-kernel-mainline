@@ -121,6 +121,32 @@ supplies its own boot configuration. Neither mode authorizes a flash.
 The Android fstab expects dedicated encrypted data. A Fedora root on
 userdata is incompatible with that layout.
 
+### Offline factory image
+
+Use the original Uke DTBO table without partition padding. Record the
+digest of the reviewed V4_DIR/SHA256SUMS separately. The leaf builder
+emits unsigned descriptors for the four physical inputs. The super
+builder generates the two module filesystems, checks parity and reads
+back all seven logical partitions from the Android sparse image.
+
+```bash
+"$pg/standalone-leaves.sh" "$V4_DIR" "$V4_PIN" "$DTBO" "$GEOMETRY" "$LEAVES"
+"$pg/standalone-super.sh" "$dev" "$MODULES" "$PRODUCT_OUT" "$GEOMETRY" b "$SUPER_DIR"
+"$SENEMOS/tests/boot-dispatch/android17-penguin-init.sh" --standalone \
+    --boot-chain "$DTBO" "$GEOMETRY" --full --super "$SUPER_DIR" --slot-b \
+    --framework "$PRODUCT_OUT" "$dev" "$MODULES" "$PRODUCT_OUT/ramdisk/init" \
+    "$fstab" "$INSPECTOR" "$V4_DIR" "$NEW_LOGS"
+```
+
+For A, use `a` in the builder and omit `--slot-b`. The guest compares
+the logical partitions to independent inputs, uses the expanded super
+image and verifies the boot descriptors with its ephemeral root. It
+imports the six board settings and supplies virtual storage discovery.
+This is a whole-device factory layout with the opposite logical slot
+empty. Never apply it to a running installation or use it in the
+dual-boot RPM. Keep recovery intact. The development outputs have no
+approved root signature, rollback floor or device installation plan.
+
 ## Android userspace
 
 Start with a dedicated clean checkout of the

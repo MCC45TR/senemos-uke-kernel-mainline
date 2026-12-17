@@ -347,6 +347,9 @@ make_vm_chain() {
         lp+=(-p "${part}_$slot:readonly:$size$group" -i "${part}_$slot=$part.img")
     done
     if [[ $mode == --policy || $mode == --services ]]; then check_policy_pair; fi
+    if [[ ${1:-} == --penguin-framework && ${boot_chain:-0} == 1 ]];then
+        root+=(--include_descriptors_from_image leaves/boot-descriptors.img)
+    fi
     avbtool make_vbmeta_image --key child.pem --algorithm SHA256_RSA2048 \
         "${child[@]}" --output vbmeta_system.img
     avbtool make_vbmeta_image --key root.pem --algorithm SHA256_RSA4096 \
@@ -367,7 +370,22 @@ make_vm_chain() {
     vm_size=$(( $(stat -c%s vbmeta.img) + $(stat -c%s vbmeta_system.img) ))
     cp vbmeta.img root.avb
     cp vbmeta_system.img child.avb
-    lpmake -F --virtual-ab -d "$((super_mb*1048576))" -m 65536 -s 3 "${lp[@]}" -o super.test
+    if [[ ${1:-} == --penguin-framework && -n ${factory_super:-} ]];then
+        local read_slot=0
+        if [[ $slot == b ]];then read_slot=1;fi
+        (cd "$factory_super";sha256sum --strict --quiet -c SHA256SUMS)
+        [[ -L super.test && $(readlink super.test) == "$scratch/super.test" ]]
+        (ulimit -f 11010048; simg2img "$factory_super/super.img" "$scratch/super.test")
+        [[ $(stat -Lc%s super.test) == 11274289152 ]]
+        mkdir "$scratch/readback"
+        lpunpack --slot="$read_slot" super.test "$scratch/readback"
+        for part in "${logical[@]}";do
+            cmp "$part.img" "$scratch/readback/${part}_$slot.img"
+        done
+        sha256sum "$factory_super/super.img" >"$logs/factory.sha256"
+    else
+        lpmake -F --virtual-ab -d "$((super_mb*1048576))" -m 65536 -s 3 "${lp[@]}" -o super.test
+    fi
     for part in "${logical[@]}"; do unlink "$part.img"; done
 }
 
