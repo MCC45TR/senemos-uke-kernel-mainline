@@ -273,6 +273,8 @@ check_policy_pair() {
     done
 }
 
+source "$repo/boot/image/avb-structure.sh"
+
 make_vm_chain() {
     local part key size slot=${2:-a} group=
     local -a child=() root=() lp=()
@@ -284,12 +286,24 @@ make_vm_chain() {
     else
         [[ $slot == a ]]
     fi
-    for key in root child; do
-        local bits=2048
-        if [[ $key == root ]]; then bits=4096; fi
-        openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:"$bits" -out "$key.pem" 2>keygen.log
-    done
-    avbtool extract_public_key --key child.pem --output child.avbpubkey
+    if [[ -n ${factory_avb:-} ]]; then
+        [[ ${1:-} == --penguin-framework && $mode == --signed && -n $factory_super ]]
+        source "$repo/boot/android17/penguin/factory-chain.sh"
+        cp "$factory_recovery" recovery.img
+        penguin_factory_chain "$factory_avb" "$factory_pin" "$factory_root" "$slot" "$geometry" recovery.img
+        grep -Fxq "$(sha256sum <"$factory_super/super.img"|cut -d' ' -f1)  super.img" request.txt
+        for part in boot init_boot vendor_boot dtbo;do
+            grep -Fxq "$(sha256sum "$part.img")" request.txt
+        done
+        cp receipt "$logs/factory-avb.sha256"
+    else
+        for key in root child; do
+            local bits=2048
+            if [[ $key == root ]]; then bits=4096; fi
+            openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:"$bits" -out "$key.pem" 2>keygen.log
+        done
+        avbtool extract_public_key --key child.pem --output child.avbpubkey
+    fi
     for part in "${logical[@]}"; do
         if [[ ${1:-} == --penguin-framework && $mode == --signed &&
               ( $part =~ ^(system|system_ext|product)$ ||
@@ -350,24 +364,30 @@ make_vm_chain() {
     if [[ ${1:-} == --penguin-framework && ${boot_chain:-0} == 1 ]];then
         root+=(--include_descriptors_from_image leaves/boot-descriptors.img)
     fi
-    avbtool make_vbmeta_image --key child.pem --algorithm SHA256_RSA2048 \
-        "${child[@]}" --output vbmeta_system.img
-    avbtool make_vbmeta_image --key root.pem --algorithm SHA256_RSA4096 \
-        --chain_partition vbmeta_system:1:child.avbpubkey "${root[@]}" --output vbmeta.img
+    local -a root_key=() child_key=()
+    if [[ -z ${factory_avb:-} ]]; then
+        avbtool make_vbmeta_image --key child.pem --algorithm SHA256_RSA2048 \
+            "${child[@]}" --output vbmeta_system.img
+        avbtool make_vbmeta_image --key root.pem --algorithm SHA256_RSA4096 \
+            --chain_partition vbmeta_system:1:child.avbpubkey "${root[@]}" --output vbmeta.img
+        root_key=(--key root.pem)
+        child_key=(--key child.pem)
+    fi
     "$inspector" --check-android-avb-policy vbmeta.img vbmeta_system.img
-    avbtool verify_image --image vbmeta.img --key root.pem \
+    avbtool verify_image --image vbmeta.img "${root_key[@]}" \
         --expected_chain_partition vbmeta_system:1:child.avbpubkey
-    avbtool verify_image --image vbmeta_system.img --key child.pem
-    unlink root.pem
-    unlink child.pem
+    avbtool verify_image --image vbmeta_system.img "${child_key[@]}"
+    if [[ -z ${factory_avb:-} ]];then unlink root.pem;unlink child.pem;fi
     if [[ $mode != --signed ]]; then
         check "$inputs/vbmeta_system.img" "$(jq -er '.files["vbmeta_system.img"]' "$profile")"
         expected_root=$(system_root "$inputs/vbmeta_system.img")
         [[ $expected_root =~ ^[0-9a-f]{64}$ && $(system_root vbmeta_system.img) == "$expected_root" ]]
     fi
     vm_digest=$(avbtool calculate_vbmeta_digest --image vbmeta.img --hash_algorithm sha256)
-    [[ $vm_digest =~ ^[0-9a-f]{64}$ && $(cat vbmeta.img vbmeta_system.img | sha256sum | cut -d' ' -f1) == "$vm_digest" ]]
-    vm_size=$(( $(stat -c%s vbmeta.img) + $(stat -c%s vbmeta_system.img) ))
+    uke_avb_structure vbmeta.img >handoff.avb
+    uke_avb_structure vbmeta_system.img >>handoff.avb
+    [[ $vm_digest =~ ^[0-9a-f]{64}$ && $(sha256sum <handoff.avb | cut -d' ' -f1) == "$vm_digest" ]]
+    vm_size=$(stat -c%s handoff.avb)
     cp vbmeta.img root.avb
     cp vbmeta_system.img child.avb
     if [[ ${1:-} == --penguin-framework && -n ${factory_super:-} ]];then

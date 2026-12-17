@@ -10,7 +10,7 @@ umask 077
     exit 2
 }
 here=$(cd "$(dirname "$0")" && pwd)
-source "$here/../../image/axion-avb-signatures.sh"
+source "$here/factory-chain.sh"
 v4=$(realpath -e "$1")
 factory=$(realpath -e "$2")
 dtbo=$(realpath -e "$3")
@@ -26,18 +26,7 @@ trap 'find "$work" -depth -delete' EXIT
 cd "$work"
 [[ $(df --output=avail -B1 .|tail -1) -gt 30000000000 ]]
 digest(){ sha256sum <"$1"|cut -d' ' -f1; }
-cp "$signed"/{request.txt,vbmeta.img,vbmeta_system.img} .
-sha256sum request.txt vbmeta.img vbmeta_system.img >receipt
-[[ $(digest receipt) == "$7" ]]
-grep -Fxq 'uke-standalone-v1' request.txt
-grep -Fxq "slot=$slot" request.txt
-verify_avb_rsa vbmeta.img 4096 root.avbpubkey
-[[ $(digest root.avbpubkey) == "$8" ]]
-grep -Fxq "$8  root.avbpubkey" request.txt
-grep -Fxq "$(digest vbmeta_system.img)  vbmeta_system.img" request.txt
-grep -Fxq "$(digest "$geometry")  geometry.json" request.txt
-grep -Fxq "$(digest "$recovery")  recovery.img" request.txt
-[[ $(jq -er .product "$geometry") == uke ]]
+penguin_factory_chain "$signed" "$7" "$8" "$slot" "$geometry" "$recovery"
 images=(super vendor_boot init_boot dtbo boot vbmeta_system vbmeta)
 cp --reflink=auto "$factory/super.img" .
 cp --reflink=auto "$v4"/{boot,init_boot,vendor_boot}.img .

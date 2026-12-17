@@ -13,6 +13,7 @@ umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 source "$here/../../image/axion-avb-signatures.sh"
 source "$here/verity.sh"
+source "$here/boot-version.sh"
 v4=$(realpath -e "$1")
 super=$(realpath -e "$2")
 dtbo=$(realpath -e "$3")
@@ -88,6 +89,7 @@ for p in system system_ext product vendor odm system_dlkm vendor_dlkm;do
         *) descriptors+=(--include_descriptors_from_image "$p.img");;
     esac
     avbtool info_image --image "$p.img" >part.info
+    if [[ $p == vendor ]];then penguin_check_boot_properties part.info vendor;fi
     awk -v p="$p" '/Flags:/ {if($NF!="0")exit 1;f++}
         /descriptor:/ {if(!/Hashtree descriptor:/)exit 1;d++}
         /Partition Name:/ {if($NF!=p)exit 1;n++}
@@ -116,6 +118,7 @@ if (( $# == 14 ));then
     cmp embedded.avbpubkey child.avbpubkey
     avbtool verify_image --image vbmeta.img --key root.pem --expected_chain_partition vbmeta_system:1:child.avbpubkey
     avbtool info_image --image vbmeta.img >root.info
+    penguin_check_boot_properties root.info boot vendor
     grep -Eq "^Rollback Index: +$8$" root.info
     awk '/Flags:/ {if($NF!="0")exit 1} /Hash descriptor:/ {h++} /Hashtree descriptor:/ {t++}
         /Chain Partition descriptor:/ {c++} END{if(h!=5 || t!=4 || c!=1)exit 1}' root.info

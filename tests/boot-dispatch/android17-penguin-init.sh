@@ -20,6 +20,7 @@ penguin_full=0
 boot_chain=0
 soc_guest=0
 factory_super=
+factory_avb=
 if [[ ${1:-} == --standalone ]];then
     shift
     standalone=1
@@ -42,10 +43,18 @@ if [[ ${1:-} == --standalone ]];then
         }
         factory_super=$(realpath -e "$2")
         shift 2
+        if [[ ${1:-} == --factory-avb ]];then
+            factory_avb=$(realpath -e "$2")
+            factory_pin=$3
+            factory_root=$4
+            factory_recovery=$(realpath -e "$5")
+            [[ -f $factory_recovery && $(stat -c%s "$factory_recovery") -le 104787968 ]]
+            shift 5
+        fi
     fi
     [[ ( ${1:-} == --framework && $# == 9 ) ||
        ( ${1:-} == --slot-b && ${2:-} == --framework && $# == 10 ) ]] || {
-        echo 'Use --standalone [--boot-chain DTBO GEOMETRY] [--full [--soc-guest] [--super DIR]] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
+        echo 'Use --standalone [--boot-chain DTBO GEOMETRY] [--full [--soc-guest] [--super DIR [--factory-avb SIGNED PIN ROOT_PIN RECOVERY]]] [--slot-b] --framework PRODUCT DEV MODULES INIT FSTAB INSPECTOR ARCHIVE_DIR LOGS' >&2
         exit 2
     }
 fi
@@ -558,6 +567,7 @@ done
 fat_state=()
 images=(metadata super "vbmeta_$slot" "vbmeta_system_$slot")
 if (( boot_chain ));then images+=("boot_$slot" "init_boot_$slot" "vendor_boot_$slot" "dtbo_$slot");fi
+if [[ -n $factory_avb ]];then images+=("recovery_$slot");fi
 if (( soc_guest ));then
     # Empty virtual filesystems only. No physical calibration or firmware.
     for p in persist "dsp_$slot";do
@@ -583,7 +593,7 @@ if (( ufs_test ));then
 fi
 for part in "${images[@]}";do
     case $part in
-        vbmeta_*|boot_*|init_boot_*|vendor_boot_*|dtbo_*) src=${part%_*}.img;;
+        vbmeta_*|boot_*|init_boot_*|vendor_boot_*|dtbo_*|recovery_*) src=${part%_*}.img;;
         *) src=$part.test;;
     esac
     disk=boot.raw

@@ -22,18 +22,8 @@ mkdir result
 unpack_bootimg --boot_img "$ref" --out board >board.info
 # Uke's early FDT code consumes the device selected by ABL from this bundle.
 # Pin the six board settings separately. No donor cmdline, identity or init.
-sha256sum --strict --quiet -c - <<'SUM'
-77a857cfd1c67e76588d05051b836c756c4a5236a89e258c3a95a1e48ce1c21b  board/dtb
-a821ef8a65487a850744194ff8c9749d526b11dd1762a56119188883603e5cb5  board/bootconfig
-SUM
-# Leave OS version fields zero for the v4 AVB property descriptors.
-mkbootimg --header_version 4 --kernel "$dev/Image" --output result/boot.img
-mkbootimg --header_version 4 --ramdisk split/generic.cpio.gz --output result/init_boot.img
-mkbootimg --header_version 4 --pagesize 4096 --base 0 --kernel_offset 0x8000 \
-    --ramdisk_offset 0x1000000 --tags_offset 0x100 --dtb_offset 0x1f00000 \
-    --dtb board/dtb --vendor_cmdline bootconfig --vendor_bootconfig board/bootconfig \
-    --ramdisk_type platform --ramdisk_name '' --vendor_ramdisk_fragment split/platform.cpio.gz \
-    --vendor_boot result/vendor_boot.img
+source "$here/v4-components.sh"
+penguin_v4_components "$dev/Image" split/generic.cpio.gz split/platform.cpio.gz board result
 for part in boot init_boot vendor_boot;do
     capacity=$(jq -er --arg p "$part" '
         select(.product=="uke") | .partitions | [.[$p+"_a"],.[$p+"_b"]] |

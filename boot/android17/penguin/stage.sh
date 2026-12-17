@@ -34,6 +34,8 @@ sed -e '/^include vendor\/lineage\/config\/BoardConfigReservedSize.mk$/d' \
     -e '/^BOARD_EXCLUDE_KERNEL_FROM_RECOVERY_IMAGE :=/d' \
     -e '/^include device\/qcom\/sepolicy_vndr\/SEPolicy.mk$/a include device/qcom/common/sepolicy/SEPolicy.mk' \
     device/xiaomi/sm8635-common/BoardConfigCommon.mk >"$tmp/board-common.mk"
+source "$here/boot-version.sh"
+penguin_check_board_patch "$tmp/board-common.mk"
 # Do not read or package an Android GKI, its headers, DTBO or module list.
 cat >"$tmp/board.mk" <<'MK'
 include device/uke/penguin/board-common.mk

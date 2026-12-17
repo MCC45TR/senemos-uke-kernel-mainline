@@ -129,6 +129,19 @@ emits unsigned descriptors for the four physical inputs. The super
 builder generates the two module filesystems, checks parity and reads
 back all seven logical partitions from the Android sparse image.
 
+The v4 boot header leaves the OS fields at zero. The primary AVB image
+must supply both the Android version and the boot security patch.
+The Uke board configuration assigns its boot patch level to the vendor
+image as well. Review both declarations before signing. The framework
+patch date is independent. A build declaration alone cannot establish
+patch coverage or the device's rollback floors.
+
+```bash
+tests/boot-dispatch/android17-penguin-version.sh \
+    "$ANDROID_ROOT/device/uke/penguin/board-common.mk" "$PRODUCT_OUT/vendor.img" \
+    "$V4_DIR" "$V4_PIN" "$DTBO" "$GEOMETRY"
+```
+
 ```bash
 "$pg/standalone-leaves.sh" "$V4_DIR" "$V4_PIN" "$DTBO" "$GEOMETRY" "$LEAVES"
 "$pg/standalone-super.sh" "$dev" "$MODULES" "$PRODUCT_OUT" "$GEOMETRY" b "$SUPER_DIR"
@@ -187,6 +200,24 @@ approved SHA-256 of the signed directory's SHA256SUMS and the approved
 SHA-256 of the root public key in AVB binary form. The assembler writes
 a ZIP64 file, verifies its member list and compares all contents after
 extraction. No command here accesses the tablet.
+
+To replay the same signed pair on QEMU, first check the chain, then
+provide the signing outputs after `--super`. Use the selected slot's
+measured recovery prefix. The example targets B. For A, change the
+slot argument and omit `--slot-b`. Use the matching factory super in
+both cases. Keep signing keys outside the guest. The test checks the
+AVB structures before handing their combined length and SHA-256 to
+init. The virtual partitions retain the original zero padding.
+
+```bash
+tests/boot-dispatch/android17-penguin-factory.sh "$SIGNED_DIR" "$SIGNED_PIN" \
+    "$ROOT_KEY_PIN" b "$GEOMETRY" "$RECOVERY_PREFIX"
+tests/boot-dispatch/android17-penguin-init.sh --standalone \
+    --boot-chain "$DTBO" "$GEOMETRY" --full --super "$SUPER_DIR" \
+    --factory-avb "$SIGNED_DIR" "$SIGNED_PIN" "$ROOT_KEY_PIN" "$RECOVERY_PREFIX" \
+    --slot-b --framework "$PRODUCT_OUT" "$dev" "$MODULES" "$PRODUCT_OUT/ramdisk/init" \
+    "$fstab" "$INSPECTOR" "$V4_DIR" "$NEW_LOGS"
+```
 
 ```bash
 "$pg/fastboot-archive.sh" "$V4_DIR" "$SUPER_DIR" "$DTBO" "$GEOMETRY" \

@@ -24,6 +24,10 @@ printf '%s\n' CONFIG_IKCONFIG=y CONFIG_ARM64=y CONFIG_MODULE_SIG_FORCE=y \
     'CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"' > config
 image config > good
 bash "$tool" good config
+pin=$(sha256sum <config |cut -d' ' -f1)
+bash "$tool" --read-pinned good "$pin" |cmp - config
+if bash "$tool" --read-pinned good "$(printf '%064d' 0)" >out;then exit 1;fi
+[[ ! -s out ]]
 sed 's/binder,hwbinder,vndbinder//' config > other
 reject good other
 cat good good > twice
