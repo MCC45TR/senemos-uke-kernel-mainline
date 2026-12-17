@@ -9,6 +9,8 @@ services=
 tee_overlay=
 userdata_mb=0
 ufs_test=0
+graphics_out=
+allocator_support=
 penguin_images=
 if [[ ${1:-} == --framework ]];then
     penguin_images=$(realpath -e "$2")
@@ -25,11 +27,16 @@ if [[ ${1:-} == --framework ]];then
             if [[ ${1:-} == --qtee ]];then
                 tee_overlay=$(realpath -e "$2")
                 shift 2
+                if [[ ${1:-} == --graphics ]];then
+                    graphics_out=$(realpath -e "$2")
+                    allocator_support=$(realpath -e "$3")
+                    shift 3
+                fi
             fi
         fi
     fi
 fi
-[[ $# == 7 ]] || { echo "Usage: $0 [--framework PRODUCT_OUT [--storage UKE_REFERENCE [--ufs [--qtee TRANSPORT]]]] DEV MODULES INIT FSTAB INSPECTOR LAUNCHER NEW_LOG_DIR" >&2; exit 2; }
+[[ $# == 7 ]] || { echo "Usage: $0 [--framework PRODUCT_OUT [--storage UKE_REFERENCE [--ufs [--qtee TRANSPORT [--graphics GRAPHICS_OUT ALLOCATOR_SUPPORT]]]]] DEV MODULES INIT FSTAB INSPECTOR LAUNCHER NEW_LOG_DIR" >&2; exit 2; }
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 dev=$(realpath -e "$1")
 modules=$(realpath -e "$2")
@@ -72,6 +79,10 @@ ln -s guest early
 mode=--signed
 minigbm= graphics_test=0 composer_test=0
 super_mb=128
+if [[ -n $graphics_out ]];then
+    super_mb=224
+    source "$repo/tests/boot-dispatch/android17-penguin-graphics.sh"
+fi
 logical=(system system_ext system_dlkm vendor vendor_dlkm product odm)
 source "$repo/tests/boot-dispatch/android17-avb-vm.sh"
 check() {
@@ -92,6 +103,13 @@ penguin_storage_files() {
             continue
         fi
         [[ $path == "$part/etc/vintf/"* ]] || continue
+        if [[ -n $graphics_out && $part == vendor ]];then
+            case $path in
+                vendor/etc/vintf/manifest/vendor.qti.hardware.display.allocator-service.xml|\
+                vendor/etc/vintf/manifest/vendor.qti.hardware.display.composer-service.xml) continue;;
+                vendor/etc/vintf/manifest/android.hardware.graphics.mapper-impl-qti-display.xml) continue;;
+            esac
+        fi
         [[ $path =~ ^(vendor|odm)/etc/vintf/(manifest/)?[a-zA-Z0-9._@+-]+[.]xml$ ]]
         [[ $perm == 0644 && -f $services/$path && ! -L $services/$path ]]
         install -Dm644 "$services/$path" "$part.fs/${path#*/}"
@@ -134,6 +152,14 @@ penguin_policy_files() {
         install -Dm644 "$penguin_images/$path" "$part.fs/${path#*/}"
         echo "$digest  $part.fs/${path#*/}" | sha256sum --strict --quiet -c -
     done <"$penguin_images/policy.sha256"
+    if [[ -n $graphics_out ]];then
+        if [[ $part == odm ]];then
+            cmp base.policy odm.fs/etc/selinux/precompiled_sepolicy
+            install -m644 vkms.policy odm.fs/etc/selinux/precompiled_sepolicy
+        else
+            penguin_vkms_contexts
+        fi
+    fi
     if [[ -n $services ]];then penguin_storage_files "$part";fi
     find "$part.fs" -printf '/%P\n' | sort > "$part.paths"
     while read -r path;do
@@ -156,6 +182,7 @@ penguin_policy_files() {
             [[ $(grep -Fc '/dev/tee[' "$contexts") == 1 ]]
             [[ $(matchpathcon -n -f "$contexts" /dev/tee0) == u:object_r:tee_device:s0 ]]
             tee_vendor_files --penguin
+            if [[ -n $graphics_out ]];then penguin_graphics_files;fi
             cmp vendor.fs/etc/selinux/vendor_sepolicy.cil "$penguin_images/vendor/etc/selinux/vendor_sepolicy.cil"
         fi
     fi
@@ -207,6 +234,7 @@ if [[ -n $penguin_images ]];then
         debugfs -R "cat $prefix/etc/selinux/$file" "$part.img" 2>>debugfs.log |
             cmp - "$penguin_images/$policy.$file"
     done
+    if [[ -n $graphics_out ]];then penguin_vkms_policy;fi
     ln -s "$scratch/boot.raw" boot.raw
     ln -s "$scratch/super.test" super.test
 fi
@@ -376,3 +404,7 @@ CONFIG
     fi
 done
 sha256sum --quiet -c "$logs/inputs"
+if [[ -n $graphics_out ]];then
+    tr -d '\r' <"$logs/signed.log" >normalized
+    check_penguin_graphics
+fi

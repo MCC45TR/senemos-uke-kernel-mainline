@@ -316,6 +316,8 @@ sha256sum system.img system_ext.img product.img > framework.sha256
 sha256sum "${graphics[@]}" > graphics.sha256
 if [[ $1 == vendor ]];then
     bash "$here/qtee.sh" verify .
+    bash "$here/graphics-runtime.sh" . >graphics-runtime.sha256.tmp
+    mv -fT graphics-runtime.sha256.tmp graphics-runtime.sha256
     sha256sum vendor.img odm.img > vendor.sha256
     echo 'Framework, vendor and ODM development images only. Do not flash these files.'
 else

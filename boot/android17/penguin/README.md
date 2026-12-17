@@ -193,6 +193,33 @@ policy. This test expects the KeyMint process to start, the listener to
 exit and the encrypted mount to remain pending on a VM without Qualcomm
 secure hardware. It cannot establish KeyMint registration or data access.
 
+## Early graphics guest
+
+Use the UFS and QTEE arguments above with a separate PC guest kernel
+built with `CONFIG_DRM_VKMS=y`. Use the offline transport test directory
+as `PRODUCT_OUT` and export `SECILC` pointing to Android's host compiler.
+The test must reproduce the input policy exactly before adding the
+VM-only labels and access rules for `/dev/dri` and `/dev/dri/card0`.
+Append the following before the positional arguments.
+
+```bash
+--graphics "$GRAPHICS_OUT" "$ALLOCATOR_SUPPORT"
+```
+
+Supply the original framework build's `graphics.sha256` and selected
+vendor files under `GRAPHICS_OUT`. Use the pinned Android 17 minigbm
+test directory for `ALLOCATOR_SUPPORT`. The guest verifies the composer
+APEX payload, installs its executable and VINTF declaration on the
+temporary vendor filesystem and adjusts the service path for early
+startup. It uses four additional Android 17 libraries and the matching
+allocator declarations. It starts the allocator, DRM composer and
+SurfaceFlinger before the encrypted data request. This tests early
+service startup only. It cannot validate the normal APEX lifecycle,
+GPU rendering, the physical panel or SystemUI. A SurfaceFlinger abort
+while selecting an EGL configuration returns status 3 after the AVB
+tests. A missing service lookup, unexpected crash or SELinux denial in
+the display path fails the test.
+
 ## Private vendor and ODM build
 
 The optional `vendor` command adds the two device image targets to the
@@ -218,8 +245,14 @@ Keymaster 4.1 library from the Android hardware interfaces.
 ```bash
 bash "$profile/host.sh" vendor "$ANDROID_ROOT"
 cd "$ANDROID_ROOT/out/uke-penguin/target/product/uke"
-sha256sum --strict -c init.sha256 framework.sha256 graphics.sha256 policy.sha256 vendor.sha256
+sha256sum --strict -c init.sha256 framework.sha256 graphics.sha256 graphics-runtime.sha256 policy.sha256 vendor.sha256
 ```
+
+Keep the files listed in `graphics-runtime.sha256` with the other outputs
+when transferring a vendor build. The list includes both allocator AIDL
+versions, the minigbm libraries, service definitions and VINTF fragments.
+Run `bash "$profile/graphics-runtime.sh" "$PRODUCT_OUT"` to regenerate
+the list from the installed vendor tree.
 
 Use `vendor` for retries in the same output directory. The framework-only
 command rejects device images in its output. A successful device-image

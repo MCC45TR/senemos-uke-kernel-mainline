@@ -1,0 +1,15 @@
+; SPDX-License-Identifier: MIT
+; QEMU only. VKMS has no render node. Isolate its primary node from
+; every real graphics device and expose only the simulated DRM directory.
+(type vendor_uke_vkms_dir)
+(roletype object_r vendor_uke_vkms_dir)
+(typeattributeset dev_type (vendor_uke_vkms_dir))
+(type vendor_uke_vkms_device)
+(roletype object_r vendor_uke_vkms_device)
+(typeattributeset dev_type (vendor_uke_vkms_device))
+(allow hal_graphics_allocator_default vendor_uke_vkms_dir (dir (search)))
+(allow hal_graphics_composer_default vendor_uke_vkms_dir (dir (getattr open read search)))
+(allow surfaceflinger_202604 vendor_uke_vkms_dir (dir (getattr open read search)))
+(allow hal_graphics_allocator_default vendor_uke_vkms_device (chr_file (getattr open read write ioctl map)))
+(allow hal_graphics_composer_default vendor_uke_vkms_device (chr_file (getattr open read write ioctl map)))
+(allow surfaceflinger_202604 vendor_uke_vkms_device (chr_file (getattr open read write ioctl map)))

@@ -301,6 +301,7 @@ make_vm_chain() {
             if [[ $part == vendor && -n $tee_overlay ]]; then fs_mb=24; fi
             if [[ $part == vendor && $graphics_test == 1 ]]; then fs_mb=24; fi
             if [[ $part == vendor && $graphics_test == 1 && -n $tee_overlay ]]; then fs_mb=48; fi
+            if [[ ${1:-} == --penguin-framework && $part == vendor && -n ${graphics_out:-} ]];then fs_mb=96;fi
             truncate -s "${fs_mb}M" "$part.img"
             mkfs.ext4 -qF -b 4096 -E no_copy_xattrs -d "$part.fs" "$part.img"
             if [[ $mode == --policy || $mode == --services || ${1:-} == --penguin-framework ]]; then label_fixture "$part"; fi
