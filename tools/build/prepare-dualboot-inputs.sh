@@ -110,10 +110,15 @@ if [[ -n $penguin ]];then
     child_pin=$(sha256sum <rom/vbmeta_system.img | cut -d' ' -f1)
     extra=(uke-shared-penguin-inputs.tar.xz)
     pack rom "${extra[0]}" .
-    git -C "$repo" archive "$rev" boot/image/axion-avb-signatures.sh \
+    git -C "$repo" archive "$rev" boot/image/{axion-avb-signatures.sh,check-shared-android-link.sh} \
         boot/initramfs/android/{build-penguin-first-stage.sh,uke-android17.modules} \
         kernel/configs/features/uke-android17.config \
         tools/build/{stage-boot-modules.rs,prepare-android-first-stage.rs} |tar -xf - -C shared
+    # Check the recovered archive before the packer publishes signing inputs.
+    packer=shared/boot/image/package-systemd-shared.sh
+    [[ $(grep -Fc '(cd "$out"; sha256sum senemos-uke-unified.boot.img' "$packer") == 1 ]]
+    sed -i '/^(cd "\$out"; sha256sum senemos-uke-unified.boot.img/i \
+bash "$repo/boot/image/check-shared-android-link.sh" --penguin "$UKE_SHARED_ANDROID_BUILD_INPUT" "$UKE_PENGUIN_INPUT_SHA256" "$work/cpio/initramfs.cpio.gz" "$out/unified-boot-manifest.json" "$out/.config" "$build/uke-boot-selector"' "$packer"
 fi
 pack shared "$producer" .
 # Add the Android cpuset and wakeup interfaces to the dual-boot recipe.
@@ -156,6 +161,8 @@ bash "overlay/$layer/stage.sh" proof check
 if [[ -n $penguin ]];then
     cmp check/boot/initramfs/android/{build-penguin-first-stage.sh,build-systemd-first-stage.sh}
     bash -n check/boot/initramfs/android/build-systemd-first-stage.sh
+    grep -Fq 'check-shared-android-link.sh" --penguin' check/boot/image/package-systemd-shared.sh
+    bash -n check/boot/image/package-systemd-shared.sh
 fi
 dispatcher=check/boot/initramfs/uke-boot-dispatch.cpp
 grep -Fq 'check_android_crypto(partitions[1]);' "$dispatcher"
