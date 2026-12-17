@@ -418,6 +418,46 @@ tests/boot-dispatch/android17-penguin-linked.sh "$RPMDB" "$CORE_RPM" \
     "$CORE_SHA256" "$ROM_INPUTS" "$INPUT_PIN"
 ```
 
+### Refresh a prepared PenguinOS recipe
+
+For another build of the same device profile, create fresh ROM inputs
+as above. Start with the previous PenguinOS RPM tree. Keep the original
+tree and input digests for rollback.
+
+```bash
+tools/build/refresh-penguin-inputs.sh "$RPM_TOPDIR" "$PRODUCT_OUT" \
+    "$ROM_INPUTS" "$INPUT_PIN" "$NEW_INPUTS"
+(cd "$NEW_INPUTS" && sha256sum --strict -c SHA256SUMS)
+```
+
+The output contains a replacement Source644 archive and a spec patch
+for the archive, input manifest and child vbmeta hashes. Review the
+changes before applying them in a separate build tree. Rebuild the
+kernel locally whenever its embedded Android inputs change.
+
+### Prepare shared logical images on the PC
+
+Use the SHA-256 digest of vendor.sha256 from the approved build record
+as VENDOR_PIN. The product check requires the raw images, the QTEE
+storage report, avbtool, debugfs and Android fec. Allow 20 GiB free
+on the temporary filesystem and the destination filesystem.
+
+```bash
+tests/boot-dispatch/android17-penguin-logical.sh "$PRODUCT_OUT" \
+    "$VENDOR_PIN" "$ROM_INPUTS" "$INPUT_PIN"
+boot/android17/penguin/shared-logical.sh "$PRODUCT_OUT" "$VENDOR_PIN" \
+    "$ROM_INPUTS" "$INPUT_PIN" "$RPMDB" "$CORE_RPM" "$CORE_SHA256" \
+    "$LINUX_SOURCE" "$GEN_INIT_CPIO" "$INSPECTOR" "$NEW_DIRECTORY"
+```
+
+The second command checks the embedded first stage in a trusted signed
+core and builds both module filesystems from the same core. Keep the
+seven logical images, signed framework vbmeta, shared.json and SHA256SUMS
+together. This directory has no slot assignment or installation command.
+It still needs an authorized root AVB chain, rollback checks, an inactive
+slot allocation and verified storage separation before deployment.
+Never use the standalone super image for this workflow.
+
 ## Local system and vendor module images
 
 Use the same development output, verified module tree and raw system
