@@ -888,6 +888,20 @@ The guest must refuse an unavailable Type-C port and skip the GPT
 service. Verify port ownership and the return path separately on
 the tablet before using a provisioning profile.
 
+After the full link, extract the two provisioning images and their
+JSON manifests from the verified signed core. Check both embedded
+initramfs images without supplying an external filesystem.
+
+```bash
+for mode in capture write; do
+    tests/boot-dispatch/android17-penguin-provision-linked.sh \
+        "$mode" "$PROFILES/provision-$mode.img" \
+        "$(jq -er .sha256 "$PROFILES/provision-$mode.json")" \
+        "$QEMU_SYSTEM_AARCH64" "$QEMU_SHA256" "$BOOT_IMAGE_CODEC" \
+        "$LINUX_SOURCE/scripts/extract-ikconfig"
+done
+```
+
 ### Verify the shared first stage
 
 On a PC with Rust and the RPM build tools, check the staged producer
