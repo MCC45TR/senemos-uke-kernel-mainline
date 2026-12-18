@@ -149,6 +149,44 @@ transfer integrity only. Keep an independent backup and rehearse a
 restore before changing partitions. Run
 `tests/boot-dispatch/fedora-dualboot-receive.sh` for a synthetic transfer.
 
+### Bind a paired USB backup to the reviewed GPT
+
+For the one-time encrypted serial transfer, build the PC receiver
+with OpenSSL, libzstd and zlib. Use a private `UKE-GPT-CAPTURE 1`
+file for the Uke userdata disk. Verify the current slot and obtain the
+whole packet SHA-256 independently before using it. Inspect the packet
+without opening a serial connection.
+
+```sh
+c++ -std=c++17 -O2 -DUKE_FEDORA_TLS tools/boot/receive-fedora-dualboot.cpp \
+  -lssl -lcrypto -lzstd -lz -o receive-fedora-dualboot
+./receive-fedora-dualboot --inspect-gpt "$CAPTURE" "$CAPTURE_SHA256"
+```
+
+The receiver validates both GPT copies, the range descriptions and
+digests, and the unsplit Android partition roles. It derives the
+userdata length and hashes the five raw regions in device order.
+The packet digest also covers the capture header. Keep these two
+digests distinct. A slot change can change the raw GPT digest even
+when the filesystem size stays the same.
+
+For an authorized offline backup with the matching RAM-only pair,
+use the validated bidirectional serial device and the private host
+directory for that pair. Keep the same space and recovery reserve
+as above. Never put the host key in the device image.
+
+```sh
+./receive-fedora-dualboot --paired-gpt "$PAIR/host" "$CAPTURE" \
+  "$CAPTURE_SHA256" "$MAX_NONZERO_BYTES" "$PRIVATE_BACKUP" <>"$SERIAL"
+```
+
+The offline source checks the request against its live GPT before
+transmitting filesystem data. On mismatch, recheck the disk and
+boot slot and review a fresh capture. A valid packet alone cannot
+establish the current bootloader command or authorize repartitioning.
+Run `tests/boot-dispatch/fedora-dualboot-pair.sh` on a PC with
+4 KiB sector support in sfdisk for a local serial and GPT rehearsal.
+
 ### Rehearse migration from a Fedora-only root
 
 Use a private x86_64 Linux PC with e2fsprogs, fuse2fs, fusermount3,

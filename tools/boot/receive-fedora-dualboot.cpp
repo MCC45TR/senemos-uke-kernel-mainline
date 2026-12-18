@@ -20,6 +20,7 @@
 #include <zstd.h>
 #ifdef UKE_FEDORA_TLS
 #include "../../boot/image/provision/fedora-channel.hpp"
+#include "fedora-backup-gpt.hpp"
 #endif
 
 namespace {
@@ -156,9 +157,23 @@ std::string readback(int fd, std::uint64_t bytes) {
 } // namespace
 
 int main(int argc, char** argv) try {
+    std::uint64_t bytes = 0;
+    std::string expected;
 #ifdef UKE_FEDORA_TLS
+    if (argc == 4 && std::string_view(argv[1]) == "--inspect-gpt") {
+        require(geteuid() != 0, "Use an unprivileged account");
+        const auto request = uke::transfer::backup_request(argv[2], argv[3]);
+        std::cout << "userdata_bytes=" << request.bytes << "\nsnapshot_sha256=" << request.snapshot << '\n';
+        return 0;
+    }
     const char* pairing = nullptr;
-    if (argc == 7 && std::string_view(argv[1]) == "--paired") {
+    if (argc == 7 && (std::string_view(argv[1]) == "--paired" || std::string_view(argv[1]) == "--paired-gpt")) {
+        require(geteuid() != 0, "Use an unprivileged account");
+        if (std::string_view(argv[1]) == "--paired-gpt") {
+            const auto request = uke::transfer::backup_request(argv[3], argv[4]);
+            bytes = request.bytes;
+            expected = request.snapshot;
+        }
         pairing = argv[2];
         argv += 2;
         argc -= 2;
@@ -166,8 +181,10 @@ int main(int argc, char** argv) try {
 #endif
     require(argc == 5 && geteuid() != 0,
             "Usage: receive-fedora-dualboot BYTES SHA256 MAX_NONZERO_BYTES PRIVATE_DIRECTORY < BACKUP.zst");
-    const auto bytes = size_arg(argv[1]);
-    std::string expected(argv[2]);
+    if (!bytes) {
+        bytes = size_arg(argv[1]);
+        expected = argv[2];
+    }
     const auto limit = size_arg(argv[3]);
     require(limit <= bytes && expected.size() == 64 && expected.find_first_not_of("0123456789abcdef") ==
             std::string_view::npos, "Invalid transfer limits or digest");
