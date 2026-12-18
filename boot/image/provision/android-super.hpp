@@ -30,14 +30,16 @@ struct SuperLayout {
     std::map<std::string, unsigned> attributes;
     std::map<std::string, std::vector<SuperExtent>> partitions;
 
-    bool unchanged(int fd, auto read_at) const {
+    template<class Read>
+    bool unchanged(int fd, Read read_at) const {
         return std::all_of(metadata.begin(), metadata.end(), [fd, read_at](const auto &part) {
             return read_at(fd, part.offset, part.bytes.size()) == part.bytes;
         });
     }
 };
 
-inline void check_super_checksum(Bytes data, std::size_t at, const Bytes &source, bool embedded, auto sha256) {
+template<class Hash>
+inline void check_super_checksum(Bytes data, std::size_t at, const Bytes &source, bool embedded, Hash sha256) {
     constexpr std::size_t size = 32;
     require(at <= source.size() && size <= source.size() - at, "Missing Android super metadata checksum");
     if (embedded) {
@@ -63,7 +65,8 @@ inline std::string super_name(const Bytes &table, std::size_t at) {
 }
 
 // The capture helper uses OpenSSL. The boot dispatcher already links libsodium.
-inline SuperLayout read_super(int fd, std::uint64_t capacity, unsigned slot, auto read_at, auto sha256) {
+template<class Read, class Hash>
+inline SuperLayout read_super(int fd, std::uint64_t capacity, unsigned slot, Read read_at, Hash sha256) {
     constexpr std::uint64_t max_disk = 512ULL * 1024 * 1024 * 1024;
     const auto little = [](const Bytes &bytes, unsigned at, unsigned count) {
         std::uint64_t value = 0;

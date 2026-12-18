@@ -75,6 +75,9 @@ cmp boot-recipe/lock.json boot-payload.json
     done
     cmp src/boot/provision/android-super.hpp ../next/boot/image/provision/android-super.hpp
     verify
+    # The two GPT helpers use C++17 even when the dispatcher uses C++20.
+    g++ -std=c++17 -O2 -Wall -Wextra -Werror -fsyntax-only \
+        src/boot/provision/gpt-{capture,write}.cpp tests/provision-gpt.cpp
 )
 cp boot-recipe/lock.json result/boot-payload.json
 tar --sort=name --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner \
