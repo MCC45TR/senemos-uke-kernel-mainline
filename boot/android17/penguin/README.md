@@ -1002,6 +1002,25 @@ for the archive, input manifest and child vbmeta hashes. Review the
 changes before applying them in a separate build tree. Rebuild the
 kernel locally whenever its embedded Android inputs change.
 
+### Update the logical partition reader in a prepared 7.3.9-8 tree
+
+Use the existing PenguinOS source RPM tree and the reviewed output of
+`prepare-dualboot-inputs.sh --penguin`. Set `PREPARED_PIN` to the approved
+SHA-256 of its `SHA256SUMS` file. The PC tool checks the prior capture
+recipe and applies the same super metadata reader to capture and dispatch.
+
+```bash
+tools/build/refresh-penguin-dispatch.sh "$RPM_TOPDIR" "$PREPARED_INPUTS" \
+    "$PREPARED_PIN" "$NEW_DISPATCH"
+(cd "$NEW_DISPATCH" && sha256sum --strict -c SHA256SUMS)
+```
+
+In a separate copy of the source RPM tree, apply `dispatch.patch` and
+replace only Sources 5, 6, 643 and 647 with their matching files in
+`NEW_DISPATCH`. Preserve file modes. Keep the existing Source644 ROM
+and Source653 controllers. Verify the source RPM inventory and rebuild
+locally before using any derived images.
+
 ### Prepare shared logical images on the PC
 
 Use the SHA-256 digest of vendor.sha256 from the approved build record
