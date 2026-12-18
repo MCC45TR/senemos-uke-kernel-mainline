@@ -4,8 +4,8 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
-if (( $# != 1 )) && ! [[ $# == 5 && $2 == --vm ]]; then
-    echo "Usage: $0 FEDORA_TARGETED_POLICY_35 [--vm IMAGE GEN_INIT_CPIO STATIC_PROBE]" >&2
+if (( $# != 1 )) && ! [[ $# == 6 && $2 == --vm ]]; then
+    echo "Usage: $0 FEDORA_TARGETED_POLICY_35 [--vm IMAGE GEN_INIT_CPIO STATIC_PROBE STATIC_QUERY]" >&2
     exit 2
 fi
 tests=$(cd "$(dirname "$0")" && pwd)
@@ -32,11 +32,15 @@ for name in "${names[@]}"; do
     if [[ $name == *_exec ]]; then role=object_r; fi
     label="system_u:${role}:uke_android_${name}_t:s0"
     grep -Fq "\"$label\"" "$src/android/hosted-policy.hpp"
+    grep -Fq "\"$label\"" "$src/policy-query.hpp"
     printf '2\n%s\n' "$label"
 done >"$tmp/contexts"
 names+=(policy disk host kernel)
 printf '2\n%s\n' system_u:object_r:security_t:s0 system_u:object_r:fixed_disk_device_t:s0 \
     system_u:system_r:init_t:s0 system_u:system_r:kernel_t:s0 >>"$tmp/contexts"
+names+=(query query_exec)
+printf '2\n%s\n' system_u:system_r:uke_android_query_t:s0 \
+    system_u:object_r:uke_android_query_exec_t:s0 >>"$tmp/contexts"
 query() {
     { cat "$tmp/contexts" "$@"; echo q; } | checkpolicy -b -M -d "$tmp/combined"
 }
@@ -65,7 +69,11 @@ for service in apexd servicemanager; do
 done
 request 0 apexd servicemanager_exec file 'allowed { }'
 request 0 servicemanager apexd_exec file 'allowed { }'
+request 0 query policy security 'allowed { compute_av compute_create }'
+request 0 query disk blk_file 'allowed { }'
 for subject in init apexd servicemanager; do
+    request 0 "$subject" query process 'allowed { }'
+    request 0 "$subject" query_exec file 'allowed { }'
     request 0 "$subject" policy security 'allowed { }'
     request 0 "$subject" policy file 'allowed { }'
     request 0 "$subject" disk blk_file 'allowed { }'
@@ -90,28 +98,49 @@ if (( $# == 1 )); then exit 0; fi
 image=$(realpath -e "$3")
 gen=$(realpath -e "$4")
 cp "$5" "$tmp/init"
+cp "$6" "$tmp/query"
 qemu=$(realpath -e "$(command -v "${QEMU_SYSTEM_AARCH64:-qemu-system-aarch64}")")
-"${SECILC:-secilc}" -M true -c 35 -o "$tmp/policy" -f /dev/null \
-    "$tmp/base.cil" "$src/hosted.cil" "$tests/hosted-vm.cil"
+compiler=$(realpath -e "$(command -v "${SECILC:-secilc}")")
+sed '/uke_android_init_t uke_android_servicemanager_t (process2/s/nnp_transition nosuid_transition/nnp_transition/' \
+    "$src/hosted.cil" >"$tmp/denied.cil"
+if cmp -s "$src/hosted.cil" "$tmp/denied.cil"; then exit 1; fi
 cd "$tmp"
 cat >manifest <<'EOF'
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
+nod /dev/null 0666 0 0 c 1 3
 dir /sys 0755 0 0
 dir /proc 0755 0 0
-dir /selinux 0700 0 0
+dir /usr 0755 0 0
+dir /usr/libexec 0755 0 0
 dir /svc 0755 0 0
 file /init init 0755 0 0
 file /entry init 0755 0 0
+file /usr/libexec/uke-android-policy-query query 0755 0 0
 file /svc/apexd init 0755 0 0
 file /svc/servicemanager init 0755 0 0
 file /svc/unlabelled init 0755 0 0
 file /policy policy 0400 0 0
 EOF
-"$gen" manifest >initrd
-timeout -k 3 60 "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1024M -accel tcg \
-    -nodefaults -no-reboot -nic none -display none -monitor none -serial stdio \
-    -kernel "$image" -initrd initrd \
-    -append 'console=ttyAMA0 rdinit=/init enforcing=1 selinux=1 panic=-1' 2>&1 | tee serial
+run_vm() {
+    "$compiler" -M true -c 35 -o policy -f /dev/null base.cil "$1" "$tests/hosted-vm.cil"
+    "$gen" manifest >initrd
+    timeout -k 3 60 "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1024M -accel tcg \
+        -nodefaults -no-reboot -nic none -display none -monitor none -serial stdio \
+        -kernel "$image" -initrd initrd \
+        -append 'console=ttyAMA0 rdinit=/init enforcing=1 selinux=1 panic=-1' 2>&1 | tee serial
+    grep -qF 'reboot: Power down' serial
+}
+run_vm "$src/hosted.cil"
+grep -qF 'PASS confined query helper' serial
 grep -qF 'PASS hosted enforcing transitions with NNP and nosuid' serial
-grep -qF 'reboot: Power down' serial
+run_vm denied.cil
+grep -qF 'REFUSED hosted kernel policy before service exec' serial
+if grep -Fq 'exec /svc/' serial; then exit 1; fi
+echo "PASS missing servicemanager nosuid transition refused before either exec"
+cp "$src/hosted.cil" excess.cil
+echo '(allow uke_android_apexd_t uke_android_servicemanager_exec_t (file (execute)))' >>excess.cil
+run_vm excess.cil
+grep -qF 'REFUSED hosted kernel policy before service exec' serial
+if grep -Fq 'exec /svc/' serial; then exit 1; fi
+echo "PASS unexpected cross-service access refused before either exec"

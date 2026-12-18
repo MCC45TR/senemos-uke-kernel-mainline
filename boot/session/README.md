@@ -74,7 +74,9 @@ separate post-data view.
 
 Use `rom-guest.hpp` in a dedicated single-threaded broker. Pass the
 detached tree, the login's allocated user and group ranges and a trusted
-bootstrap callback to `Guest::start`. Guest ID zero maps to the login.
+bootstrap callback to `Guest::start`. Before cloning a namespace, this
+requires a successful host policy check as described below. The isolated
+namespace tests exercise the lower layer separately. Guest ID zero maps to the login.
 Provision exclusive subordinate ranges large enough for every Android
 profile. Keep the guest object alive and monitor its pidfd. A successful
 return confirms the mapping handshake only. Call `stop()` to terminate
@@ -403,31 +405,48 @@ transitions and entrypoint permissions for apexd and servicemanager.
 The checks include the restrictions imposed by no-new-privileges and
 nosuid. The hosted branch never loads policy or changes enforcement.
 Missing policy query support or a refused transition stops startup with
-status 125. The isolated broker alone provides no such policy interface.
+status 125. The host check does not provide the guest libselinux interface.
 Keep the runtime disabled until an enforcing host integration is available.
 
 The single-session Fedora profile pins init to
 `system_u:system_r:uke_android_init_t:s0` and requires the dedicated
 executable and service labels in `hosted.cil`. Each service needs access
 to the file descriptor used to map its executable across the transition.
-Close unrelated descriptors before exec. The fragment covers only the
-two transitions. It provides no launcher, executable labelling, device
-access or SELinux query transport. Do not install the fragment or
-relabel the original Android filesystem.
+Close unrelated descriptors before exec.
+
+The host broker checks the owner, mode and SELinux label of
+`/usr/libexec/uke-android-policy-query` and runs that inode with
+no-new-privileges and an empty environment. The helper accepts no
+arguments or guest input. Its dedicated `uke_android_query_t` domain
+queries the live kernel for a fixed set of transitions, required
+permissions and prohibited access. Only the selinuxfs `access` and
+`create` transactions need read-write opens. The helper checks the
+enforcement state and policy generation across the queries. Only its
+exit status reaches the broker. Any failure prevents namespace creation.
+Keep Android domains separate from the helper and retain the checks
+inside init, since policy can change after preflight.
+
+The fragment supplies no production launcher transition, file labelling,
+device access or guest query transport. The helper is a development
+input and is absent from the session RPM. Do not install the fragment
+or relabel the original Android filesystem.
 
 On a development PC, supply a private copy of a Fedora targeted version
 35 binary policy. The test uses checkpolicy and secilc with MLS enabled.
 The optional diskless ARM64 VM loads a separate fixture policy into the
 test kernel and runs static probes under the expected process labels.
-It also checks that an unlabelled executable is refused. The fixture
+It exercises the real query executable and repeats the boot with a
+missing transition permission and an excess cross-service permission.
+Both variants must stop before either service probe runs. The fixture
 rules in `tests/session/hosted-vm.cil` apply only to that VM. The probes
 check kernel transitions without starting Android services.
 
 ```sh
 bash tests/session/hosted-fedora.sh "$FEDORA_POLICY"
 aarch64-linux-gnu-g++ -std=c++20 -O2 -static tests/session/hosted-vm.cpp -o "$WORK/probe"
+aarch64-linux-gnu-g++ -std=c++20 -O2 -static boot/session/policy-query.cpp -o "$WORK/query"
 bash tests/session/hosted-fedora.sh "$FEDORA_POLICY" --vm \
-  "$KERNEL/Image" "$GEN_INIT_CPIO" "$WORK/probe"
+  "$KERNEL/Image" "$GEN_INIT_CPIO" "$WORK/probe" "$WORK/query"
 ```
 
 Use the offline policy checker on the development PC. Supply the binary

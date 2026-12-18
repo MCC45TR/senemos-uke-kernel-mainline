@@ -3,6 +3,7 @@
 
 #include "binder.hpp"
 #include "boot-files.hpp"
+#include "policy-launch.hpp"
 #include "rom-source.hpp"
 #include <grp.h>
 #include <linux/sched.h>
@@ -27,10 +28,11 @@ struct IdRange {
     }
 };
 
+namespace detail {
 // Single-threaded broker only. Consume a freshly verified detached tree.
 // The child runs only trusted bootstrap code until the owner explicitly
 // executes the separately authorized hosted product.
-class Guest final {
+class GuestNamespace {
     frames::Fd process;
     static void writeMap(const std::string& file, const std::string& line) {
         frames::Fd fd(open(file.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW));
@@ -50,10 +52,10 @@ class Guest final {
         detail::checked(send(gate, "A", 1, MSG_NOSIGNAL) == 1, "confirm Android parent");
     }
 public:
-    Guest() = default;
-    Guest(const Guest&) = delete;
-    Guest& operator=(const Guest&) = delete;
-    ~Guest() { stop(); }
+    GuestNamespace() = default;
+    GuestNamespace(const GuestNamespace&) = delete;
+    GuestNamespace& operator=(const GuestNamespace&) = delete;
+    ~GuestNamespace() { stop(); }
     int pidfd() const { return process.value; }
     void stop() {
         if (process.value < 0) return;
@@ -63,6 +65,7 @@ public:
         process.reset();
     }
 
+    // Low-level namespace setup, also used for service-free diagnostics.
     template<class Bootstrap>
     void start(frames::Fd tree, IdRange users, IdRange groups, Bootstrap bootstrap) {
         if (process.value >= 0 || tree.value < 0 || getuid() || geteuid())
@@ -109,6 +112,21 @@ public:
             stop();
             throw;
         }
+    }
+};
+} // namespace detail
+
+class Guest final : private detail::GuestNamespace {
+public:
+    using GuestNamespace::pidfd;
+    using GuestNamespace::stop;
+
+    template<class Bootstrap>
+    void start(frames::Fd tree, IdRange users, IdRange groups, Bootstrap bootstrap) {
+        if (pidfd() >= 0 || tree.value < 0 || getuid() || geteuid() ||
+            !hosted::policyPreflight())
+            throw std::runtime_error("hosted Android policy preflight failed");
+        GuestNamespace::start(std::move(tree), users, groups, std::move(bootstrap));
     }
 };
 

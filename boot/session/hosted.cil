@@ -1,6 +1,6 @@
 ; SPDX-License-Identifier: MIT
-; Offline transition fragment for a Fedora targeted host. No launcher,
-; file labelling, filesystem access or policy installation is provided.
+; Offline transition and preflight fragment for a Fedora targeted host.
+; No launcher, file labelling or policy installation is provided.
 (type uke_android_init_t)
 (type uke_android_apexd_t)
 (type uke_android_apexd_exec_t)
@@ -33,3 +33,24 @@
 (neverallow uke_android_bootstrap fixed_disk_device_t (blk_file (read write)))
 (neverallow uke_android_bootstrap init_t (process (transition ptrace)))
 (neverallow uke_android_bootstrap kernel_t (process (transition ptrace)))
+
+; Separate Fedora preflight process. No Android domain may enter it.
+(type uke_android_query_t)
+(type uke_android_query_exec_t)
+(roletype system_r uke_android_query_t)
+(roletype object_r uke_android_query_exec_t)
+(allow uke_android_query_t uke_android_query_exec_t (file (getattr read open map execute entrypoint)))
+(allow uke_android_query_t security_t (dir (search)))
+(allow uke_android_query_t security_t (filesystem (getattr)))
+(allow uke_android_query_t security_t (file (open read write)))
+(allow uke_android_query_t security_t (security (compute_av compute_create)))
+(allow uke_android_query_t sysfs_t (dir (search)))
+(allow uke_android_query_t proc_t (dir (search)))
+(allow uke_android_query_t proc_t (lnk_file (read)))
+(allow uke_android_query_t self (dir (search)))
+(allow uke_android_query_t self (file (read open)))
+(allow uke_android_query_t null_device_t (chr_file (open read write)))
+(neverallow uke_android_query_t security_t (security (load_policy setenforce setbool setsecparam setcheckreqprot read_policy)))
+(neverallow uke_android_query_t fixed_disk_device_t (blk_file (read write)))
+(neverallow uke_android_bootstrap uke_android_query_t (process (transition dyntransition ptrace)))
+(neverallow uke_android_bootstrap uke_android_query_exec_t (file (execute entrypoint)))

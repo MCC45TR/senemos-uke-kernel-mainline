@@ -75,7 +75,7 @@ struct LogOffer {
     _exit(126);
 }
 
-static void observe(rom::Guest& guest, int channel) {
+static void observe(rom::detail::GuestNamespace& guest, int channel) {
     using namespace std::chrono;
     frames::Fd log;
     LogOffer offer{};
@@ -186,8 +186,20 @@ static void linkerConfig() {
 
 enum class Probe { None, Mounts, Policy };
 static void isolate(frames::Fd tree, bool diagnostic, bool bootstrap, Probe probe = Probe::None) {
-    rom::Guest guest;
+    rom::detail::GuestNamespace guest;
     const rom::IdRange mapping{1000, 100000, 65535};
+    // This separate, policy-free VM may only run namespace diagnostics.
+    rom::Guest production;
+    frames::Fd copy(dup(tree.value));
+    check(copy.value >= 0, "copy guest tree");
+    try {
+        production.start(std::move(copy), mapping, mapping, [](int) { _exit(125); });
+        throw std::logic_error("production boot admitted without helper");
+    } catch (const std::runtime_error& error) {
+        check(!strcmp(error.what(), "hosted Android policy preflight failed") &&
+              production.pidfd() == -1, "production policy refusal");
+    }
+    dprintf(2, "PASS missing host query helper refused before guest clone\n");
     for (auto bad : {rom::IdRange{0, 100000, 65535}, {65534, 100000, 65535},
                      {100000, 100000, 65535}, {1000, 0, 65535}, {1000, 100000, 1024},
                      {1000, UINT32_MAX - 10, 65535}}) {
