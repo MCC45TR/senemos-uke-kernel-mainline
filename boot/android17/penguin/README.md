@@ -850,6 +850,46 @@ archive and checks the selector, init, fstab, module controls and child
 digest before publishing its signing inputs. These commands leave the
 installed boot image unchanged.
 
+### Prepare the provisioning serial port
+
+For the reviewed 7.3.9-4 PenguinOS Dev source tree, prepare this
+overlay before refreshing the ROM inputs. Use a private PC workspace,
+the signed Fedora ARM64 psmisc 23.7-9.fc45 RPM and the original
+Control RPM and key from the source tree. The tool checks the source
+and the package signatures. It extracts only fuser from psmisc.
+The capture and write profiles use the manual ACM entry point from
+Control. The dracut debug helper remains separate.
+
+```bash
+tools/build/prepare-penguin-provision.sh "$RPM_TOPDIR" "$PSMISC_RPM" "$OUTPUT"
+(cd "$OUTPUT" && sha256sum --strict -c SHA256SUMS)
+```
+
+Apply `provision.patch` in a private copy of the matching RPM tree
+and put the three source files in its SOURCES directory. The generated
+spec supplies `UKE_PROVISION_CONTROL_RPM` and `UKE_PROVISION_FUSER`
+only while assembling the boot profiles. Retain the original signed
+inputs and license information. Never flash an archive or an unlinked
+test image.
+
+For an offline check, use the extracted capture and write archives
+from the corresponding signed core. Export `SENEMOS_QEMU` and
+`SENEMOS_QEMU_SHA256` for the static ARM64 user emulator. For the
+diskless system test, also export `GEN_INIT_CPIO` and supply a
+development kernel that accepts an external initramfs.
+
+```bash
+tests/boot-dispatch/android17-penguin-provision-acm.sh \
+    --boot "$QEMU_SYSTEM_AARCH64" "$QEMU_SHA256" "$IMAGE" "$IMAGE_SHA256" \
+    "$OUTPUT" "$CONTROL_RPM" "$CAPTURE_CPIO_GZ" "$WRITE_CPIO_GZ"
+```
+
+The guest must refuse an unavailable Type-C port and skip the GPT
+service. Verify port ownership and the return path separately on
+the tablet before using a provisioning profile.
+
+### Verify the shared first stage
+
 On a PC with Rust and the RPM build tools, check the staged producer
 against the corresponding signed core report. This command needs the
 extracted signed modules and public certificate. It discards the boot

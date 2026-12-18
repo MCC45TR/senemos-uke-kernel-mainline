@@ -46,7 +46,7 @@ sha256sum "$file" >"$tmp/original"
 if "$stage" "$@" "$d" >/dev/null 2>&1; then exit 1; fi
 sha256sum -c --quiet "$tmp/original"
 gzip -dc "$file" |cpio --quiet -it |sort >"$tmp/paths"
-diff -u - "$tmp/paths" <<'PATHS'
+cat >"$tmp/expected" <<'PATHS'
 etc/uke-backup-pair
 etc/uke-backup-pair/local.key
 etc/uke-backup-pair/local.pem
@@ -63,6 +63,11 @@ usr/lib/systemd/system/uke-fedora-gadget.service.d/50-uke-boot-failure.conf
 usr/libexec/uke-fedora-acm
 usr/libexec/uke-fedora-source
 PATHS
+gzip -dc "$1" |cpio --quiet -it >"$tmp/base-paths"
+if grep -Fxq usr/bin/fuser "$tmp/base-paths";then
+    sed -i '\|^usr/bin/fuser$|d' "$tmp/expected"
+fi
+diff -u "$tmp/expected" "$tmp/paths"
 mkdir "$tmp/root"
 gzip -dc "$1" | (cd "$tmp/root" && cpio -idm --quiet --no-absolute-filenames -f dev/console)
 gzip -dc "$file" | (cd "$tmp/root" && cpio -idm --quiet --no-absolute-filenames)

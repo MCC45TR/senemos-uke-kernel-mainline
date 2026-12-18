@@ -49,7 +49,7 @@ for path in etc/initrd-release usr/bin/e2fsck usr/bin/udevadm usr/lib/systemd/sy
             usr/bin/uke-boot-status usr/bin/modprobe usr/bin/mount usr/libexec/uke-gpt-capture; do
     grep -Fxq "$path" "$work/base"
 done
-if grep -Eq '^(etc/uke-backup-pair|usr/libexec/uke-(gpt-write|fedora-source|fedora-acm)|usr/bin/(e2image|fuser)|usr/lib/systemd/system/uke-fedora-)' "$work/base"; then
+if grep -Eq '^(etc/uke-backup-pair|usr/libexec/uke-(gpt-write|fedora-source|fedora-acm)|usr/bin/e2image|usr/lib/systemd/system/uke-fedora-)' "$work/base"; then
     echo 'Expected the original capture-only profile' >&2
     exit 1
 fi
@@ -66,9 +66,18 @@ tree=$work/tree
 install -Dm755 "$work/acm" "$tree/usr/libexec/uke-fedora-acm"
 install -Dm755 "$3" "$tree/usr/libexec/uke-fedora-source"
 install -Dm755 "$5" "$tree/usr/bin/e2image"
-# Control checks the serial line for remaining local users before unbinding.
-install -Dm755 "${10}" "$tree/usr/bin/fuser"
-check_file "$tree/usr/bin/fuser" "${11}"
+# Older captures lack fuser. Reuse the verified executable in newer
+# captures without shadowing any first-member file in the private archive.
+programs=(usr/bin/e2image)
+if grep -Fxq usr/bin/fuser "$work/base";then
+    [[ $(grep -Fxc usr/bin/fuser "$work/base") == 1 ]]
+    gzip -dc "$1" |cpio --quiet -itv usr/bin/fuser |grep -E '^-rwxr-xr-x[[:space:]]' >/dev/null
+    gzip -dc "$1" |cpio --quiet -i --to-stdout usr/bin/fuser |cmp - "${10}"
+else
+    install -Dm755 "${10}" "$tree/usr/bin/fuser"
+    check_file "$tree/usr/bin/fuser" "${11}"
+    programs+=(usr/bin/fuser)
+fi
 check_file "$tree/usr/libexec/uke-fedora-source" "$4"
 check_file "$tree/usr/bin/e2image" "$6"
 install -Dm644 -t "$tree/usr/lib/systemd/system" "$here"/uke-fedora-backup.{target,service} \
@@ -85,7 +94,7 @@ install -m600 -t "$tree/etc/uke-backup-pair" "$device"/{local.key,local.pem,peer
 # All parent directories already exist in the reviewed first member.
 (
     cd "$tree"
-    find etc/uke-backup-pair usr/bin/{e2image,fuser} usr/libexec/uke-fedora-{acm,source} usr/lib/systemd/system/uke-fedora-* -print0 |
+    find etc/uke-backup-pair "${programs[@]}" usr/libexec/uke-fedora-{acm,source} usr/lib/systemd/system/uke-fedora-* -print0 |
         sort -z |cpio --quiet -o -0 -H newc --reproducible --owner=0:0 |gzip -n -9
 ) >"$work/private.gz"
 gzip -t "$work/private.gz"
