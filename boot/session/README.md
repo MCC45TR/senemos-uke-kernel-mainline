@@ -206,7 +206,7 @@ and optimizer rules to PenguinSystemUI.
 
 ### Preserving the boot sockets across first-stage init
 
-The hosted system/core patch installs three individual read-only mounts
+The hosted system/core patch installs four individual read-only mounts
 immediately after first-stage init creates its new `/dev` tmpfs. Mounts
 made on the previous `/dev` would be hidden. This hook requires an
 isolated runtime with its own root and private mount propagation. It
@@ -218,10 +218,11 @@ execute the physical device's init against Fedora's live devices.
    `uke::session::hosted::BootFiles::pin` from `boot-files.hpp` on an
    instance with this absolute directory path. Keep the instance alive
    through creation of the bootstrap child.
-2. Reserve descriptors 48 through 50 in that child. Call
+2. Reserve descriptors 48 through 51 in that child. Call
    `exportToChild()` before the bootstrap exec. These slots must be
    unused. The inherited O_PATH references identify, in order, the
-   Zygote listener, readiness listener and empty request file.
+   Zygote listener, readiness listener, empty request file and window
+   listener. All four must refer to distinct inodes.
 3. Inside the isolated user and mount namespaces, run
    `uke::session::hosted::prepareBootFiles(directory)` as PID 1 before
    detaching the old root. This reopens the sources in the new mount
@@ -229,11 +230,12 @@ execute the physical device's init against Fedora's live devices.
    references with detached, read-only, nosuid, nodev, noexec mounts.
 4. Remove all access to the host root and unrelated descriptors before
    executing the authenticated hosted first stage with the sole argument
-   `--uke-hosted`. Preserve the three slots across that exec. The hook
+   `--uke-hosted`. Preserve the four slots across that exec. The hook
    verifies all mounts, attaches them under `/dev/uke-host`, closes the
    slots and finally grants traversal to Android group 1000. Failure
    exits the hosted first stage with status 125. Discard the namespace
-   on any failed step. The per-launch windows socket is separate.
+   on any failed step. Keep the request and window mounts for the
+   lifetime of the selected ROM.
 
 ### Passing a window endpoint into a running guest
 
@@ -253,10 +255,7 @@ must remain outside the guest PID namespace.
    supervisor. Never take IDs or labels from an incoming connection.
    Keep this object for the ROM lifetime. Its request file will appear
    read-only at `/dev/uke-host/request` after first-stage setup.
-   Construct `WindowLaunch launch(signal)` for each authorization.
-   If `launch.path()` is empty, discard this launch. Each signal allows
-   one pending or active session. Bind the socket at `launch.path()`
-   read-only at `/dev/uke-host/windows`.
+   The corresponding listener appears at `/dev/uke-host/windows`.
    Limit guest access to system_server using the enclosing directory
    and enforcing policy. Keep the host runtime directory private.
 2. Before starting hosted PenguinOS, call `signal.prepareZygote()` once.
@@ -271,22 +270,29 @@ must remain outside the guest PID namespace.
    return indicates setup failure. Otherwise keep the signal and event
    loop alive through the single `onBoot(bool ready)` callback. The
    default deadline is 180 seconds. Init exit also ends the wait.
-   Unmount both sockets regardless of the result. Discard the runtime
+   The owner closes and unlinks the two boot listeners at completion.
+   Their inert mounts expire with the namespace. Discard the runtime
    on setup failure or a negative callback.
    Never retry against another process or fall back to a PID lookup.
-3. After a positive callback, call `launch.arm(androidUser, report)` on the
-   same GUI thread. Use the selected Android user number, independent of
+3. After a positive callback, construct `WindowLaunch launch(signal)`
+   for each authorization. If `launch.path()` is empty, discard this
+   launch. Each signal allows one pending or active session.
+   Call `launch.arm(androidUser, report)` on the same GUI thread.
+   Use the selected Android user number, independent of
    the Linux UID. A false return means setup failed. Otherwise keep the
    launch object alive.
 4. The local dialog names the ROM and Android user and asks permission
    for windows and pointer input during this session. Cancel is the default.
    The prompt expires after 25 seconds. Only explicit approval with the
    original login still active signals the guest. The listener then waits
-   up to 15 seconds. Delivery requires SO_PEERPIDFD and matching live pidfd
-   identities. The fixed frontend starts after the check. This permission
+   up to 15 seconds for a new connection and the exact 16-byte request
+   with no descriptors. Delivery requires SO_PEERPIDFD, matching live
+   pidfd identities and a fresh login check. The fixed frontend starts
+   after these checks. This permission
    grants no document access.
-5. Unmount the socket after setup failure or when `report(bool sent)`
-   runs. A true result means the host sent one anonymous endpoint.
+5. Keep the mounted listener across launches. Each accepted connection
+   belongs to a single attempt. A true result from `report(bool sent)`
+   means the host sent one anonymous endpoint.
    Wait for the guest grant before announcing application readiness.
    Call `launch.stop()` and discard the grant on failure or revocation.
    Both a pending transfer and a running session observe login loss
@@ -307,8 +313,10 @@ are responsibilities of the supervisor.
 
 For a different provider that obtains an independently authenticated
 system_server pidfd, use `signal.pinServer(serverPidfd)` without calling
-`prepareZygote()`. Require success before launch. The caller may close
-its original descriptor. Restarting either runtime requires a fresh
+`prepareZygote()`. Require success before launch. For this provider
+only, bind each `launch.path()` read-only at `/dev/uke-host/windows`
+and unmount it after setup failure or the delivery callback.
+The caller may close its original descriptor. Restarting either runtime requires a fresh
 signal, private mounts and process pin.
 
 On a PC with subordinate IDs and Qt 6 Widgets and D-Bus development
@@ -335,10 +343,11 @@ callback makes a nonblocking readiness connection. No data or descriptors
 are sent. This confirms that the observer can receive events. It does not
 establish user unlock or SystemUI readiness. The service ignores existing
 contents and waits for CLOSE_WRITE to handle an authorized request.
-One worker reads a 16-byte UKW3 record with the Android user number and
+One worker reads a 16-byte UKW4 record with the Android user number and
 a fresh serial. The handler checks the unlocked foreground user and
-subscribes to lock events before connecting. It requires an identical
-record on the private socket and rejects a profile change during setup.
+subscribes to lock events before connecting. It sends the record back
+on the private socket, requires the same record with the endpoint in
+reply and rejects a profile change during setup.
 The serial correlates the two records. Authentication still requires
 the private mounts, the checked peer and the trusted host supervisor.
 
@@ -360,7 +369,7 @@ The host ROM supervisor must integrate the local authorization UI.
 
 #### Closing an application window
 
-Use matching UKW3 revisions on both sides. The login owner retains
+Use matching UKW4 revisions on both sides. The login owner retains
 the verified handoff connection for close decisions. Only the separate
 presentation endpoint crosses Binder into SystemUI. Decisions use
 16-byte little-endian UKD1 messages with a verb, a strictly increasing
@@ -620,8 +629,9 @@ tests/session/window-vm.sh "$NEW_GRAPHICS_DIR" "$GEN_INIT_CPIO" \
 
 The second test starts two ART processes with different UIDs on a private
 Binder driver. The system worker runs in a nested PID namespace and
-receives a matching request and socket from the test init. Its endpoint
-then crosses Binder. A test context object supplies the service Messenger.
+receives two requests from the test init on the same listener. The
+first worker exits and both channels close before the second endpoint
+crosses Binder. A test context object supplies the service Messenger.
 Both tests run the production manager with simulated system-service
 callbacks and binding, including a user switch during setup. The binding
 fixture stays in the private test DEX.

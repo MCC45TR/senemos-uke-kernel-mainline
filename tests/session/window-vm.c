@@ -38,26 +38,30 @@ static void setup_channel(void) {
     host = pair[0];
     endpoint = pair[1];
     int file = open(request, O_CREAT | O_EXCL | O_WRONLY, 0644);
-    uint32_t old[4] = {0x33574b55, 0, 16, 0};
+    uint32_t old[4] = {0x34574b55, 0, 16, 0};
     if (file < 0 || fchmod(file, 0644) || write(file, old, sizeof old) != sizeof old ||
             close(file)) fail("window request");
 }
 
-static void signal_client(void) {
-    uint32_t ticket[4] = {0x33574b55, 0, 17, 0};
+static void signal_client(unsigned attempt) {
+    uint32_t ticket[4] = {0x34574b55, 0, 16 + attempt, 0};
     int file = open(request, O_WRONLY | O_TRUNC);
     if (file < 0 || write(file, ticket, sizeof ticket) != sizeof ticket || close(file))
         fail("window signal");
 }
 
-static void transfer(pid_t client) {
+static int first = -1, first_control = -1;
+static void transfer(pid_t client, unsigned attempt) {
     int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
     if (fd < 0) return;
     struct ucred peer;
     socklen_t size = sizeof peer;
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
             peer.uid != 1000 || peer.pid != client) fail("wrong window recipient");
-    uint32_t ticket[4] = {0x33574b55, 0, 17, 0};
+    uint32_t ticket[4] = {0x34574b55, 0, 16 + attempt, 0};
+    uint32_t echo[4];
+    if (recv(fd, echo, sizeof echo, MSG_TRUNC) != sizeof echo ||
+            memcmp(echo, ticket, sizeof ticket)) fail("window request echo");
     struct iovec data = {ticket, sizeof ticket};
     union { struct cmsghdr header; char bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
     struct msghdr message = {.msg_iov = &data, .msg_iovlen = 1,
@@ -66,10 +70,21 @@ static void transfer(pid_t client) {
     header->cmsg_level = SOL_SOCKET;
     header->cmsg_type = SCM_RIGHTS;
     header->cmsg_len = CMSG_LEN(sizeof(int));
-    memcpy(CMSG_DATA(header), &endpoint, sizeof endpoint);
+    int offer = endpoint;
+    if (attempt == 1) {
+        int pair[2];
+        if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) fail("first endpoint");
+        first = pair[0];
+        offer = pair[1];
+    }
+    memcpy(CMSG_DATA(header), &offer, sizeof offer);
     if (sendmsg(fd, &message, MSG_NOSIGNAL) != sizeof ticket) fail("window ticket");
+    close(offer);
+    if (attempt == 1) {
+        first_control = fd;
+        return;
+    }
     decisions = fd;
-    close(endpoint);
     close(listener);
     listener = -1;
 }
@@ -147,13 +162,20 @@ int main(void) {
             close(ready[1]);
             close(host);
         }
-        if (client > 0 && !notified && read(ready[0], line, 1) == 1) {
-            if (line[0] != 2) fail("window worker");
-            close(ready[0]);
-            signal_client();
-            notified = 1;
+        if (client > 0 && notified < 2 && read(ready[0], line, 1) == 1) {
+            if (line[0] != 2 + notified) fail("window worker");
+            if (notified) {
+                if (recv(first, line, 1, MSG_DONTWAIT | MSG_TRUNC) != 1 || line[0] != 1 ||
+                        recv(first, line, 1, MSG_DONTWAIT) != 0 ||
+                        recv(first_control, line, 1, MSG_DONTWAIT) != 0) fail("first grant teardown");
+                close(first);
+                close(first_control);
+                first_control = -1;
+                close(ready[0]);
+            }
+            signal_client(++notified);
         }
-        if (notified && listener >= 0) transfer(client);
+        if (notified && listener >= 0 && first_control < 0) transfer(client, notified);
         if (decisions >= 0) respond();
         pid_t result = waitpid(-1, &status, WNOHANG);
         if (result < 0) fail("waitpid");

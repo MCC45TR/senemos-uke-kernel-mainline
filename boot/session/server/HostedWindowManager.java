@@ -81,7 +81,7 @@ public final class HostedWindowManager extends SystemService {
     }
 
     // Invoke only from a dedicated worker after ROM, user and input consent.
-    // The one-shot mount must already belong to the selected host login.
+    // The private socket mount must already belong to the selected host login.
     AutoCloseable openFromHost(Context profile, UserHandle user, Handler worker,
             IBinder lifetime, HostedWindowGrant.Listener listener, byte[] ticket, long epoch,
             HostedWindowDecisions decisions) throws IOException {

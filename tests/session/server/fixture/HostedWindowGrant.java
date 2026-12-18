@@ -14,8 +14,8 @@ final class HostedWindowGrant implements AutoCloseable {
     static AutoCloseable watch(Context profile, Runnable revoke) {
         return () -> stopped.countDown();
     }
-    static final java.util.concurrent.CountDownLatch opened = new java.util.concurrent.CountDownLatch(1);
-    static final java.util.concurrent.CountDownLatch stopped = new java.util.concurrent.CountDownLatch(1);
+    static volatile java.util.concurrent.CountDownLatch opened = new java.util.concurrent.CountDownLatch(1);
+    static volatile java.util.concurrent.CountDownLatch stopped = new java.util.concurrent.CountDownLatch(1);
     static Handler handler;
     interface Listener {
         void connected();

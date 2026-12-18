@@ -19,10 +19,10 @@
 namespace uke::session {
 
 struct WindowTicket {
-    uint32_t magic = 0x33574b55; // UKW3
+    uint32_t magic = 0x34574b55; // UKW4
     int32_t androidUser = -1;
     uint64_t serial = 0;
-    bool valid() const { return magic == 0x33574b55 && androidUser >= 0 && serial; }
+    bool valid() const { return magic == 0x34574b55 && androidUser >= 0 && serial; }
     bool descriptor() const { return true; }
 };
 static_assert(sizeof(WindowTicket) == 16);
@@ -76,7 +76,7 @@ class WindowSignal final : public QObject {
     const QString rom;
     const MappedSystem system;
     frames::Fd server;
-    frames::Fd registration, readiness, init;
+    frames::Fd registration, readiness, windows, init;
     QSocketNotifier boot{QSocketNotifier::Read}, died{QSocketNotifier::Read};
     QTimer timeout;
     std::function<void(bool)> bootResult;
@@ -111,15 +111,17 @@ public:
     }
     QString path() const { return directory.filePath("request"); }
 
-    // Bind only the two individual sockets, never the private directory.
+    // Mount the individual sockets, never the private directory.
     QString prepareZygote() {
-        if (thread() != QThread::currentThread() || hosted || server.value >= 0 ||
+        if (thread() != QThread::currentThread() || hosted || owner || server.value >= 0 ||
                 system.uid == getuid() || system.gid == getgid()) return {};
         hosted = true;
         const auto path = directory.filePath("zygote");
         if (!listenAt(path, 0600, registration) ||
-                !listenAt(directory.filePath("ready"), 0622, readiness)) {
+                !listenAt(directory.filePath("ready"), 0622, readiness) ||
+                !listenAt(directory.filePath("windows"), 0622, windows)) {
             registration.reset();
+            readiness.reset();
             return {};
         }
         return path;
@@ -173,6 +175,7 @@ private:
         const bool ok = timely && removedReady && removedZygote && pinFromZygote(init.value);
         readiness.reset();
         registration.reset();
+        if (!ok) windows.reset();
         init.reset();
         auto report = std::exchange(bootResult, {});
         report(ok);
@@ -223,6 +226,7 @@ public:
 
 private:
     friend class WindowLaunch;
+    friend class WindowHandoff;
     bool publish(const WindowTicket& ticket) const {
         if (!ticket.valid()) return false;
         frames::Fd file(open(QFile::encodeName(path()).constData(),
@@ -235,46 +239,75 @@ private:
     }
 };
 
-// Mount only the socket into the selected guest. The owner must obtain
-// the system_server pidfd and mapped UID independently of this socket.
+// Each attempt consumes one connection. Only the listening socket
+// survives between launches of the same first-stage hosted runtime.
 class WindowHandoff final {
-    QTemporaryDir directory;
-    frames::Fd listener;
+    std::optional<QTemporaryDir> directory;
+    QString name;
+    frames::Fd listener, accepted;
 
 public:
-    WindowHandoff() : directory(qEnvironmentVariable("XDG_RUNTIME_DIR") + "/uke-XXXXXX"),
-            listener(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0)) {
+    explicit WindowHandoff(WindowSignal* signal = nullptr) {
+        if (signal && signal->hosted) {
+            if (!signal->system.matches(signal->server.value)) return;
+            listener.reset(fcntl(signal->windows.value, F_DUPFD_CLOEXEC, 3));
+            if (listener.value >= 0) name = signal->directory.filePath("windows");
+            return;
+        }
+        // Independent runtimes with a supervisor-provided process pin.
+        directory.emplace(qEnvironmentVariable("XDG_RUNTIME_DIR") + "/uke-XXXXXX");
         struct stat parent{};
-        if (listener.value < 0 || !getuid() || getuid() != geteuid() || getgid() != getegid() ||
-                !directory.isValid() || !directory.path().startsWith('/') ||
-                lstat(QFile::encodeName(directory.path()).constData(), &parent) ||
+        if (!getuid() || getuid() != geteuid() || getgid() != getegid() ||
+                !directory->isValid() || !directory->path().startsWith('/') ||
+                lstat(QFile::encodeName(directory->path()).constData(), &parent) ||
                 !S_ISDIR(parent.st_mode) || parent.st_uid != getuid() || (parent.st_mode & 0777) != 0700)
             throw std::runtime_error("no private window handoff directory");
-        const auto name = QFile::encodeName(path());
-        sockaddr_un address{};
-        address.sun_family = AF_UNIX;
-        if (size_t(name.size()) >= sizeof(address.sun_path))
-            throw std::runtime_error("window socket path too long");
-        memcpy(address.sun_path, name.constData(), name.size() + 1);
-        // The mapped system UID can connect through the guest-only mount.
-        // The 0700 host directory is never mounted or shared.
-        if (bind(listener.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)) ||
-                chmod(address.sun_path, 0622) || listen(listener.value, 1))
+        name = directory->filePath("windows");
+        if (!WindowSignal::listenAt(name, 0622, listener))
             throw std::runtime_error("cannot prepare window handoff");
     }
 
-    QString path() const { return directory.filePath("windows"); }
+    QString path() const { return name; }
     int descriptor() const { return listener.value; }
+    int peer() const { return accepted.value; }
+    bool acceptPeer(const WindowSignal& source) {
+        return acceptPeer(source.system, source.server.value);
+    }
+    frames::Fd takePeer(const WindowSignal& source, const WindowTicket& ticket) {
+        return takePeer(source.system, source.server.value, ticket);
+    }
 
-    // Call once on readability, after authorization. Failure burns the
-    // rendezvous as well. Never retry a transfer to a different process.
-    bool deliver(Launcher& launcher, MappedSystem system, int serverPidfd, const WindowTicket& ticket,
-                 WindowDecisions& decisions) {
+    bool acceptPeer(MappedSystem system, int serverPidfd) {
         if (listener.value < 0) return false;
         frames::Fd connection(accept4(listener.value, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
         listener.reset();
-        if (!QFile::remove(path()) || connection.value < 0 || !ticket.valid() ||
+        if ((directory && !QFile::remove(name)) || connection.value < 0 ||
                 !system.peerMatches(connection.value, serverPidfd)) return false;
+        accepted.reset(std::exchange(connection.value, -1));
+        return true;
+    }
+
+    // Require the current ticket before transferring any descriptor.
+    // A delayed connection from an expired request can never claim it.
+    frames::Fd takePeer(MappedSystem system, int serverPidfd, const WindowTicket& ticket) {
+        frames::Fd connection(std::exchange(accepted.value, -1)), extra;
+        struct Request : WindowTicket {
+            bool descriptor() const { return false; }
+        } request{};
+        static_assert(sizeof(Request) == sizeof(WindowTicket));
+        if (!ticket.valid() || !system.peerMatches(connection.value, serverPidfd) ||
+                !frames::receive(connection.value, request, extra) ||
+                request.androidUser != ticket.androidUser || request.serial != ticket.serial)
+            return frames::Fd{};
+        return connection;
+    }
+
+    // Call once on readability, after authorization. Failure burns the
+    // rendezvous as well. Never retry a transfer to a different process.
+    bool deliver(Launcher& launcher, const WindowSignal& source, const WindowTicket& ticket,
+                 WindowDecisions& decisions) {
+        auto connection = takePeer(source, ticket);
+        if (connection.value < 0) return false;
         auto endpoint = launcher.start(Launcher::Mode::windows);
         if (decisions.attach(connection.value) && frames::sendPacket(connection.value, ticket, endpoint.value))
             return true;
@@ -310,9 +343,14 @@ class WindowLaunch final : public QObject {
     }
 
     bool ready() const {
-        if (!handoff || !source || !source->system.matches(pinned.value)) return false;
+        if (!handoff || handoff->descriptor() < 0 || !source ||
+                !source->system.matches(pinned.value)) return false;
         pollfd watch{handoff->descriptor(), POLLIN, 0};
-        return poll(&watch, 1, 0) == 0;
+        const int events = poll(&watch, 1, 0);
+        if (events > 0) {
+            frames::Fd stale(accept4(watch.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
+        }
+        return events == 0;
     }
 
     void approve() {
@@ -329,10 +367,12 @@ class WindowLaunch final : public QObject {
     void finish(bool readable) {
         input.setEnabled(false);
         dismiss();
+        const bool timely = readable && handoff && completed && source && seat.current() &&
+                            deadline.remainingTime() > 0;
         deadline.stop();
         bool sent = false;
-        if (readable && handoff && completed && source) {
-            try { sent = handoff->deliver(launcher, source->system, pinned.value, ticket, decisions); }
+        if (timely) {
+            try { sent = handoff->deliver(launcher, *source, ticket, decisions); }
             catch (const std::exception&) { sent = false; }
         }
         if (!sent) {
@@ -351,14 +391,24 @@ class WindowLaunch final : public QObject {
 public:
     explicit WindowLaunch(WindowSignal& signal) {
         if (signal.thread() != thread() || signal.owner) return;
-        handoff.emplace();
+        handoff.emplace(&signal);
+        if (handoff->descriptor() < 0) {
+            handoff.reset();
+            return;
+        }
         source = &signal;
         signal.owner = this;
         connect(&signal, &QObject::destroyed, this, &WindowLaunch::stop);
         deadline.setSingleShot(true);
         deadline.setTimerType(Qt::PreciseTimer);
         connect(&input, &QSocketNotifier::activated, this, [this] {
-            if (completed && !prompt) finish(deadline.remainingTime() > 0);
+            if (!completed || prompt || !handoff) return;
+            if (!source || deadline.remainingTime() <= 0) return stop();
+            if (handoff->peer() >= 0) return finish(true);
+            input.setEnabled(false);
+            if (!handoff->acceptPeer(*source)) return stop();
+            input.setSocket(handoff->peer());
+            input.setEnabled(true);
         });
         connect(&exited, &QSocketNotifier::activated, this, &WindowLaunch::stop);
         connect(&deadline, &QTimer::timeout, this, &WindowLaunch::stop);
@@ -369,7 +419,7 @@ public:
     QString path() const { return handoff ? handoff->path() : QString{}; }
 
     // Call on the login owner's GUI thread. False means no callback was
-    // registered. Unmount and discard a failed launch.
+    // registered. Discard a failed launch.
     bool arm(int32_t androidUser, std::function<void(bool)> result) {
         if (!handoff || completed || !result || !source || androidUser < 0 ||
                 !qobject_cast<QApplication*>(QCoreApplication::instance()) ||

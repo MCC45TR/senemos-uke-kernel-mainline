@@ -134,7 +134,7 @@ public final class WindowLifecycle implements HostedWindowGrant.Listener {
                 ticket[0] = 'U';
                 ticket[1] = 'K';
                 ticket[2] = 'W';
-                ticket[3] = '3';
+                ticket[3] = '4';
                 ticket[8] = 1;
                 HostedWindowSocket.receive(ticket, null).close();
                 throw new AssertionError("Accepted invalid ticket");
@@ -224,8 +224,23 @@ public final class WindowLifecycle implements HostedWindowGrant.Listener {
         check(!HostedWindowGrant.opened.await(200, java.util.concurrent.TimeUnit.MILLISECONDS));
         try (ParcelFileDescriptor ready = ParcelFileDescriptor.adoptFd(fd)) {
             check(Os.write(ready.getFileDescriptor(), new byte[]{2}, 0, 1) == 1);
+            check(HostedWindowGrant.opened.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            var first = HostedWindowGrant.last;
+            Handler worker = HostedWindowGrant.handler;
+            try (var copy = first.duplicate()) {
+                check(Os.write(copy.getFileDescriptor(), new byte[]{1}, 0, 1) == 1);
+            }
+            check(worker.post(first::close));
+            worker.getLooper().getThread().join(3000);
+            check(first.closed && !worker.getLooper().getThread().isAlive() &&
+                    HostedWindowGrant.stopped.getCount() == 0);
+            HostedWindowGrant.opened = new java.util.concurrent.CountDownLatch(1);
+            HostedWindowGrant.stopped = new java.util.concurrent.CountDownLatch(1);
+            check(Os.write(ready.getFileDescriptor(), new byte[]{3}, 0, 1) == 1);
+            check(HostedWindowGrant.opened.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            check(HostedWindowGrant.last != first && HostedWindowGrant.handler != worker);
+            System.err.println("PASS second ART grant on the same observer after worker teardown");
         }
-        check(HostedWindowGrant.opened.await(15, java.util.concurrent.TimeUnit.SECONDS));
         return HostedWindowGrant.last.duplicate();
     }
 

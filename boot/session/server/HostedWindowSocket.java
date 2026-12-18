@@ -30,6 +30,9 @@ final class HostedWindowSocket {
                 if (peer == null || peer.getPid() != 0 || peer.getUid() != 0 || peer.getGid() != 0)
                     throw new IOException("Unexpected window host");
                 channel.setSoTimeout(5000);
+                // The listener survives individual sessions. Identify this
+                // request before Fedora releases any presentation endpoint.
+                channel.getOutputStream().write(request);
                 byte[] packet = new byte[17]; // leave room to detect oversized tickets
                 int length = channel.getInputStream().read(packet);
                 rights = channel.getAncillaryFileDescriptors();

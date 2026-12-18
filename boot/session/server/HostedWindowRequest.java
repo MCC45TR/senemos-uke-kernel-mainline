@@ -134,7 +134,7 @@ final class HostedWindowRequest extends FileObserver {
                 ByteBuffer data = ByteBuffer.wrap(ticket).order(ByteOrder.LITTLE_ENDIAN);
                 int magic = data.getInt(), id = data.getInt();
                 long serial = data.getLong();
-                if (magic != 0x33574b55 || id < 0 || serial == 0 || serial == previous)
+                if (magic != 0x34574b55 || id < 0 || serial == 0 || serial == previous)
                     throw new IOException("Unexpected window request");
                 previous = serial;
                 UserHandle user = UserHandle.of(id);

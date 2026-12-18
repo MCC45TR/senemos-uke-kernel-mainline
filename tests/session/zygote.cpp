@@ -36,6 +36,28 @@ static void specialize(char mode, int writeEnd) {
     }
     CHECK(write(writeEnd, "R", 1) == 1);
     if (mode == 'D') _exit(0);
+    if (mode == 'Y' || mode == 'E') {
+        for (unsigned char i = 1; i <= 2; ++i) {
+            unsigned char start;
+            CHECK(read(STDIN_FILENO, &start, 1) == 1 && start == i);
+            frames::Fd request(open("/dev/uke-host/request", O_RDONLY | O_CLOEXEC));
+            WindowTicket ticket, reply;
+            CHECK(read(request.value, &ticket, sizeof(ticket)) == sizeof(ticket) &&
+                  ticket.valid() && ticket.serial == i && !ticket.androidUser);
+            frames::Fd client(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0)), endpoint;
+            sockaddr_un address{};
+            address.sun_family = AF_UNIX;
+            strcpy(address.sun_path, "/dev/uke-host/windows");
+            CHECK(!connect(client.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)) &&
+                  send(client.value, &ticket, sizeof(ticket), MSG_NOSIGNAL) == sizeof(ticket));
+            pollfd wake{client.value, POLLIN, 0};
+            CHECK(poll(&wake, 1, 3000) == 1 && frames::receive(client.value, reply, endpoint) &&
+                  !memcmp(&ticket, &reply, sizeof(ticket)) && write(endpoint.value, &i, 1) == 1);
+            endpoint.reset();
+            client.reset();
+            CHECK(dprintf(STDOUT_FILENO, "RELEASED %u\n", unsigned(i)) > 0);
+        }
+    }
     for (;;) pause();
 }
 
@@ -63,7 +85,7 @@ static pid_t spawn(char mode) {
     return child;
 }
 
-// Enter the isolated Bionic PID 1 before attaching the three mount FDs.
+// Enter the isolated Bionic PID 1 before attaching the four mount FDs.
 static void androidInit(char** android, int notify) {
     CHECK(android && !fcntl(notify, F_SETFD, 0));
     const auto fd = QByteArray::number(notify);
@@ -91,7 +113,7 @@ static void androidInit(char** android, int notify) {
     CHECK(!chroot(".") && !chdir("/"));
     frames::Fd init(pidfd_open(getpid(), 0));
     CHECK(init.value >= 0 &&
-          frames::sendPacket(notify, WindowTicket{0x33574b55, 0, 1}, init.value));
+          frames::sendPacket(notify, WindowTicket{0x34574b55, 0, 1}, init.value));
     execl("/qemu", "/qemu", "/zygote-test", fd.constData(), nullptr);
     _exit(126);
 }
@@ -101,8 +123,10 @@ static int guest(int control, char mode, char** android) {
     CHECK(!mount("tmpfs", "/dev", "tmpfs", MS_NODEV | MS_NOSUID | MS_NOEXEC, "size=64m,mode=0755"));
     umask(0022);
     if (mode == 'A') androidInit(android, control);
-    if (mode == 'M' || mode == 'P' || mode == 'H' || mode == 'O') {
+    if (mode == 'M' || mode == 'P' || mode == 'H' || mode == 'O' || mode == 'L' || mode == 'C') {
         if (mode == 'M') CHECK(!close(hosted::first + 2));
+        if (mode == 'L') CHECK(!close(hosted::first + 3));
+        if (mode == 'C') CHECK(dup2(hosted::first + 1, hosted::first + 3) == hosted::first + 3);
         if (mode == 'P') CHECK(dup2(hosted::first + 1, hosted::first) == hosted::first);
         if (mode == 'O') CHECK(!mkdir("/dev/uke-host", 0700));
         CHECK(!hosted::attachBootFiles());
@@ -137,10 +161,46 @@ static int guest(int control, char mode, char** android) {
     CHECK(read(sent[0], &byte, 1) == 1 && byte == 'Z');
     frames::Fd init(pidfd_open(getpid(), 0));
     CHECK(init.value >= 0 &&
-          frames::sendPacket(control, WindowTicket{0x33574b55, 0, 1}, init.value));
+          frames::sendPacket(control, WindowTicket{0x34574b55, 0, 1}, init.value));
     // Exiting PID 1 reaps the entire private PID namespace.
     CHECK(read(control, &byte, 1) == 1 && byte == 'Q');
     return 0;
+}
+
+// Supply two test tickets in place of the GUI. Exercise the actual
+// authenticated listener with a native peer without changing mounts or PID.
+static void renew(WindowSignal& runtime, QProcess& ns) {
+    struct stat previous{};
+    for (unsigned char i = 1; i <= 2; ++i) {
+        WindowHandoff handoff(&runtime);
+        struct stat current{};
+        CHECK(handoff.descriptor() >= 0 && !fstat(handoff.descriptor(), &current));
+        CHECK(i == 1 || (current.st_dev == previous.st_dev && current.st_ino == previous.st_ino));
+        previous = current;
+        WindowTicket ticket{0x34574b55, 0, i};
+        QFile request(runtime.path());
+        CHECK(request.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+              request.write(reinterpret_cast<const char*>(&ticket), sizeof(ticket)) == sizeof(ticket));
+        request.close();
+        CHECK(ns.write(reinterpret_cast<const char*>(&i), 1) == 1 && ns.waitForBytesWritten(2000));
+        pollfd wake{handoff.descriptor(), POLLIN, 0};
+        CHECK(poll(&wake, 1, 5000) == 1 && handoff.acceptPeer(runtime));
+        wake = {handoff.peer(), POLLIN, 0};
+        CHECK(poll(&wake, 1, 5000) == 1);
+        auto channel = handoff.takePeer(runtime, ticket);
+        CHECK(channel.value >= 0 && handoff.takePeer(runtime, ticket).value < 0);
+        int sockets[2];
+        CHECK(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets));
+        frames::Fd host(sockets[0]), offered(sockets[1]);
+        CHECK(frames::sendPacket(channel.value, ticket, offered.value));
+        offered.reset();
+        wake = {host.value, POLLIN, 0};
+        unsigned char reply;
+        CHECK(poll(&wake, 1, 5000) == 1 && read(host.value, &reply, 1) == 1 && reply == i);
+        CHECK((ns.canReadLine() || ns.waitForReadyRead(5000)) &&
+              ns.readLine() == "RELEASED " + QByteArray::number(i) + "\n");
+        CHECK(poll(&wake, 1, 1000) == 1 && read(host.value, &reply, 1) == 0);
+    }
 }
 
 int main(int argc, char** argv) {
@@ -164,13 +224,14 @@ int main(int argc, char** argv) {
     CHECK((argc == 3 || argc == 6) && getuid() && getgid());
     const MappedSystem mapping{QByteArray(argv[1]).toUInt(), QByteArray(argv[2]).toUInt()};
     CHECK(mapping.valid() && mapping.uid != getuid() && mapping.gid != getgid());
-    const std::string badMounts = "BMPHO";
+    const std::string badMounts = "BMPHOLC";
     for (char mode : badMounts + (argc == 6 ? "IUGFSDWRTXYEA" : "IUGFSDWRTXYE")) {
         WindowSignal runtime(QStringLiteral("PenguinOS-17"), mapping);
         const QString path = runtime.prepareZygote();
         const QString readyPath = runtime.readyPath();
         CHECK(!path.isEmpty() && !readyPath.isEmpty() && runtime.prepareZygote().isEmpty());
         const auto directory = QFileInfo(path).absolutePath();
+        CHECK(WindowHandoff(&runtime).descriptor() < 0);
         hosted::BootFiles pins;
         CHECK(pins.pin(QFile::encodeName(directory)) && !pins.pin(QFile::encodeName(directory)));
         if (mode == 'B') {
@@ -229,6 +290,7 @@ int main(int argc, char** argv) {
         if (mode == 'T') CHECK(elapsed.elapsed() >= 145);
         CHECK(!QFile::exists(path) && !QFile::exists(readyPath) && !runtime.waitForBoot(init.value, report) &&
               !runtime.pinServer(init.value) && runtime.prepareZygote().isEmpty());
+        if (mode == 'Y' || mode == 'E') renew(runtime, ns);
         if (mode != 'X') CHECK(write(host.value, "Q", 1) == 1);
         CHECK((ns.state() == QProcess::NotRunning || ns.waitForFinished(4000)) &&
               ns.exitStatus() == QProcess::NormalExit && ns.exitCode() == 0);
@@ -240,7 +302,9 @@ int main(int argc, char** argv) {
     std::puts("PASS Zygote child across PID and user namespaces, wrong init, UID, GID, sibling, exit and reuse");
     std::puts("PASS child pin sent before and after Android credential change");
     std::puts("PASS wrong ready peer, missing Zygote, boot timeout and init loss");
-    std::puts("PASS three pinned, restricted guest mounts after exec and fresh /dev");
+    std::puts("PASS four pinned, restricted guest mounts after exec and fresh /dev");
     std::puts("PASS substitute inode, missing handle, wrong role, unprotected FD and occupied target rejected");
+    std::puts("PASS missing window listener and duplicate readiness socket rejected");
     if (argc == 6) std::puts("PASS ARM64 Bionic PID 1 mounts, Zygote parent and Android 17 ART readiness");
+    std::puts("PASS two native grants, separate endpoints, EOF and reuse of the same mounted listener");
 }

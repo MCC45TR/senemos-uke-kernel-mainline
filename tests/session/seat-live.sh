@@ -63,6 +63,8 @@ grep -qF 'PASS launched Wayland frontend' "$tmp/launch.log"
 grep -qF 'PASS local consent before guest signal, revocation and fresh seat check' "$tmp/launch.log"
 grep -qF 'PASS immutable ROM and server pin, exclusive launch and clean retry' "$tmp/launch.log"
 grep -qF 'PASS server exit revoked live windows despite retained channels' "$tmp/launch.log"
+grep -qF 'PASS lock between authenticated connection and ticket echo' "$tmp/launch.log"
+grep -qF 'PASS stale, malformed and descriptor-bearing window requests rejected' "$tmp/launch.log"
 grep -qF 'PASS Qt window close, safe default, cancellation, withdrawal and logout' "$tmp/launch.log"
 if [[ -n $canvas ]]; then
     grep -qF 'PASS standalone frontend and ARM64 Canvas on both outputs' "$tmp/launch.log"

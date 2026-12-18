@@ -14,10 +14,12 @@
 namespace uke::session::hosted {
 
 // Private exec contract between the namespace launcher and hosted init.
-// The three mount FDs cover individual inodes, never a host directory.
-inline constexpr int first = 48, count = 3;
-inline constexpr const char* names[count] = {"zygote", "ready", "request"};
-inline constexpr mode_t modes[count] = {S_IFSOCK | 0600, S_IFSOCK | 0622, S_IFREG | 0644};
+// The mount FDs cover individual inodes, never a host directory.
+inline constexpr int first = 48, count = 4;
+inline constexpr const char* names[count] = {"zygote", "ready", "request", "windows"};
+inline constexpr mode_t modes[count] = {
+    S_IFSOCK | 0600, S_IFSOCK | 0622, S_IFREG | 0644, S_IFSOCK | 0622
+};
 
 inline bool identity(int fd, int index, struct stat& st, uid_t uid, gid_t gid) {
     return index >= 0 && index < count && !fstat(fd, &st) &&
@@ -45,6 +47,9 @@ inline bool attachBootFiles() {
             !S_ISDIR(dev.st_mode) || dev.st_uid || dev.st_gid || (dev.st_mode & 0022)) return false;
     for (int i = 0; i < count; ++i) {
         if (!identity(first + i, i, sources[i], 0, 0) || !restricted(first + i)) return false;
+        for (int j = 0; j < i; ++j)
+            if (sources[i].st_dev == sources[j].st_dev &&
+                    sources[i].st_ino == sources[j].st_ino) return false;
     }
     constexpr auto base = "/dev/uke-host";
     if (mkdir(base, 0700)) return false;

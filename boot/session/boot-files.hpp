@@ -6,7 +6,7 @@
 
 namespace uke::session::hosted {
 
-// Pin the selected ROM's three source inodes before creating namespaces.
+// Pin the selected ROM's source inodes before creating namespaces.
 // The parent owns all copies. Export only to the bootstrap child.
 class BootFiles final {
     frames::Fd files[count];

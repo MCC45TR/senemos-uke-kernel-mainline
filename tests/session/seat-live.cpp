@@ -120,8 +120,11 @@ static void rejectTickets() {
         if (kind == 'F') offered.reset(open("/dev/null", O_RDONLY | O_CLOEXEC));
         if (kind == 'D') offered.reset(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
         require(offered.value >= 0, kind);
-        char ticket[17] = "UKW3";
+        char ticket[17] = "UKW4";
         ticket[8] = 1;
+        char echo[16];
+        require(recv(channel.value, echo, sizeof(echo), MSG_TRUNC) == sizeof(echo) &&
+                !memcmp(ticket, echo, sizeof(echo)), kind);
         if (kind == 'M') ticket[0] = '?';
         if (kind == 'U') ticket[4] = 1;
         if (kind == 'R') ticket[8] = 2;
@@ -255,7 +258,7 @@ int main(int argc, char** argv) {
         QCoreApplication app(argc, argv);
         return server(QDBusConnection::sessionBus());
     }
-    if (argc == 4 && QString(argv[1]) == "--pin") {
+    if (argc == 5 && QString(argv[1]) == "--pin") {
         char start;
         const auto path = QByteArray(argv[2]);
         sockaddr_un address{};
@@ -266,9 +269,13 @@ int main(int argc, char** argv) {
         memcpy(address.sun_path, path.constData(), path.size() + 1);
         frames::Fd client(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
         require(!::connect(client.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 'k');
+        QFile file(argv[4]);
+        require(file.open(QIODevice::ReadOnly), 'k');
+        const auto echo = file.readAll();
+        require(echo.size() == 16 && send(client.value, echo.constData(), 16, MSG_NOSIGNAL) == 16, 'k');
         // Keep a second copy outside the pinned worker. Its death must
         // revoke the launch even without EOF on the decisions channel.
-        require(frames::sendPacket(QByteArray(argv[3]).toInt(), WindowTicket{0x33574b55, 0, 1},
+        require(frames::sendPacket(QByteArray(argv[3]).toInt(), WindowTicket{0x34574b55, 0, 1},
                                    client.value), 'k');
         return read(STDIN_FILENO, &start, 1) == 0 ? 0 : 1;
     }
@@ -309,11 +316,10 @@ int main(int argc, char** argv) {
         } catch (const std::runtime_error&) {}
         command('g');
         const MappedSystem mapping{getuid(), getgid()};
-        const WindowTicket valid{0x33574b55, 0, 1};
+        const WindowTicket valid{0x34574b55, 0, 1};
         for (char failure : std::string("UGPX")) {
             WindowHandoff handoff;
             Launcher launcher;
-            WindowDecisions decisions([] { require(false, 'D'); });
             frames::Fd client(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
             const auto path = QFile::encodeName(handoff.path());
             sockaddr_un address{};
@@ -323,14 +329,40 @@ int main(int argc, char** argv) {
             require(!::connect(client.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)), failure);
             frames::Fd pid(pidfd_open(failure == 'P' ? owner.processId() : getpid(), 0));
             require(pid.value >= 0, failure);
-            require(!handoff.deliver(launcher, {getuid() + (failure == 'U'), getgid() + (failure == 'G')},
-                                     failure == 'X' ? client.value : pid.value, valid, decisions), failure);
+            require(!handoff.acceptPeer({getuid() + (failure == 'U'), getgid() + (failure == 'G')},
+                                        failure == 'X' ? client.value : pid.value), failure);
             char byte;
             require(!launcher.running() && handoff.descriptor() == -1 && !QFile::exists(handoff.path()) &&
-                    !handoff.deliver(launcher, mapping, pid.value, valid, decisions) &&
+                    handoff.takePeer(mapping, pid.value, valid).value < 0 &&
                     recv(client.value, &byte, 1, MSG_DONTWAIT) == 0, failure);
         }
         std::cout << "PASS window handoff refused wrong UID, unrelated process, invalid pidfd and reuse\n";
+        for (char failure : std::string("URMSLF")) {
+            WindowHandoff handoff;
+            frames::Fd client(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+            frames::Fd pid(pidfd_open(getpid(), 0));
+            sockaddr_un address{};
+            address.sun_family = AF_UNIX;
+            const auto path = QFile::encodeName(handoff.path());
+            require(size_t(path.size()) < sizeof(address.sun_path), failure);
+            memcpy(address.sun_path, path.constData(), path.size() + 1);
+            require(!::connect(client.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)) &&
+                    handoff.acceptPeer(mapping, pid.value) && handoff.peer() >= 0, failure);
+            auto echo = valid;
+            if (failure == 'U') ++echo.androidUser;
+            if (failure == 'R') ++echo.serial;
+            if (failure == 'M') --echo.magic;
+            if (failure == 'F') require(frames::sendPacket(client.value, echo, pid.value), failure);
+            else {
+                char packet[17]{};
+                memcpy(packet, &echo, sizeof(echo));
+                const int size = failure == 'S' ? 15 : failure == 'L' ? 17 : 16;
+                require(send(client.value, packet, size, MSG_NOSIGNAL) == size, failure);
+            }
+            require(handoff.takePeer(mapping, pid.value, valid).value < 0 &&
+                    handoff.peer() < 0 && !handoff.acceptPeer(mapping, pid.value), failure);
+        }
+        std::cout << "PASS stale, malformed and descriptor-bearing window requests rejected\n";
         const auto rom = QStringLiteral("PenguinOS-17-GApps");
         for (auto name : {rom + "\n", QString(65, 'a'), QString(), QString("<b>ROM</b>")}) {
             try {
@@ -430,7 +462,7 @@ int main(int argc, char** argv) {
         }
         std::cout << "PASS local consent before guest signal, revocation and fresh seat check" << std::endl;
         std::cout << "PASS immutable ROM and server pin, exclusive launch and clean retry" << std::endl;
-        for (char event : std::string("LST")) {
+        for (char event : std::string("LSBT")) {
             if (event == 'T' && qgetenv("UKE_GUEST_ROOT").isEmpty()) continue;
             WindowLaunch waiting(signal);
             const auto path = waiting.path();
@@ -446,7 +478,22 @@ int main(int argc, char** argv) {
             require(request.seek(0) && request.read(reinterpret_cast<char*>(&ticket), sizeof(ticket)) ==
                     sizeof(ticket) && ticket.valid() && ticket.androidUser == 12 && request.atEnd() &&
                     request.seek(0) && request.readAll() != before && !refused, event);
-            if (event != 'T') command(event);
+            frames::Fd pending;
+            if (event == 'B') {
+                pending.reset(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+                sockaddr_un address{};
+                address.sun_family = AF_UNIX;
+                const auto name = QFile::encodeName(path);
+                require(size_t(name.size()) < sizeof(address.sun_path), event);
+                memcpy(address.sun_path, name.constData(), name.size() + 1);
+                require(!::connect(pending.value, reinterpret_cast<sockaddr*>(&address),
+                                   sizeof(address)), event);
+                QElapsedTimer timer;
+                timer.start();
+                while (QFile::exists(path) && timer.elapsed() < 1500) app.processEvents();
+                require(!QFile::exists(path) && !refused && !waiting.running(), event);
+                command('L');
+            } else if (event != 'T') command(event);
             QElapsedTimer elapsed;
             elapsed.start();
             while (!refused && elapsed.elapsed() < (event == 'T' ? 17500 : 2000)) {
@@ -457,6 +504,11 @@ int main(int argc, char** argv) {
                     !waiting.arm(12, report), event);
             waiting.stop();
             require(refused == 1, event);
+            if (event == 'B') {
+                char byte;
+                require(recv(pending.value, &byte, 1, MSG_DONTWAIT) == 0, event);
+                std::cout << "PASS lock between authenticated connection and ticket echo" << std::endl;
+            }
             if (event == 'T') {
                 require(elapsed.elapsed() > 14000, event);
                 std::cout << "PASS absent Android worker timed out and released the socket" << std::endl;
@@ -473,7 +525,8 @@ int main(int argc, char** argv) {
             worker.setChildProcessModifier([fd = side.value] {
                 if (fcntl(fd, F_SETFD, 0) < 0) _exit(126);
             });
-            worker.start(app.applicationFilePath(), {"--pin", session.path(), QString::number(side.value)});
+            worker.start(app.applicationFilePath(), {"--pin", session.path(), QString::number(side.value),
+                                                     runtime.path()});
             require(worker.waitForStarted(2000), 'k');
             side.reset();
             frames::Fd pin(pidfd_open(worker.processId(), 0));

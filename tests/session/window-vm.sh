@@ -41,6 +41,7 @@ timeout -k 3 130 "$qemu" -machine virt,gic-version=3,virtio-mmio-transports=1 -c
 grep -qF 'PASS Android window grant parcel, shutdown and close decisions' log
 grep -qF 'PASS window manager boot, exclusive profile, switch while binding and cutoff' log
 if [[ $# == 5 ]]; then
+    grep -qF 'PASS second ART grant on the same observer after worker teardown' log
     grep -qF 'PASS ARM64 system worker received fresh window request and released grant' log
     grep -qF 'PASS withdrawal, competing request, stale confirmation, keep and close' log
     grep -qF 'PASS Android kept the window after an unanswered close request' log
