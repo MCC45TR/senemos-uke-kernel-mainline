@@ -228,17 +228,22 @@ must remain outside the guest PID namespace.
    Limit guest access to system_server using the enclosing directory
    and enforcing policy. Keep the host runtime directory private.
 2. Before starting hosted PenguinOS, call `signal.prepareZygote()` once.
-   Require a nonempty result and bind just that socket read-only at
-   `/dev/uke-host/zygote`. Keep the directory and host mount under
-   supervisor control. Enforcing policy must allow only the primary
-   Zygote to connect to this socket and transfer the child pidfd. File
-   ownership alone cannot distinguish other guest root services.
-   Retain a trusted pidfd for the guest init from namespace creation.
-   After independently observing Android boot completion, call
-   `signal.pinFromZygote(initPidfd)` once. Unmount the registration
-   socket regardless of the result. Discard the runtime on failure.
+   Require a nonempty result and bind that socket read-only at
+   `/dev/uke-host/zygote`. Bind `signal.readyPath()` separately at
+   `/dev/uke-host/ready`, also read-only. Keep the directory and both
+   mounts under supervisor control. Enforcing policy must restrict the
+   first socket and child pidfd transfer to the primary Zygote, and the
+   second connection to system_server. File ownership alone cannot
+   distinguish other guest root services.
+   Obtain a trusted init pidfd at namespace creation. Call
+   `signal.waitForBoot(initPidfd, onBoot)` on the Qt thread. A false
+   return indicates setup failure. Otherwise keep the signal and event
+   loop alive through the single `onBoot(bool ready)` callback. The
+   default deadline is 180 seconds. Init exit also ends the wait.
+   Unmount both sockets regardless of the result. Discard the runtime
+   on setup failure or a negative callback.
    Never retry against another process or fall back to a PID lookup.
-3. After Android boot, call `launch.arm(androidUser, report)` on the
+3. After a positive callback, call `launch.arm(androidUser, report)` on the
    same GUI thread. Use the selected Android user number, independent of
    the Linux UID. A false return means setup failed. Otherwise keep the
    launch object alive.
@@ -264,9 +269,10 @@ namespace. Fedora identifies the sender with SO_PEERPIDFD and checks the
 init, Zygote and child relationship using PIDFD_GET_INFO in its own PID
 namespace. The child may still have root credentials at send time.
 At acceptance it must be a live process leader with the mapped Android
-system UID and GID. This registration never conveys display authority.
-ROM authentication, trusted init creation, guest policy and the boot
-completion signal are responsibilities of the supervisor.
+system UID and GID. The readiness connection must have the same kernel
+process identity as that child. This registration conveys no display
+authority. ROM authentication, trusted init creation and guest policy
+are responsibilities of the supervisor.
 
 For a different provider that obtains an independently authenticated
 system_server pidfd, use `signal.pinServer(serverPidfd)` without calling
@@ -285,12 +291,18 @@ the prepared graphics fixture described below.
 bash tests/session/zygote.sh "$QEMU_AARCH64_STATIC" "$NEW_GRAPHICS_DIR" "$WORK/zygote-android"
 ```
 
-Use an API 31 or newer compiler target for pidfd_open. The test uses
-an isolated PID 1 and a test parent and child. It does not start the
-Android framework or validate the device policy.
+Use an API 31 or newer compiler target for pidfd_open. Prepare the
+current test DEX on a filesystem with reflink support and a writable
+parent directory. The test uses an isolated PID 1 and a Bionic parent.
+The mapped child runs the hosted manager in ART with simulated boot
+phases. This does not start the whole framework or validate device policy.
 
-At boot completion the hosted system service watches the guest-root-owned
-request inode for CLOSE_WRITE. It ignores preexisting file contents.
+At PHASE_BOOT_COMPLETED the hosted service watches the guest-root-owned
+request inode and closes a read-only handle. Only the first CLOSE_NOWRITE
+callback makes a nonblocking readiness connection. No data or descriptors
+are sent. This confirms that the observer can receive events. It does not
+establish user unlock or SystemUI readiness. The service ignores existing
+contents and waits for CLOSE_WRITE to handle an authorized request.
 One worker reads a 16-byte UKW3 record with the Android user number and
 a fresh serial. The handler checks the unlocked foreground user and
 subscribes to lock events before connecting. It requires an identical

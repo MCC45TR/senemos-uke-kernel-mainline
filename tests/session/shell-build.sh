@@ -28,7 +28,7 @@ mkdir "$tmp/output"
 echo "PASS hosted Shell source group with compile-only platform headers"
 sha256sum < "$tmp/output/classes.dex"
 "${javac[@]}" -cp "$sdk" -d "$tmp/system" "$src/server/headers/SystemService.java" \
-    "$src"/platform/headers/{Flags,UserHandle}.java
+    "$src"/platform/headers/{Flags,UnixSocketAddress,UserHandle}.java
 "${javac[@]}" -cp "$tmp/system:$sdk" -d "$tmp/server" server/*.java platform/{WindowWire,WindowLock}.java
 mkdir "$tmp/server-dex"
 "$JAVA_HOME/bin/java" -cp "$d8" com.android.tools.r8.D8 --min-api 37 \

@@ -201,6 +201,18 @@ public final class WindowLifecycle implements HostedWindowGrant.Listener {
     private static final java.util.concurrent.CountDownLatch notified = new java.util.concurrent.CountDownLatch(1);
     private static HostedWindowManager owner;
 
+    public static void boot() throws IOException {
+        check(Os.getuid() == 1000 && Os.getgid() == 1000);
+        owner = new HostedWindowManager(null, selected -> { throw new AssertionError(); });
+        owner.onStart();
+        owner.onBootPhase(SystemService.PHASE_BOOT_COMPLETED - 1);
+        System.out.println("BEFORE_BOOT");
+        check(System.in.read() == 'y');
+        owner.onBootPhase(SystemService.PHASE_BOOT_COMPLETED);
+        owner.onBootPhase(SystemService.PHASE_BOOT_COMPLETED);
+        check(System.in.read() == 'q');
+    }
+
     public static ParcelFileDescriptor request(int fd) throws Exception {
         UserHandle user = UserHandle.getUserHandleForUid(1000);
         owner = new HostedWindowManager(null, selected -> {

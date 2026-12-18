@@ -51,6 +51,23 @@ struct MappedSystem {
         if (ok && identity) *identity = info;
         return ok;
     }
+
+    bool peerMatches(int connection, int pinned) const {
+        ucred peer{};
+        socklen_t size = sizeof(peer);
+        if (!matches(pinned) ||
+                getsockopt(connection, SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
+                size != sizeof(peer) || peer.uid != uid || peer.gid != gid || peer.pid <= 0) return false;
+        int fd = -1;
+        size = sizeof(fd);
+        if (getsockopt(connection, SOL_SOCKET, SO_PEERPIDFD, &fd, &size)) return false;
+        frames::Fd actual(fd);
+        // Compare the kernel process identities, never a recyclable PID.
+        struct stat a{}, b{};
+        pollfd state{pinned, POLLIN, 0};
+        return size == sizeof(fd) && !fstat(fd, &a) && !fstat(pinned, &b) &&
+               a.st_dev == b.st_dev && a.st_ino == b.st_ino && poll(&state, 1, 0) == 0;
+    }
 };
 
 // One private notification inode per hosted ROM. Bind only this file
@@ -59,7 +76,10 @@ class WindowSignal final : public QObject {
     const QString rom;
     const MappedSystem system;
     frames::Fd server;
-    frames::Fd registration;
+    frames::Fd registration, readiness, init;
+    QSocketNotifier boot{QSocketNotifier::Read}, died{QSocketNotifier::Read};
+    QTimer timeout;
+    std::function<void(bool)> bootResult;
     bool hosted = false;
     QPointer<QObject> owner;
     QTemporaryDir directory;
@@ -83,37 +103,86 @@ public:
             throw std::runtime_error("cannot prepare window signal");
         device = st.st_dev;
         inode = st.st_ino;
+        timeout.setSingleShot(true);
+        timeout.setTimerType(Qt::PreciseTimer);
+        connect(&boot, &QSocketNotifier::activated, this, [this] { finishBoot(true); });
+        connect(&died, &QSocketNotifier::activated, this, [this] { finishBoot(false); });
+        connect(&timeout, &QTimer::timeout, this, [this] { finishBoot(false); });
     }
     QString path() const { return directory.filePath("request"); }
 
-    // Bind ONLY this socket into the selected guest before starting init.
-    // The guest root maps to this login. Only the primary Zygote may connect.
+    // Bind only the two individual sockets, never the private directory.
     QString prepareZygote() {
         if (thread() != QThread::currentThread() || hosted || server.value >= 0 ||
                 system.uid == getuid() || system.gid == getgid()) return {};
         hosted = true;
         const auto path = directory.filePath("zygote");
+        if (!listenAt(path, 0600, registration) ||
+                !listenAt(directory.filePath("ready"), 0622, readiness)) {
+            registration.reset();
+            return {};
+        }
+        return path;
+    }
+
+    QString readyPath() const {
+        return readiness.value >= 0 ? directory.filePath("ready") : QString{};
+    }
+
+    // One asynchronous boot attempt. No polling or watches on guest files.
+    bool waitForBoot(int initPidfd, std::function<void(bool)> result, int timeoutMs = 180000) {
+        if (thread() != QThread::currentThread() || readiness.value < 0 ||
+                bootResult || !result || timeoutMs <= 0) return false;
+        init.reset(fcntl(initPidfd, F_DUPFD_CLOEXEC, 3));
+        if (!MappedSystem{getuid(), getgid()}.matches(init.value)) {
+            init.reset();
+            return false;
+        }
+        bootResult = std::move(result);
+        boot.setSocket(readiness.value);
+        died.setSocket(init.value);
+        boot.setEnabled(true);
+        died.setEnabled(true);
+        timeout.start(timeoutMs);
+        return true;
+    }
+
+private:
+    static bool listenAt(const QString& path, mode_t mode, frames::Fd& out) {
         const auto name = QFile::encodeName(path);
         sockaddr_un address{};
         address.sun_family = AF_UNIX;
-        if (size_t(name.size()) >= sizeof(address.sun_path)) return {};
+        if (size_t(name.size()) >= sizeof(address.sun_path)) return false;
         memcpy(address.sun_path, name.constData(), name.size() + 1);
         frames::Fd listener(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
         if (listener.value < 0 ||
                 bind(listener.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)) ||
-                chmod(address.sun_path, 0600) || listen(listener.value, 1)) return {};
-        registration.reset(std::exchange(listener.value, -1));
-        return path;
+                chmod(address.sun_path, mode) || listen(listener.value, 1)) return false;
+        out.reset(std::exchange(listener.value, -1));
+        return true;
     }
 
-    // Consume once after independent boot completion, when the child has
-    // dropped root. The init pin comes from the namespace creator. Neither
-    // the window connection nor a guest PID number is an identity source.
-    bool pinFromZygote(int initPidfd) {
-        if (thread() != QThread::currentThread() || registration.value < 0) return false;
-        frames::Fd channel(accept4(registration.value, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
+    void finishBoot(bool connected) {
+        if (!bootResult) return;
+        boot.setEnabled(false);
+        died.setEnabled(false);
+        const bool timely = connected && timeout.remainingTime() > 0;
+        timeout.stop();
+        const bool removedReady = QFile::remove(readyPath());
+        const bool removedZygote = QFile::remove(directory.filePath("zygote"));
+        const bool ok = timely && removedReady && removedZygote && pinFromZygote(init.value);
+        readiness.reset();
         registration.reset();
-        if (!QFile::remove(directory.filePath("zygote")) || channel.value < 0) return false;
+        init.reset();
+        auto report = std::exchange(bootResult, {});
+        report(ok);
+    }
+
+    // Neither the window connection nor a guest PID is an identity source.
+    bool pinFromZygote(int initPidfd) {
+        frames::Fd ready(accept4(readiness.value, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
+        frames::Fd channel(accept4(registration.value, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
+        if (ready.value < 0 || channel.value < 0) return false;
         const MappedSystem root{getuid(), getgid()};
         ucred peer{};
         socklen_t size = sizeof(peer);
@@ -133,13 +202,15 @@ public:
         if (size != sizeof(fd) || !frames::receive(channel.value, record, child) ||
                 !root.matches(initPidfd, &init) || !root.matches(parent.value, &zygote) ||
                 !system.matches(child.value, &target) || zygote.pid != uint32_t(peer.pid) ||
-                zygote.ppid != init.pid || target.ppid != zygote.pid) return false;
+                zygote.ppid != init.pid || target.ppid != zygote.pid ||
+                !system.peerMatches(ready.value, child.value)) return false;
         pollfd live[]{{initPidfd, POLLIN, 0}, {parent.value, POLLIN, 0}, {child.value, POLLIN, 0}};
         if (poll(live, 3, 0) != 0) return false;
         server.reset(std::exchange(child.value, -1));
         return true;
     }
 
+public:
     // Called once by the trusted supervisor, independently of the peer.
     // A restarted Android runtime must use a fresh mount and identity.
     bool pinServer(int pidfd) {
@@ -169,24 +240,6 @@ private:
 class WindowHandoff final {
     QTemporaryDir directory;
     frames::Fd listener;
-
-    static bool matches(int connection, MappedSystem system, int pinned) {
-        ucred peer{};
-        socklen_t size = sizeof(peer);
-        if (!system.matches(pinned) ||
-                getsockopt(connection, SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
-                size != sizeof(peer) || peer.uid != system.uid || peer.gid != system.gid ||
-                peer.pid <= 0) return false;
-        int fd = -1;
-        size = sizeof(fd);
-        if (getsockopt(connection, SOL_SOCKET, SO_PEERPIDFD, &fd, &size)) return false;
-        frames::Fd actual(fd);
-        // Compare the kernel process identities, never a recyclable PID.
-        struct stat a{}, b{};
-        pollfd state{pinned, POLLIN, 0};
-        return size == sizeof(fd) && !fstat(fd, &a) && !fstat(pinned, &b) &&
-               a.st_dev == b.st_dev && a.st_ino == b.st_ino && poll(&state, 1, 0) == 0;
-    }
 
 public:
     WindowHandoff() : directory(qEnvironmentVariable("XDG_RUNTIME_DIR") + "/uke-XXXXXX"),
@@ -221,7 +274,7 @@ public:
         frames::Fd connection(accept4(listener.value, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
         listener.reset();
         if (!QFile::remove(path()) || connection.value < 0 || !ticket.valid() ||
-                !matches(connection.value, system, serverPidfd)) return false;
+                !system.peerMatches(connection.value, serverPidfd)) return false;
         auto endpoint = launcher.start(Launcher::Mode::windows);
         if (decisions.attach(connection.value) && frames::sendPacket(connection.value, ticket, endpoint.value))
             return true;
