@@ -159,26 +159,40 @@ git -C "$ANDROID_BUILD_TOP/packages/apps/PenguinSystemUI" apply --check "$NEW_PA
 ```
 
 Use absolute paths. Repeat the two Git commands without `--check` to
-apply. The generator verifies four input file digests and refuses to
+apply. The generator verifies six input file digests and refuses to
 replace an existing destination. Recheck the platform APIs and both
 build targets before updating the digests. The Shell patch adds the
-adapter to the production source group. The app patch keeps the existing
-JNI library and adds the frame library, internal app picker, English and
-Turkish titles and optimizer rules to PenguinSystemUI.
-The session owner must still supply the authorized channel, policy and
-per-user lifecycle. Applying the patches alone starts no processes.
+adapter to the production source group and tracks registration of the
+existing organizer. It also adds a local HostedWindowGrant to services.core.
+The app patch keeps the existing JNI library and adds the frame library,
+internal app picker, private bound service, English and Turkish titles
+and optimizer rules to PenguinSystemUI.
+
+The hosted session launcher must authenticate the host, obtain permission
+for touch input and supply the connected socket. On a dedicated system
+server handler, construct `com.android.server.uke.HostedWindowGrant` with
+the foreground profile context and user handle, handler, lifetime Binder,
+owned endpoint and listener. Keep this handler alive through teardown.
+The grant validates SystemUI's signature, service and UID, then binds
+explicitly to its primary process. No public Binder endpoint is installed.
+The connected callback indicates that the picker request was accepted.
+Wait for the task and its first frame before showing a running application.
+For confirmClose, answer the supplied decision once after local confirmation.
+Removal invalidates any pending decision. Close the grant on logout,
+lock or user switch. Reopening requires a fresh endpoint and authorization.
+The launcher and its authorization UI are separate integration work.
 
 Run `bash tests/session/penguin-shell.sh REPO_PROJECTS BPFMT [ANDROID_17_JAR]`
 on the PC for patch application, reversal and Blueprint formatting.
 Supply the SDK jar and put aapt2 on PATH to link the app manifest,
-check the titles and exercise rejected activity declarations. Run
+check the titles and exercise rejected activity and service declarations. Run
 `bash tests/session/window-lock.sh` with JAVA_HOME for simulated registration.
 Verify that the merged APK requests the subscription permission. The
 window adapter rejects a disabled device unlock listener before registering.
 
 With aapt2, zipalign and dexdump on PATH, run
 `bash tests/session/penguin-apk.sh HOSTED_APK` on the full PenguinSystemUI
-APK before any DEX stripping. It checks the picker declaration, merged permission, alignment,
+APK before any DEX stripping. It checks the picker and service declarations, merged permission, alignment,
 ARM64 library, JNI exports and class definitions. Use
 `--inputs BASE_APK SHELL_DEX ARM64_LIBRARY` for separate PC inputs.
 Neither check validates the package signature or starts Android.
@@ -378,6 +392,25 @@ running task objects with a simulated Shell event source. It exercises
 two concurrent windows, display migration, input and teardown. The
 compile-only headers stay outside both DEX files. This test has no live
 Android system services, hardware compositor, SystemUI or login manager.
+
+To exercise the grant under an ARM64 kernel with Binder, reuse that
+graphics directory in a diskless QEMU guest. On the development PC set
+ARM64_CC to a static-capable cross compiler and QEMU_SYSTEM_AARCH64 to
+the same emulator used for the menu tests. Use a private temporary
+directory with space for the uncompressed initramfs and 4 GiB guest RAM.
+
+```bash
+source <(sed -n '/^a=\/apex/,/^done$/p' tests/session/frames-canvas.sh)
+"$ARM64_CC" -static -O2 -Wall -Wextra -Werror -DBOOT_CP="\"$bc\"" \
+  tests/session/window-vm.c -o "$WORK/window-init"
+tests/session/window-vm.sh "$NEW_GRAPHICS_DIR" "$GEN_INIT_CPIO" \
+  "$WORK/window-init" "$ARM64_IMAGE"
+```
+
+This checks an Android Message with a reply Binder and a socket descriptor,
+revocation across descriptor copies and one-shot decisions. The parcel
+round trip is local to one ART process. Sender UID values are simulated.
+Real cross-process delivery still needs the hosted system server and SystemUI.
 
 ### Low-level views
 

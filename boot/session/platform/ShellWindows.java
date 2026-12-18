@@ -23,6 +23,7 @@ import java.util.concurrent.Executor;
 // Platform-only adapter for the existing per-user WM Shell process.
 public final class ShellWindows implements HostedSession.ObservedOwner {
     public interface Policy {
+        default boolean active() { return true; }
         boolean allowContact(int request, int task, int display);
         void onCloseRequested(int request, int task);
         void onRemoved(int request);
@@ -90,7 +91,7 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
         pickerRequest = windows.launchPicker(new AppPicker.Ticket(handler) {
             @Override boolean active(boolean focused) {
                 try {
-                    if (display <= 0 || lock.blocked() || !windows.active()) return false;
+                    if (display <= 0 || !policy.active() || lock.blocked() || !windows.active()) return false;
                 } catch (RuntimeException e) {
                     windows.close();
                     return false;
@@ -131,7 +132,7 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
 
     @Override public boolean mayPresent(int request, int task, int display) {
         TaskWatch watch = watches.get(request);
-        return !lock.blocked() && watch != null && watch.current(task, display, false);
+        return policy.active() && !lock.blocked() && watch != null && watch.current(task, display, false);
     }
 
     @Override public boolean deliver(int request, int task, int display, MotionEvent event) {

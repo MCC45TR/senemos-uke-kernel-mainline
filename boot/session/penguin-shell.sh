@@ -16,13 +16,17 @@ trap 'find "$tmp" -depth -delete' EXIT
 cd "$tmp"
 shell=libs/WindowManager/Shell
 owner=$shell/uke
+organizer=$shell/src/com/android/wm/shell/ShellTaskOrganizer.java
 ui=packages/apps/PenguinSystemUI
-mkdir -p "frameworks/base/$shell" "$ui"
+mkdir -p "frameworks/base/$(dirname "$organizer")" frameworks/base/services/core "$ui"
 extract() {
     git --git-dir="$projects/$1.git" show "HEAD:$2" >"$1/$2"
     printf '%s  %s\n' "$3" "$1/$2" | sha256sum --check -
 }
 extract frameworks/base "$shell/Android.bp" 7d99e5e8e783833de204d392917176eed141322d39a805a5c1a63ca9628bb392
+extract frameworks/base "$organizer" 10aed18480393bcbe01be161e447917536360cf53bf57ef9e3d054f7b88b96fb
+extract frameworks/base services/core/Android.bp a283b859cb2d1fa9222f4dca3577c331cb48a09edf72b2764e3922128050afc0
+grep -Fqx '    srcs: ["java/**/*.java"],' frameworks/base/services/core/Android.bp
 extract "$ui" Android.bp 05be319a5e06b6bbb4f52d52025d52ecf51bc0f04429e72716b57e70e383981c
 extract "$ui" AndroidManifest.xml 21dda14cb5099f16b071e0ed54a60fc0b71cb1052fb4afb39e5ffd6f0a2984a5
 extract "$ui" proguard.flags 07eda4f6428c79d15acbe3b940ffa9a1a2a5a219d5ae90cbaf0b32d8a7408873
@@ -42,7 +46,7 @@ done
     cp "$src/android/frame-jni.cpp" "$owner/android/"
     sed -n '/name: "uke_hosted_shell_sources",/,/^}/s/^[[:space:]]*"\([^"]*\.java\)",$/\1/p' \
         "$src/Android.bp" >"$tmp/list"
-    [[ $(wc -l <"$tmp/list") == 10 ]]
+    [[ $(wc -l <"$tmp/list") == 12 ]]
     while read -r path; do
         [[ $path =~ ^(android|platform)/[A-Za-z]+\.java$ ]]
         cp "$src/$path" "$owner/$path"
@@ -57,11 +61,22 @@ license {
 }
 EOF
     sed -i '/^    name: "\(uke_hosted_shell_sources\|libuke_frames\)",$/a\    licenses: ["uke_hosted_shell_license"],' "$owner/Android.bp"
-    git add -N -f "$owner"
+    sed -i '/^            return taskInfos;$/i\            org.senemos.session.WindowService.registered(this);
+        /^        super.unregisterOrganizer();$/i\        org.senemos.session.WindowService.unregistered(this);
+    ' "$organizer"
+    # services.core-sources already includes java/**/*.java. Leave
+    # services/core/Android.bp untouched for the optional document patch.
+    server=services/core/java
+    mkdir -p "$server"/{com/android/server/uke,org/senemos/session}
+    cp "$src/server/HostedWindowGrant.java" "$server/com/android/server/uke/"
+    cp "$src/platform/WindowWire.java" "$server/org/senemos/session/"
+    cp "$src/../../LICENSE" "$server/com/android/server/uke/LICENSE"
+    git add -N -f "$owner" "$server"
     git diff --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ >"$tmp/frameworks-base.patch"
 )
 (
     cd "$ui"
+    sed -i '/^    <\/application>$/i\        <service\n            android:name="org.senemos.session.WindowService"\n            android:exported="false"\n            android:directBootAware="false" />' AndroidManifest.xml
     sed -i '/^    <\/application>$/i\        <activity\n            android:name="org.senemos.session.AppPicker"\n            android:label="@string/uke_hosted_picker_title"\n            android:exported="false"\n            android:allowTaskReparenting="false"\n            android:excludeFromRecents="true"\n            android:resizeableActivity="true"\n            android:taskAffinity=""\n            android:theme="@android:style/Theme.DeviceDefault.DayNight" />' AndroidManifest.xml
     mkdir -p res/{values,values-tr}
     echo '<resources><string name="uke_hosted_picker_title">Android apps</string></resources>' >res/values/uke_hosted_picker.xml
@@ -75,6 +90,8 @@ EOF
     git diff --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ >"$tmp/penguin-systemui.patch"
 )
 grep -Fqx '+        ":uke_hosted_shell_sources",' frameworks-base.patch
+grep -Fqx '+            org.senemos.session.WindowService.registered(this);' frameworks-base.patch
+grep -Fqx '+        org.senemos.session.WindowService.unregistered(this);' frameworks-base.patch
 grep -Fqx '+        "libuke_frames",' penguin-systemui.patch
 grep -Fqx '+            android:name="org.senemos.session.AppPicker"' penguin-systemui.patch
 mkdir -- "$out"

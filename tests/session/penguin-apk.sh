@@ -11,24 +11,31 @@ check_picker() {
                 seen++
                 if (!internal || !excluded || !fixed || !resize || !own || process) bad++
             }
-            activity=picker=internal=excluded=fixed=resize=own=process=0
+            if (service) {
+                owners++
+                if (!internal || !afterUnlock || process) bad++
+            }
+            activity=picker=internal=excluded=fixed=resize=own=process=service=bound=afterUnlock=0
         }
         /^[[:space:]]*E: / {
             # The picker declaration is a leaf with no filters or children.
-            if (picker && index($0, "E: ") > depth) bad++
+            if ((picker || service) && index($0, "E: ") > depth) bad++
             finish()
             activity=($0 ~ /E: activity /)
+            bound=($0 ~ /E: service /)
             depth=index($0, "E: ")
         }
         /:targetActivity\(0x[0-9a-f]+\)="org[.]senemos[.]session[.]AppPicker"/ {bad++}
-        activity && /:process\(0x[0-9a-f]+\)=/ {process=1}
+        (activity || bound) && /:process\(0x[0-9a-f]+\)=/ {process=1}
+        bound && /:name\(0x01010003\)="org[.]senemos[.]session[.]WindowService"/ {service=1}
+        bound && /:directBootAware\(0x[0-9a-f]+\)=false$/ {afterUnlock=1}
         activity && /:name\(0x01010003\)="org[.]senemos[.]session[.]AppPicker"/ {picker=1}
-        activity && /:exported\(0x01010010\)=false$/ {internal=1}
+        (activity || bound) && /:exported\(0x01010010\)=false$/ {internal=1}
         activity && /:excludeFromRecents\(0x01010017\)=true$/ {excluded=1}
         activity && /:allowTaskReparenting\(0x01010204\)=false$/ {fixed=1}
         activity && /:resizeableActivity\(0x010104f6\)=true$/ {resize=1}
         activity && /:taskAffinity\(0x01010012\)=""$/ {own=1}
-        END {finish(); if (seen!=1 || bad) exit 1}'
+        END {finish(); if (seen!=1 || owners!=1 || bad) exit 1}'
 }
 if [[ $# == 2 && $1 == --picker-manifest ]];then
     check_picker "$2"
@@ -85,7 +92,7 @@ dexdump -d "$code" |awk -F"'" '
             exit 1
         }
     }' >classes
-for name in AppPicker ContactRoute FrameStream HostedDisplay HostedOutputs HostedSession SessionLink ShellWindows TaskWatch WindowLock;do
+for name in AppPicker ContactRoute FrameStream HostedDisplay HostedOutputs HostedSession SessionLink ShellWindows TaskWatch WindowLock WindowService WindowWire;do
     [[ $(grep -Fxc "Lorg/senemos/session/$name;" classes) == 1 ]] || {
         echo "Missing or duplicate hosted class $name" >&2
         exit 1

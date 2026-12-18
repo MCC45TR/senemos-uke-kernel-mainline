@@ -15,7 +15,9 @@ trap 'find "$tmp" -depth -delete' EXIT
 cd "$tmp"
 shell=libs/WindowManager/Shell
 ui=packages/apps/PenguinSystemUI
-mkdir -p "base/$shell" app
+organizer=$shell/src/com/android/wm/shell/ShellTaskOrganizer.java
+mkdir -p "base/$(dirname "$organizer")" app
+git --git-dir="$projects/frameworks/base.git" show "HEAD:$organizer" >"base/$organizer"
 git --git-dir="$projects/frameworks/base.git" show "HEAD:$shell/Android.bp" >"base/$shell/Android.bp"
 for file in Android.bp AndroidManifest.xml proguard.flags; do
     git --git-dir="$projects/$ui.git" show "HEAD:$file" >"app/$file"
@@ -35,7 +37,11 @@ if apply --check 2>/dev/null; then exit 1; fi
 owner=base/$shell/uke
 "$fmt" -l "base/$shell/Android.bp" "$owner/Android.bp" app/Android.bp >format.log
 test ! -s format.log
-[[ $(find "$owner" -type f | wc -l) == 16 ]]
+[[ $(find "$owner" -type f | wc -l) == 18 ]]
+cmp base/services/core/java/com/android/server/uke/HostedWindowGrant.java "$src/server/HostedWindowGrant.java"
+cmp base/services/core/java/org/senemos/session/WindowWire.java "$src/platform/WindowWire.java"
+grep -Fqx '            org.senemos.session.WindowService.registered(this);' "base/$organizer"
+grep -Fqx '        org.senemos.session.WindowService.unregistered(this);' "base/$organizer"
 for file in "$owner"/{android,platform}/* "$owner"/*.hpp; do
     cmp "$file" "$src/${file#"$owner"/}"
 done
@@ -43,6 +49,7 @@ grep -Fq '"//packages/apps/PenguinSystemUI:__pkg__"' "$owner/Android.bp"
 grep -Fqx '        ":uke_hosted_shell_sources",' "base/$shell/Android.bp"
 grep -Fqx '        "libuke_frames",' app/Android.bp
 grep -Fqx '        "liblunaris_water_ripple",' app/Android.bp
+grep -Fqx '            android:name="org.senemos.session.WindowService"' app/AndroidManifest.xml
 sed -n '/android:name="org.senemos.session.AppPicker"/,/\/>/p' app/AndroidManifest.xml >picker
 grep -Fqx '            android:exported="false"' picker
 grep -Fqx '            android:excludeFromRecents="true"' picker
@@ -58,7 +65,7 @@ if [[ $# == 3 ]]; then
     check_manifest() {
         aapt2 link --manifest AndroidManifest.xml -I "$sdk" -o "$1.apk" res.zip
         if bash "$audit" --picker-manifest "$1.apk"; then
-            [[ $1 == valid ]] || { echo "accepted invalid picker: $1" >&2; exit 1; }
+            [[ $1 == valid ]] || { echo "accepted invalid component: $1" >&2; exit 1; }
         else
             [[ $1 != valid ]] || exit 1
         fi
@@ -88,6 +95,18 @@ if [[ $# == 3 ]]; then
         check_manifest "$variant"
     done
     echo 'PASS compiled picker manifest and eight refused variants'
+    for variant in exported direct filter missing process; do
+        case $variant in
+            exported) edit='s/exported="false"/exported="true"/' ;;
+            direct) edit='s/directBootAware="false"/directBootAware="true"/' ;;
+            filter) edit='s|/>|><intent-filter><action android:name="test"/></intent-filter></service>|' ;;
+            missing) edit='s/session.WindowService/session.OtherService/' ;;
+            process) edit='s|/>|android:process=":other" />|' ;;
+        esac
+        sed "/session.WindowService/,/\\/>/ $edit" app/AndroidManifest.xml >AndroidManifest.xml
+        check_manifest "service-$variant"
+    done
+    echo 'PASS compiled window service manifest and five refused variants'
 fi
 apply -R
 apply --check

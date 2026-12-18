@@ -13,6 +13,8 @@ filegroup {
         "platform/ShellWindows.java",
         "platform/TaskWatch.java",
         "platform/WindowLock.java",
+        "platform/WindowService.java",
+        "platform/WindowWire.java",
     ],
     visibility: ["//frameworks/base/libs/WindowManager/Shell:__pkg__"],
 }

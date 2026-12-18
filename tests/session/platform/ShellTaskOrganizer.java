@@ -11,6 +11,7 @@ import java.util.Map;
 
 // Deterministic Shell event source in the isolated test DEX only.
 public final class ShellTaskOrganizer {
+    public java.util.concurrent.Executor getExecutor() { return Runnable::run; }
     public interface TaskAppearedListener {
         void onTaskAppeared(RunningTaskInfo info, SurfaceControl leash);
     }
