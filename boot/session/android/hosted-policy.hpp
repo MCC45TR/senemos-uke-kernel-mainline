@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#include "uke-policy-channel.hpp"
 
 #include <dirent.h>
 #include <errno.h>
@@ -9,12 +10,14 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
+#include <sys/prctl.h>
 
 namespace uke::session::hosted {
 // The session shares the kernel's active policy. Require enforcement
 // and real service transitions before starting the property service.
 // Never install a second policy or change the host enforcement state.
 class Policy {
+    static inline decision::Reply approved{};
     struct Context {
         char* value = nullptr;
         Context() = default;
@@ -33,19 +36,10 @@ class Policy {
                (vfs.f_flag & flags) == flags;
     }
 
-    static bool service(const char* current, const char* binary, security_class_t process,
-                        const char* executable, const char* destination) {
-        Context file, next;
+    static bool labelled(const char* binary, const char* executable) {
+        Context file;
         return lgetfilecon(binary, &file.value) > 0 && file.value &&
-               !strcmp(file.value, executable) &&
-               !security_compute_create(current, file.value, process, &next.value) &&
-               next.value && !strcmp(next.value, destination) &&
-               !selinux_check_access(current, next.value, "process", "transition", nullptr) &&
-               !selinux_check_access(current, next.value, "process2", "nnp_transition", nullptr) &&
-               !selinux_check_access(current, next.value, "process2", "nosuid_transition", nullptr) &&
-               !selinux_check_access(next.value, current, "fd", "use", nullptr) &&
-               !selinux_check_access(current, file.value, "file", "execute", nullptr) &&
-               !selinux_check_access(next.value, file.value, "file", "entrypoint", nullptr);
+               !strcmp(file.value, executable);
     }
 public:
     // libselinux normally auto-discovers a writable selinuxfs root.
@@ -71,20 +65,52 @@ public:
                string_to_security_class("process") && string_to_security_class("process2") &&
                string_to_security_class("file") && string_to_security_class("fd");
     }
-    static bool ready() {
-        if (!readView()) return false;
+private:
+    static bool verify(uint32_t stage, decision::Reply& result) {
         Context current;
-        auto process = string_to_security_class("process");
-        return process && string_to_security_class("process2") &&
+        return getpid() == 1 && !getppid() && !getuid() && !geteuid() &&
+               prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1 && readView() &&
                !getcon(&current.value) && current.value &&
                !strcmp(current.value, "system_u:system_r:uke_android_init_t:s0") &&
-               service(current.value, "/system/bin/apexd", process,
-                       "system_u:object_r:uke_android_apexd_exec_t:s0",
-                       "system_u:system_r:uke_android_apexd_t:s0") &&
-               service(current.value, "/system/bin/servicemanager", process,
-                       "system_u:object_r:uke_android_servicemanager_exec_t:s0",
-                       "system_u:system_r:uke_android_servicemanager_t:s0") &&
+               labelled("/system/bin/apexd", "system_u:object_r:uke_android_apexd_exec_t:s0") &&
+               labelled("/system/bin/servicemanager", "system_u:object_r:uke_android_servicemanager_exec_t:s0") &&
+               decision::request(stage, "system_u:system_r:uke_android_apexd_t:s0",
+                                 "system_u:system_r:uke_android_servicemanager_t:s0", result) &&
                security_getenforce() == 1;
+    }
+public:
+    static bool ready() {
+        decision::Reply result{};
+        if (verify(decision::checkBootstrap, result)) return true;
+        close(decision::slot);
+        return false;
+    }
+    static bool resume() {
+        decision::Reply result{};
+        const bool ok = verify(decision::checkSecond, result);
+        if (close(decision::slot) || !ok) return false;
+        approved = result;
+        return true;
+    }
+    static bool hosted() { return approved.avSequence != 0; }
+
+    // Used only by the resumed init process. The kernel still checks
+    // the actual transition on exec. A policy change requires a new boot.
+    static const char* serviceContext(const char* path) {
+        if (!hosted() || getpid() != 1 || !path) return nullptr;
+        Context current;
+        if (getcon(&current.value) || !current.value ||
+            strcmp(current.value, "system_u:system_r:uke_android_init_t:s0")) return nullptr;
+        const char* context = nullptr;
+        if (!strcmp(path, "/system/bin/apexd") &&
+            labelled(path, "system_u:object_r:uke_android_apexd_exec_t:s0"))
+            context = approved.apex;
+        if (!strcmp(path, "/system/bin/servicemanager") &&
+            labelled(path, "system_u:object_r:uke_android_servicemanager_exec_t:s0"))
+            context = approved.manager;
+        decision::Status now{};
+        return context && security_getenforce() == 1 && decision::snapshot(now) &&
+               now == approved.request.status ? context : nullptr;
     }
 };
 } // namespace uke::session::hosted

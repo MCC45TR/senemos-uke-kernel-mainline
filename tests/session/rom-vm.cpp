@@ -254,12 +254,12 @@ static void isolate(frames::Fd tree, bool diagnostic, bool bootstrap, Probe prob
         if (bootstrap) linkerConfig();
         if (diagnostic) {
             try {
-                rom::sealForExec(true);
+                rom::detail::sealForExec(true, false);
                 _exit(87);
             } catch (const std::system_error&) {}
             secondStage(3);
         }
-        rom::sealForExec(true);
+        rom::detail::sealForExec(true, false);
         if (fcntl(3, F_GETFD) != -1 || errno != EBADF) _exit(88);
         if (!hosted::attachBootFiles()) _exit(89);
         for (int i = 0; i < hosted::count; ++i)

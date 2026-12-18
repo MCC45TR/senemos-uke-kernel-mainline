@@ -124,10 +124,17 @@ public:
 
     template<class Bootstrap>
     void start(frames::Fd tree, IdRange users, IdRange groups, Bootstrap bootstrap) {
-        if (pidfd() >= 0 || tree.value < 0 || getuid() || geteuid() ||
-            !hosted::policyPreflight())
+        hosted::PolicyChannel channel;
+        if (pidfd() >= 0 || tree.value < 0 || getuid() || geteuid() || !channel.begin())
             throw std::runtime_error("hosted Android policy preflight failed");
-        GuestNamespace::start(std::move(tree), users, groups, std::move(bootstrap));
+        GuestNamespace::start(std::move(tree), users, groups, [&](int root) {
+            if (!channel.exportToChild()) _exit(125);
+            bootstrap(root);
+        });
+        if (!channel.finish()) {
+            stop();
+            throw std::runtime_error("hosted Android policy query failed");
+        }
     }
 };
 
@@ -199,7 +206,8 @@ inline void enterRoot(int tree, const std::string& staging) {
 
 // Last step in trusted PID 1 before exec with an explicit environment.
 // Fail closed on missing endpoints. Never return to the broker loop.
-inline void sealForExec(bool keepBootFiles) {
+namespace detail {
+inline void sealForExec(bool keepBootFiles, bool requirePolicy) {
     if (!hosted::sessionInit() || prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1)
         throw std::logic_error("expected restricted Android init");
     frames::Fd null(open("/dev/null", O_RDWR | O_CLOEXEC | O_NOFOLLOW));
@@ -215,10 +223,19 @@ inline void sealForExec(bool keepBootFiles) {
             detail::checked(hosted::identity(fd, i, st, 0, 0) && hosted::restricted(fd) &&
                             fcntl(fd, F_GETFD) == 0, "check Android boot descriptor");
         }
+        static_assert(hosted::decision::slot == hosted::first + hosted::count);
+        if (requirePolicy)
+            detail::checked(fcntl(hosted::decision::slot, F_GETFD) == 0 &&
+                            hosted::decision::peer(hosted::decision::slot), "check policy channel");
         detail::checked(!close_range(3, hosted::first - 1, 0) &&
-                        !close_range(hosted::first + hosted::count, ~0U, 0), "seal hosted init");
+                        !close_range(hosted::decision::slot + int(requirePolicy), ~0U, 0), "seal hosted init");
     } else {
         detail::checked(!close_range(3, ~0U, 0), "seal Android init");
     }
+}
+} // namespace detail
+
+inline void sealForExec(bool keepBootFiles) {
+    detail::sealForExec(keepBootFiles, keepBootFiles);
 }
 } // namespace uke::session::rom

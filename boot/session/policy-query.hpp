@@ -2,6 +2,7 @@
 #pragma once
 
 #include "frames.hpp"
+#include "android/uke-policy-channel.hpp"
 #include <charconv>
 #include <cstdio>
 #include <initializer_list>
@@ -12,17 +13,14 @@
 #include <sys/syscall.h>
 
 namespace uke::session::hosted {
-// Host preflight only, before a guest is admitted. The caller supplies
-// neither a pathname nor a context. No open descriptor leaves this scope.
+// The same fixed kernel queries run at admission and again at hosted exec.
+// No selinuxfs descriptor leaves this process.
 class PolicyQuery final {
     static constexpr auto init = "system_u:system_r:uke_android_init_t:s0";
     static constexpr auto security = "system_u:object_r:security_t:s0";
     static constexpr auto apex = "system_u:object_r:uke_android_apexd_exec_t:s0";
     static constexpr auto manager = "system_u:object_r:uke_android_servicemanager_exec_t:s0";
-    struct Status {
-        uint32_t version, sequence, enforcing, policyload, denyUnknown;
-        bool operator==(const Status&) const = default;
-    };
+    using Status = decision::Status;
     frames::Fd root;
     unsigned sequence = 0;
 
@@ -94,11 +92,13 @@ class PolicyQuery final {
                access(domain, "system_u:system_r:uke_android_query_t:s0", "process", {}) &&
                access(domain, "system_u:object_r:uke_android_query_exec_t:s0", "file", {});
     }
-    bool service(const char* executable, const char* domain, const char* other) {
+    bool service(const char* executable, const char* domain, const char* other, char (&result)[64]) {
         char reply[256]{};
         auto n = ask(true, init, executable, "process", reply);
-        return n == ssize_t(strlen(domain) + 1) && !memcmp(reply, domain, n) &&
-               access(init, domain, "process", {"transition"}) &&
+        if (n != ssize_t(strlen(domain) + 1) || size_t(n) > sizeof(result) ||
+            memcmp(reply, domain, n)) return false;
+        memcpy(result, reply, n);
+        return access(init, domain, "process", {"transition"}) &&
                access(init, domain, "process2", {"nnp_transition", "nosuid_transition"}) &&
                access(domain, init, "fd", {"use"}) &&
                access(init, executable, "file", {"execute", "open", "read", "map"}) &&
@@ -106,24 +106,50 @@ class PolicyQuery final {
                access(domain, other, "file", {}) && confined(domain);
     }
     PolicyQuery() : root(open("/sys/fs/selinux", O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)) {}
-    bool check() {
+    bool check(decision::Reply& reply, bool live) {
         struct statfs fs{};
         Status before{}, after{};
-        return root.value >= 0 && !fstatfs(root.value, &fs) && fs.f_type == SELINUX_MAGIC &&
-               snapshot(before) && number("policy_capabilities/nnp_nosuid_transition") == 1 &&
+        bool ok = root.value >= 0 && !fstatfs(root.value, &fs) && fs.f_type == SELINUX_MAGIC &&
+               snapshot(before) && (!live || before == reply.request.status) &&
+               number("policy_capabilities/nnp_nosuid_transition") == 1 &&
                confined(init) &&
-               service(apex, "system_u:system_r:uke_android_apexd_t:s0", manager) &&
-               service(manager, "system_u:system_r:uke_android_servicemanager_t:s0", apex) &&
+               service(apex, "system_u:system_r:uke_android_apexd_t:s0", manager, reply.apex) &&
+               service(manager, "system_u:system_r:uke_android_servicemanager_t:s0", apex, reply.manager) &&
                snapshot(after) && before == after;
+        if (ok) reply.avSequence = sequence;
+        return ok;
     }
 public:
     static bool ready() {
-        constexpr char domain[] = "system_u:system_r:uke_android_query_t:s0";
+        decision::Reply result{};
         frames::Fd current(open("/proc/self/attr/current", O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
         char label[128]{};
         return prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1 && current.value >= 0 &&
-               read(current.value, label, sizeof(label)) == sizeof(domain) &&
-               !memcmp(label, domain, sizeof(domain)) && PolicyQuery().check();
+               read(current.value, label, sizeof(label)) == sizeof(decision::issuer) &&
+               !memcmp(label, decision::issuer, sizeof(decision::issuer)) &&
+               PolicyQuery().check(result, false);
+    }
+
+    static bool serve() {
+        int pair[2];
+        if (!ready() || socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return false;
+        frames::Fd server(pair[0]), client(pair[1]);
+        if (!frames::sendPacket(STDIN_FILENO, decision::Offer{}, client.value)) return false;
+        client.reset();
+        close(STDIN_FILENO);
+        decision::Request first{};
+        for (auto stage : {decision::checkBootstrap, decision::checkSecond}) {
+            decision::Reply result{};
+            if (!decision::receive(server.value, result.request, stage == decision::checkBootstrap ? 30000 : 4000) ||
+                result.request.operation != stage) return false;
+            if (stage == decision::checkBootstrap) first = result.request;
+            else if (!(first.status == result.request.status) ||
+                     !memcmp(first.nonce, result.request.nonce, sizeof(first.nonce))) return false;
+            if (!PolicyQuery().check(result, true) ||
+                send(server.value, &result, sizeof(result), MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof(result))
+                return false;
+        }
+        return true;
     }
 };
 } // namespace uke::session::hosted

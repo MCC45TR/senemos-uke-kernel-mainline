@@ -58,6 +58,12 @@ static bool mapChild(pid_t pid, const char* name) {
 
 static bool run(const char* path, int expected) {
     bool bionic = !strcmp(path, "/bionic");
+    const bool live = bionic && (expected == 54 || expected >= 61);
+    uke::session::hosted::PolicyChannel channel;
+    if (live && !channel.begin()) {
+        dprintf(2, "policy channel failed errno=%d\n", errno);
+        return false;
+    }
     int gate[2]{};
     clone_args args{};
     args.flags = CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID;
@@ -80,7 +86,11 @@ static bool run(const char* path, int expected) {
             }
             if (expected == 52 && umount2("/sys/fs/selinux/mls", MNT_DETACH)) _exit(23);
             if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(9);
-            const char* mode = expected == 52 ? "incomplete" : expected == 50 ? "gate" : "read";
+            if (live && !channel.exportToChild()) _exit(24);
+            const char* mode = expected == 54 ? "live" : expected == 52 ? "incomplete" :
+                               expected == 50 ? "gate" : expected == 61 ? "order" :
+                               expected == 62 ? "stale" : expected == 63 ? "disconnect" :
+                               expected == 64 ? "repeated" : "read";
             execl(path, path, mode, nullptr);
             _exit(19);
         }
@@ -101,7 +111,7 @@ static bool run(const char* path, int expected) {
         return false;
     }
     dprintf(2, "exec %s exit=%d expected=%d\n", path, WEXITSTATUS(status), expected);
-    return WEXITSTATUS(status) == expected;
+    return WEXITSTATUS(status) == expected && (!live || channel.finish() == (expected == 54));
 }
 
 static bool test() {
@@ -149,7 +159,10 @@ static bool test() {
                                  "/system/lib64/libpcre2.so", "/system/lib64/liblog.so",
                                  "/system/lib64/libpackagelistparser.so", "/system/lib64/libselinux.so"})
             if (!label(path, "system_u:object_r:uke_probe_lib_t:s0")) return false;
-        if (!run("/bionic", 40) || !run("/bionic", 50) || !run("/bionic", 52)) return false;
+        for (int code : {54, 40, 50, 52, 61, 62, 63, 64})
+            if (!run("/bionic", code)) return false;
+        dprintf(2, "PASS refused out-of-order, stale, disconnected and repeated policy requests\n");
+        dprintf(2, "PASS mapped Bionic PID 1 received live create and access decisions\n");
         dprintf(2, "PASS mapped PID 1 refuses incomplete policy view\n");
         dprintf(2, "PASS hosted gate still requires live create and access decisions\n");
         dprintf(2, "PASS PenguinOS Bionic reads enforcing view, classes and service labels\n");

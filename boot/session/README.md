@@ -79,7 +79,9 @@ requires a successful host policy check as described below. The isolated
 namespace tests exercise the lower layer separately. Guest ID zero maps to the login.
 Provision exclusive subordinate ranges large enough for every Android
 profile. Keep the guest object alive and monitor its pidfd. A successful
-return confirms the mapping handshake only. Call `stop()` to terminate
+return confirms the mapping handshake and completion of both policy
+responses. Service and UI readiness must be checked separately.
+Call `stop()` to terminate
 and reap the namespace before releasing the profile.
 
 In the bootstrap child prepare the four boot files described below before
@@ -92,7 +94,7 @@ mounts. The hosted mount watcher reads `/proc/self/mounts`.
 
 Call `rom::sealForExec(true)` immediately before exec with an explicit
 environment. It replaces standard streams with the guest null device and
-retains only the four prepared descriptors. Any error must terminate the
+retains the four prepared descriptors and the policy channel. Any error must terminate the
 child. Require the hosted init contract, compatible service policy,
 profile ownership and rollback eligibility separately before execution.
 Keep standalone ROMs out of Fedora sessions.
@@ -375,7 +377,9 @@ Fedora's live devices.
    `exportToChild()` before the bootstrap exec. These slots must be
    unused. The inherited O_PATH references identify, in order, the
    Zygote listener, readiness listener, empty request file and window
-   listener. All four must refer to distinct inodes.
+   listener. All four must refer to distinct inodes. Reserve descriptor
+   52 for the policy channel installed by `Guest::start` before invoking
+   the callback. Preserve it through the first stage and SELinux setup.
 3. Inside the isolated user and mount namespaces, run
    `uke::session::hosted::prepareBootFiles(directory)` as PID 1 before
    detaching the old root. This reopens the sources in the new mount
@@ -405,7 +409,7 @@ transitions and entrypoint permissions for apexd and servicemanager.
 The checks include the restrictions imposed by no-new-privileges and
 nosuid. The hosted branch never loads policy or changes enforcement.
 Missing policy query support or a refused transition stops startup with
-status 125. The host check does not answer guest transaction requests.
+status 125. The dedicated helper answers only the bootstrap queries.
 Keep the runtime disabled until an enforcing host integration is available.
 
 `rom::enterRoot` creates a read-only tmpfs over the guest's empty
@@ -415,8 +419,8 @@ These mounts are nosuid, nodev and noexec. The SELinux setup process
 checks the view before setting libselinux's mount path for that exec.
 It can read enforcement and resolve classes. The view excludes the
 host control files and both read-write query nodes. Never expose the
-host selinuxfs root. Live create and access decisions still require a
-separate guest transport and checks after subsequent execs.
+host selinuxfs root. Second-stage init must recheck the view and set
+the library path again before processing service definitions.
 
 The single-session Fedora profile pins init to
 `system_u:system_r:uke_android_init_t:s0` and requires the dedicated
@@ -426,18 +430,26 @@ Close unrelated descriptors before exec.
 
 The host broker checks the owner, mode and SELinux label of
 `/usr/libexec/uke-android-policy-query` and runs that inode with
-no-new-privileges and an empty environment. The helper accepts no
-arguments or guest input. Its dedicated `uke_android_query_t` domain
+no-new-privileges and an empty environment. Its dedicated `uke_android_query_t` domain
 queries the live kernel for a fixed set of transitions, required
 permissions and prohibited access. Only the selinuxfs `access` and
 `create` transactions need read-write opens. The helper checks the
-enforcement state and policy generation across the queries. Only its
-exit status reaches the broker. Any failure prevents namespace creation.
-Keep Android domains separate from the helper and retain the checks
-inside init, since policy can change after preflight.
+enforcement state and policy generation across the queries.
+
+In `--bootstrap` mode the helper creates an anonymous Unix seqpacket
+pair after preflight and passes one endpoint to the broker. The broker
+and init verify its SELinux peer label. SELinux setup and second-stage
+init each issue one ordered request with a fresh nonce and a snapshot
+of the kernel status. The helper repeats its fixed queries and returns
+the two kernel-computed contexts only if all checks pass. It accepts
+no caller-selected paths, labels or permissions. Second-stage init
+closes descriptor 52 before starting services. The service lookup
+requires a matching executable path, label, current init domain and
+unchanged policy. Explicit service context overrides are refused in
+hosted mode. Other Android services still need policy integration.
 
 The fragment supplies no production launcher transition, file labelling,
-device access or guest transaction transport. The helper is a development
+device access or general Android SELinux interface. The helper is a development
 input and is absent from the session RPM. Do not install the fragment
 or relabel the original Android filesystem.
 
@@ -463,8 +475,9 @@ For the Bionic variant use the generated headers from `init-apex.sh`
 above and the matching raw PenguinOS GApps system image. The test
 extracts and verifies the pinned files with debugfs and SHA-256.
 It runs a mapped PID 1 with the Android bootstrap linker, reads the
-labels of two service files in RAM and checks refusal of an incomplete
-view and missing query transport. The fixture uses the linker's default
+labels of two service files in RAM and repeats the live checks across
+exec. It tests missing transport, an incomplete view, wrong order,
+stale policy, disconnect and nonce reuse. The fixture uses the linker's default
 library search path. It never executes the service files.
 
 ```sh

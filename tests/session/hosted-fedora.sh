@@ -165,6 +165,8 @@ grep -qF 'PASS confined query helper' serial
 grep -qF 'PASS hosted enforcing transitions with NNP and nosuid' serial
 if (( $# == 9 )); then
     grep -qF 'PASS PenguinOS Bionic reads enforcing view, classes and service labels' serial
+    grep -qF 'PASS mapped Bionic PID 1 received live create and access decisions' serial
+    grep -qF 'PASS refused out-of-order, stale, disconnected and repeated policy requests' serial
     grep -qF 'PASS mapped PID 1 refuses incomplete policy view' serial
     grep -qF 'PASS hosted gate still requires live create and access decisions' serial
 fi

@@ -13,7 +13,7 @@ mkdir -- "$2"
 cd "$2"
 bash "$src/penguin-shell.sh" "$projects" "$PWD/patches"
 mkdir -p core/init
-for f in first_stage_init init mount_namespace mount_handler selinux; do
+for f in first_stage_init init mount_namespace mount_handler selinux service; do
     git --git-dir="$projects/system/core.git" show "HEAD:init/$f.cpp" >"core/init/$f.cpp"
 done
 git -C core apply --whitespace=error-all "$PWD/patches/system-core.patch"

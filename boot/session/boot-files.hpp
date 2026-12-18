@@ -2,6 +2,7 @@
 #pragma once
 
 #include "android/hosted-dev.hpp"
+#include "android/uke-policy-channel.hpp"
 #include "frames.hpp"
 
 namespace uke::session::hosted {
@@ -21,7 +22,7 @@ public:
         for (int i = 0; i < count; ++i) {
             frames::Fd file(openat(dir.value, names[i], O_PATH | O_NOFOLLOW | O_CLOEXEC));
             if (file.value < 0 || !identity(file.value, i, st, getuid(), getgid())) return false;
-            files[i].reset(fcntl(file.value, F_DUPFD_CLOEXEC, first + count));
+            files[i].reset(fcntl(file.value, F_DUPFD_CLOEXEC, decision::slot + 1));
             if (files[i].value < 0) return false;
         }
         return true;

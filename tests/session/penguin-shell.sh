@@ -24,6 +24,7 @@ git --git-dir="$projects/system/core.git" show "HEAD:$first" >"core/$first"
 git --git-dir="$projects/system/core.git" show HEAD:init/mount_handler.cpp >core/init/mount_handler.cpp
 git --git-dir="$projects/system/core.git" show HEAD:init/init.cpp >core/init/init.cpp
 git --git-dir="$projects/system/core.git" show HEAD:init/selinux.cpp >core/init/selinux.cpp
+git --git-dir="$projects/system/core.git" show HEAD:init/service.cpp >core/init/service.cpp
 mkdir -p base/core/jni
 git --git-dir="$projects/frameworks/base.git" show "HEAD:$zygote" >"base/$zygote"
 mkdir -p "base/$(dirname "$startup")"
@@ -50,6 +51,7 @@ cmp core/init/uke-hosted-dev.hpp "$src/android/hosted-dev.hpp"
 cmp core/init/uke-hosted-apex.hpp "$src/android/hosted-apex.hpp"
 cmp core/init/uke-hosted-first.hpp "$src/android/hosted-first.hpp"
 cmp core/init/uke-hosted-policy.hpp "$src/android/hosted-policy.hpp"
+cmp core/init/uke-policy-channel.hpp "$src/android/uke-policy-channel.hpp"
 cmp core/init/uke-hosted-dev.LICENSE "$src/../../LICENSE"
 grep -Fq 'fp_(fopen("/proc/self/mounts", "re"), fclose)' core/init/mount_handler.cpp
 if grep -Fq '/proc/mounts' core/init/mount_handler.cpp; then exit 1; fi
@@ -63,7 +65,13 @@ grep -Fqx '        execl(binary, binary, "selinux_setup", "--uke-hosted", nullpt
 grep -Fqx '        _exit(126);' stage
 sed -n '/^int SetupSelinux(char\*\* argv) {$/,/SetStdioToDevNull(argv);/p' core/init/selinux.cpp >policy
 grep -Fqx '            !::uke::session::hosted::Policy::ready()) _exit(125);' policy
-grep -Fqx '        execl(binary, binary, "second_stage", nullptr);' policy
+grep -Fqx '        execl(binary, binary, "second_stage", "--uke-hosted", nullptr);' policy
+sed -n '/^int SecondStageMain(/,/SetStdioToDevNull(argv);/p' core/init/init.cpp >resume
+grep -Fqx '            !::uke::session::hosted::Policy::resume()) _exit(125);' resume
+sed -n '/^static Result<std::string> ComputeContextFromExecutable/,/^}/p' core/init/service.cpp >service
+grep -Fq 'Policy::serviceContext(service_path.c_str())' service
+grep -Fq 'security_compute_create(' service
+grep -Fqx '            return Error() << "Explicit SELinux context refused in hosted service";' core/init/service.cpp
 grep -Fqx '        _exit(126);' policy
 for part in "$first" init/selinux.cpp; do
     # Removing the hosted dispatch and includes must recover the native source exactly.
@@ -163,11 +171,12 @@ fi
 apply -R
 [[ ! -e core/init/uke-hosted-dev.hpp && ! -e core/init/uke-hosted-dev.LICENSE &&
    ! -e core/init/uke-hosted-apex.hpp && ! -e core/init/uke-hosted-first.hpp &&
-   ! -e core/init/uke-hosted-policy.hpp ]]
+   ! -e core/init/uke-hosted-policy.hpp && ! -e core/init/uke-policy-channel.hpp ]]
 git --git-dir="$projects/system/core.git" show "HEAD:$first" | cmp - "core/$first"
 git --git-dir="$projects/system/core.git" show HEAD:init/mount_handler.cpp | cmp - core/init/mount_handler.cpp
 git --git-dir="$projects/system/core.git" show HEAD:init/init.cpp | cmp - core/init/init.cpp
 git --git-dir="$projects/system/core.git" show HEAD:init/selinux.cpp | cmp - core/init/selinux.cpp
+git --git-dir="$projects/system/core.git" show HEAD:init/service.cpp | cmp - core/init/service.cpp
 echo 'PASS isolated first stage and SELinux dispatch before hardware setup, native source unchanged'
 apply --check
 echo "PASS reproducible, reversible PenguinSystemUI and WM Shell integration patches"
