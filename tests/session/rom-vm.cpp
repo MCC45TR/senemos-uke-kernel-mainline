@@ -184,7 +184,7 @@ static void linkerConfig() {
     dprintf(2, "PASS Android linkerconfig from verified factory APEX\n");
 }
 
-static void isolate(frames::Fd tree, bool diagnostic, bool bootstrap) {
+static void isolate(frames::Fd tree, bool diagnostic, bool bootstrap, bool probe = false) {
     rom::Guest guest;
     const rom::IdRange mapping{1000, 100000, 65535};
     for (auto bad : {rom::IdRange{0, 100000, 65535}, {65534, 100000, 65535},
@@ -202,7 +202,19 @@ static void isolate(frames::Fd tree, bool diagnostic, bool bootstrap) {
         receiver.reset();
         umask(0022);
         if (!diagnostic) bootFixture();
+        if (probe) {
+            frames::Fd input(open("/init-apex", O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+            check(input.value >= 0 && fcntl(input.value, F_DUPFD, 47) == 47, "mount probe");
+        }
         rom::enterRoot(root, "/android");
+        if (probe) {
+            check(!close_range(3, 46, 0) && !close_range(52, ~0U, 0), "close probe descriptors");
+            char program[] = "/init-apex", mode[] = "--uke-hosted";
+            char* args[] = {program, mode, nullptr};
+            char* env[] = {nullptr};
+            execveat(47, "", args, env, AT_EMPTY_PATH);
+            _exit(126);
+        }
         check(dup2(sender.value, 3) == 3 && !close_range(4, hosted::first - 1, 0) &&
               !close_range(hosted::first + hosted::count, ~0U, 0), "close old descriptors");
         check(getpid() == 1 && !getppid() && !getuid() && !getgid(), "identity");
@@ -246,7 +258,7 @@ static void isolate(frames::Fd tree, bool diagnostic, bool bootstrap) {
     check(!waitid(P_PIDFD, guest.pidfd(), &status, WEXITED | WNOWAIT) &&
           status.si_code == CLD_EXITED && !status.si_status, "guest status");
     guest.stop();
-    dprintf(2, "PASS four private boot mounts survived namespace switch, descriptors closed\n");
+    if (!probe) dprintf(2, "PASS four private boot mounts survived namespace switch, descriptors closed\n");
 }
 
 static void exercise(const std::string& record, const std::string& id) {
@@ -291,9 +303,16 @@ static void exercise(const std::string& record, const std::string& id) {
             readPackage("system_ext", name);
         for (const char* name : {"Phonesky", "PrebuiltGmsCoreVic"}) readPackage("product", name);
     }
+    frames::Fd probe;
+    if (bootstrap && !access("/init-apex", X_OK)) {
+        probe.reset(open_tree(AT_FDCWD, "/android", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
+                              AT_RECURSIVE));
+        check(probe.value >= 0, "clone mount probe tree");
+    }
     frames::Fd childRoot(open_tree(AT_FDCWD, "/android", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
                                    AT_RECURSIVE));
     check(childRoot.value >= 0 && !umount2("/android", UMOUNT_NOFOLLOW | MNT_DETACH), "teardown");
+    if (probe.value >= 0) isolate(std::move(probe), false, false, true);
     isolate(std::move(childRoot), readFile("/proc/cmdline").find(" uke.second=1 ") != std::string::npos,
             bootstrap);
     for (auto dev : mounted) {

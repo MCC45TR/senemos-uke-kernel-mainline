@@ -6,12 +6,19 @@ export LC_ALL=C
 gapps=0
 second=0
 apex=0
+probe=0
+if [[ ${1:-} == --init-mounts && $# -gt 1 ]]; then
+    probe=1
+    helper=$(realpath -e "$2")
+    shift 2
+fi
 if [[ ${1:-} == --bootstrap ]]; then apex=1; shift; fi
 if [[ ${1:-} == --second-stage ]]; then second=1; shift; fi
 if [[ ${1:-} == --penguin-gapps ]]; then gapps=1; shift; fi
-[[ $# == 8 && $EUID != 0 && $((apex + second)) -le 1 && $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$ &&
+[[ $# == 8 && $EUID != 0 && $probe -le $apex && $((apex + second)) -le 1 &&
+   $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$ &&
    $4 =~ ^[a-f0-9]{64}$ ]] || {
-    echo "Usage: $0 [--bootstrap|--second-stage] [--penguin-gapps] ROM_ID PAIRED_DIRECTORY LAYOUT LAYOUT_SHA256 SENEMOS_OUTPUT GEN_INIT_CPIO ARM64_TEST_INIT ARM64_SYSROOT" >&2
+    echo "Usage: $0 [[--init-mounts BIONIC_TEST] --bootstrap|--second-stage] [--penguin-gapps] ROM_ID PAIRED_DIRECTORY LAYOUT LAYOUT_SHA256 SENEMOS_OUTPUT GEN_INIT_CPIO ARM64_TEST_INIT ARM64_SYSROOT" >&2
     exit 2
 }
 qemu=$(command -v "${QEMU_SYSTEM_AARCH64:-qemu-system-aarch64}")
@@ -33,7 +40,7 @@ release=$(cat "$kernel/kernel.release")
 tar --strip-components=6 -xf "$kernel/modules.tar.zst" "lib/modules/$release/kernel/drivers/md/"{dm-mod,dm-bufio,dm-verity}.ko
 tar --strip-components=6 -xf "$kernel/modules.tar.zst" "lib/modules/$release/kernel/"{fs/netfs/netfs,fs/9p/9p,net/9p/9pnet,net/9p/9pnet_virtio}.ko
 cp -L "$sysroot"/usr/lib/ld-linux-aarch64.so.1 "$sysroot"/usr/lib64/{libcrypto.so.4,libz.so.1,libstdc++.so.6,libm.so.6,libc.so.6,libgcc_s.so.1} .
-"$gen" - >initrd <<'CPIO'
+cat >manifest <<'CPIO'
 dir /lib 0755 0 0
 dir /lib64 0755 0 0
 file /lib/ld-linux-aarch64.so.1 ld-linux-aarch64.so.1 0555 0 0
@@ -59,6 +66,11 @@ file /dm-mod.ko dm-mod.ko 0400 0 0
 file /dm-bufio.ko dm-bufio.ko 0400 0 0
 file /dm-verity.ko dm-verity.ko 0400 0 0
 CPIO
+if ((probe)); then
+    cp "$helper" init-apex
+    echo 'file /init-apex init-apex 0555 0 0' >>manifest
+fi
+"$gen" manifest >initrd
 mkdir -p images/ramdisk
 for name in system.img system_ext.img product.img vendor.img odm.img ramdisk/init; do
     [[ -f $src/$name && ! -L $src/$name ]]
@@ -77,6 +89,11 @@ if ((second)); then
 else
     grep -qF 'PASS four private boot mounts survived namespace switch, descriptors closed' good
     if ((apex)); then
+        if ((probe)); then
+            grep -qF 'PASS native init mount functions created empty APEX views' good
+            grep -qF 'PASS distinct linker configurations, bootstrap' good
+            grep -qF 'PASS hosted init across exec, separate APEX views and invalid handoffs refused' good
+        fi
         [[ $(grep -c '^PASS bootstrap APEX ' good) == 5 ]]
         grep -qF 'PASS Android linkerconfig from verified factory APEX' good
     fi

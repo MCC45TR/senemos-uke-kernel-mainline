@@ -34,6 +34,8 @@ extract frameworks/base services/core/Android.bp a283b859cb2d1fa9222f4dca3577c33
 extract frameworks/base "$startup" 412c480358054a185e293910184727794bfc8329f845de89087aca70cb5cac98
 extract frameworks/base "$zygote" 898a5d23b60a7dbcaea24c2230b9588cc85ec561fe9b760ad9b5b15ebf60f4b8
 extract system/core "$first" db85be4b80e5e39a4b9df67ba602c1f93ab7ffbc85f1428433994bf59a7c7813
+extract system/core init/init.cpp 83ed96014cf0fa5824cd9464fad106b78b682fb6eb33e6ae0dc83085a9bde093
+extract system/core init/mount_namespace.cpp aca16a8acd8b49776714f6e40ffcd5ef4879a2bfeb68e3e681fea5af3ea35f7f
 extract system/core init/mount_handler.cpp a4a23a2395a2d1964f211e4943acb176343d60385aabf5f1637469e7dea5fd17
 extract frameworks/base services/core/java/com/android/server/SystemService.java 727df5d1e18c683aeb9fa75f9e8d4e06b1c4ea45d2bce7c0f196905a985e13d2
 extract frameworks/base services/core/java/com/android/server/SystemServiceManager.java bf646abde0f9e5aad77c9317c034e25a509ab05c4a6fa0b9974b26690e0a0416
@@ -50,14 +52,27 @@ done
 (
     cd system/core
     cp "$src/android/hosted-dev.hpp" init/uke-hosted-dev.hpp
+    cp "$src/android/hosted-apex.hpp" init/uke-hosted-apex.hpp
     cp "$src/../../LICENSE" init/uke-hosted-dev.LICENSE
-    git add -N -f init/uke-hosted-dev.{hpp,LICENSE}
+    git add -N -f init/uke-hosted-dev.{hpp,LICENSE} init/uke-hosted-apex.hpp
     # A PID-only procfs still exposes the caller's own mount table.
     sed -i 's|/proc/mounts|/proc/self/mounts|g' init/mount_handler.cpp
-    # Mounting earlier would hide all three endpoints behind the new tmpfs.
-    sed -i '/^#include "first_stage_init.h"$/a\#include "uke-hosted-dev.hpp"
-        /CHECKCALL(mount("tmpfs", "\/dev", "tmpfs", MS_NOSUID, "mode=0755"));$/a\    if (argc > 1 && std::string(argv[1]) == "--uke-hosted" &&\n        (argc != 2 || !errors.empty() || !::uke::session::hosted::attachBootFiles())) {\n        _exit(125);\n    }
+    # Mounting earlier would hide the four endpoints behind the new tmpfs.
+    sed -i '/^#include "first_stage_init.h"$/a\#include "uke-hosted-dev.hpp"\n#include "uke-hosted-apex.hpp"
+        /CHECKCALL(mount("tmpfs", "\/dev", "tmpfs", MS_NOSUID, "mode=0755"));$/a\    if (argc > 1 && std::string(argv[1]) == "--uke-hosted" &&\n        (argc != 2 || !errors.empty() || !::uke::session::hosted::attachBootFiles() ||\n         !::uke::session::hosted::Bootstrap::publish())) {\n        _exit(125);\n    }
     ' "$first"
+    # Preserve the verified factory tree. Android still creates and
+    # separates its own default mount namespace and linker configuration.
+    sed -i '/^#include "init.h"$/a\#include "uke-hosted-apex.hpp"
+        /^static void MountExtraFilesystems() {$/,/^}$/ {
+            s/MountExtraFilesystems()/MountExtraFilesystems(bool preserve_bootstrap)/
+            s/if (NeedsTwoMountNamespaces())/if (!preserve_bootstrap \&\& NeedsTwoMountNamespaces())/
+        }
+        /^    MountExtraFilesystems();$/c\    ::uke::session::hosted::Bootstrap uke_bootstrap;\n    if (!uke_bootstrap.select(NeedsTwoMountNamespaces())) _exit(125);\n    MountExtraFilesystems(uke_bootstrap.hosted());
+        /^    if (!SetupMountNamespaces()) {$/,/^    }$/ {
+            /^    }$/a\    if (!uke_bootstrap.attached()) _exit(125);
+        }
+    ' init/init.cpp
     git diff --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ >"$tmp/system-core.patch"
 )
 (
@@ -123,7 +138,11 @@ EOF
     git diff --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ >"$tmp/penguin-systemui.patch"
 )
 grep -Fqx '+#include "uke-hosted-dev.hpp"' system-core.patch
-grep -Fqx '+        (argc != 2 || !errors.empty() || !::uke::session::hosted::attachBootFiles())) {' system-core.patch
+grep -Fqx '+        (argc != 2 || !errors.empty() || !::uke::session::hosted::attachBootFiles() ||' system-core.patch
+grep -Fqx '+         !::uke::session::hosted::Bootstrap::publish())) {' system-core.patch
+grep -Fqx '+    if (!preserve_bootstrap && NeedsTwoMountNamespaces()) {' system-core.patch
+grep -Fqx '+    if (!uke_bootstrap.select(NeedsTwoMountNamespaces())) _exit(125);' system-core.patch
+grep -Fqx '+    if (!uke_bootstrap.attached()) _exit(125);' system-core.patch
 grep -Fqx '+        ":uke_hosted_shell_sources",' frameworks-base.patch
 grep -Fqx '+      (void)::uke::session::reportSystemServer(pid);' frameworks-base.patch
 grep -Fqx '+#include "uke-zygote-server.hpp"' frameworks-base.patch

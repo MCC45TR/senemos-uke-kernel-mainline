@@ -65,9 +65,10 @@ packages.
 
 The result includes read-only active and versioned mounts under
 `/bootstrap-apex` and an inventory for Android linkerconfig. A compatible
-hosted init must preserve this subtree when setting up mount namespaces
-and recursively bind it to `/apex` in the bootstrap namespace. Standalone
-init creates its own tmpfs there. The factory set covers early startup
+hosted init must preserve this subtree when setting up mount namespaces.
+The generated system/core patch checks it before Android recursively
+binds it to `/apex` in the bootstrap namespace. Standalone init creates
+its own tmpfs there. The factory set covers early startup
 only. Later APEX activation, including compressed modules, requires a
 separate post-data view.
 
@@ -125,6 +126,26 @@ test. It requires host debugfs. Inside the VM it runs the ROM's
 The ROM's `linker64 --list` must resolve the Binder and Bionic libraries
 for servicemanager. It also rejects a changed runtime APEX on a disposable
 copy before the guest starts. This mode does not launch Android init.
+
+To exercise the mount functions from the patched PenguinOS tree in the
+same diskless VM, build the Bionic test for ARM64 with the bootstrap
+interpreter. Use a new output directory. Keep the generated sources local.
+
+```sh
+bash tests/session/init-apex.sh "$ANDROID_BUILD_TOP/.repo/projects" "$WORK/mount-source"
+"$ANDROID_CXX" -std=c++20 -O2 -fno-exceptions -fno-rtti -static-libstdc++ \
+  -Wl,--dynamic-linker=/system/bin/bootstrap/linker64 \
+  -I"$WORK/mount-source/core/init" tests/session/init-apex.cpp -o "$WORK/init-apex"
+bash tests/session/rom-vm.sh --init-mounts "$WORK/init-apex" --bootstrap \
+  "$ID" "$PAIR" "$WORK/layout" "$APPROVED_LAYOUT_SHA256" \
+  "$SENEMOS_OUTPUT" "$GEN_INIT_CPIO" "$WORK/rom-vm" "$ARM64_SYSROOT"
+```
+
+This test runs the extracted mount functions and hooks as PID 1 with
+test implementations of logging, Android properties and utility wrappers.
+It selects the two-namespace configuration and uses the ROM's linkerconfig.
+It does not exercise the rest of first-stage init, SELinux policy loading,
+the apexd service or a complete Android boot.
 
 ## Binder devices
 
@@ -313,7 +334,7 @@ git -C "$ANDROID_BUILD_TOP/packages/apps/PenguinSystemUI" apply --check "$NEW_PA
 ```
 
 Use absolute paths. Repeat the three Git commands without `--check` to
-apply. The generator verifies twelve input file digests and refuses to
+apply. The generator verifies fourteen input file digests and refuses to
 replace an existing destination. Recheck the platform APIs and affected
 build targets before updating the digests. The Shell patch adds the
 adapter to the production source group and tracks registration of the
@@ -359,6 +380,15 @@ execute the physical device's init against Fedora's live devices.
    exits the hosted first stage with status 125. Discard the namespace
    on any failed step. Keep the request and window mounts for the
    lifetime of the selected ROM.
+
+The hosted first stage also publishes the identities of the read-only
+factory mounts and inventory across exec. The second stage consumes this
+value before mounting the extra filesystems. It requires the isolated
+PID 1, no-new-privileges flag, private endpoint directory and two mount
+namespaces. After Android switches back to the bootstrap namespace,
+both paths must still identify the original mounts. A missing or
+inconsistent handoff terminates the hosted path. The marker does not
+authorize a ROM or replace the platform policy.
 
 ### Passing a window endpoint into a running guest
 
