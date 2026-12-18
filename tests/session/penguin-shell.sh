@@ -43,6 +43,7 @@ test ! -s format.log
 [[ $(find "$owner" -type f | wc -l) == 18 ]]
 cmp base/services/core/java/com/android/server/uke/HostedWindowGrant.java "$src/server/HostedWindowGrant.java"
 cmp base/services/core/java/com/android/server/uke/HostedWindowManager.java "$src/server/HostedWindowManager.java"
+cmp base/services/core/java/com/android/server/uke/HostedWindowSocket.java "$src/server/HostedWindowSocket.java"
 [[ $(grep -Fc 'startService(new com.android.server.uke.HostedWindowManager(context));' "base/$startup") == 1 ]]
 cmp base/services/core/java/org/senemos/session/WindowWire.java "$src/platform/WindowWire.java"
 grep -Fqx '            org.senemos.session.WindowService.registered(this);' "base/$organizer"

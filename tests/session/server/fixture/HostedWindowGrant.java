@@ -23,6 +23,7 @@ final class HostedWindowGrant implements AutoCloseable {
     static boolean delay;
     final Listener listener;
     private final ParcelFileDescriptor socket;
+    ParcelFileDescriptor duplicate() throws IOException { return socket.dup(); }
     boolean closed;
 
     HostedWindowGrant(Context profile, UserHandle user, Handler worker, IBinder lifetime,

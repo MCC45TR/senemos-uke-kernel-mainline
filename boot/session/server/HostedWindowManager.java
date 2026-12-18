@@ -4,6 +4,7 @@ package com.android.server.uke;
 import android.content.Context;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.UserHandle;
 import android.system.ErrnoException;
@@ -55,6 +56,25 @@ public final class HostedWindowManager extends SystemService {
         stopping.remove(user.getUserHandle());
     }
 
+    // Invoke only from a dedicated worker after ROM, user and input consent.
+    // The one-shot mount must already belong to the selected host login.
+    public AutoCloseable openFromHost(Context profile, UserHandle user, Handler worker,
+            IBinder lifetime, HostedWindowGrant.Listener listener) throws IOException {
+        if (worker == null || worker.getLooper() != Looper.myLooper() ||
+                Looper.myLooper() == Looper.getMainLooper())
+            throw new IOException("Window handoff requires a dedicated worker");
+        synchronized (this) { checkAvailable(user, listener); }
+        // Do not hold the manager lock across I/O. Recheck admission after
+        // receiving the endpoint in case the foreground user changed.
+        return open(profile, user, worker, lifetime, HostedWindowSocket.receive(), listener);
+    }
+
+    private void checkAvailable(UserHandle user, HostedWindowGrant.Listener listener) throws IOException {
+        if (!ready || user == null || listener == null || current != null ||
+                stopping.contains(user) || (target != null && !target.equals(user)))
+            throw new IOException("Hosted window session unavailable");
+    }
+
     // Local caller has authenticated the host and authorized touch for this
     // profile. Consumes socket even on refusal. Keep the worker until ended.
     public AutoCloseable open(Context profile, UserHandle user, Handler worker, IBinder lifetime,
@@ -63,9 +83,7 @@ public final class HostedWindowManager extends SystemService {
         Lease lease = new Lease(user, socket, listener);
         try {
             synchronized (this) {
-                if (!ready || user == null || listener == null || current != null ||
-                        stopping.contains(user) || (target != null && !target.equals(user)))
-                    throw new IOException("Hosted window session unavailable");
+                checkAvailable(user, listener);
                 current = lease;
             }
             // Never hold the manager lock while checking packages or binding.

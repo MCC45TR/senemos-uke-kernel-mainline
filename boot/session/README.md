@@ -197,19 +197,47 @@ The app patch keeps the existing JNI library and adds the frame library,
 internal app picker, private bound service, English and Turkish titles
 and optimizer rules to PenguinSystemUI.
 
-The hosted session launcher must authenticate the host, obtain permission
-for touch input and supply the connected socket. On a dedicated system
-server handler after boot completion, obtain the local manager and
-keep its returned lease until logout or revocation.
+### Passing a window endpoint into a running guest
+
+Use `WindowLaunch` from `window-handoff.hpp` only for application
+windows. The trusted supervisor must select and authenticate the ROM,
+obtain local permission for input and bind the active login to one
+foreground Android profile. Use a fresh private PID and user namespace
+with the desktop UID and GID mapped to guest root. The host launcher
+must remain outside the guest PID namespace.
+
+1. Construct one launch per authorization. Bind only the socket at
+   `launch.path()` read-only at `/dev/uke-host/windows` in the guest.
+   Limit guest access to system_server using the enclosing directory
+   and enforcing policy. Keep the host runtime directory private.
+2. Pin the selected system_server with a pidfd from the trusted process
+   supervisor. Obtain its host UID from the approved user mapping.
+   Never take either identity from the incoming connection.
+3. Call `launch.arm(mappedSystemUid, serverPidfd, report)` on the Qt
+   main thread just before asking the guest to connect. A false return
+   means setup failed. Otherwise the event loop watches the listener
+   for up to 15 seconds. Keep the launch object alive. The owner can
+   close its original pidfd. Delivery requires SO_PEERPIDFD and matching
+   live pidfd identities. The fixed frontend starts after the check.
+4. Unmount the socket after setup failure or when `report(bool sent)`
+   runs. A true result means the host sent one anonymous endpoint.
+   Wait for the guest grant before announcing application readiness.
+   Call `launch.stop()` and discard the grant on failure or revocation.
+   Both a pending transfer and a running session observe login loss.
+
+On a dedicated system server handler after boot completion, obtain the
+local manager and keep its returned lease until logout or revocation.
 
 ```java
 HostedWindowManager manager = LocalServices.getService(HostedWindowManager.class);
-AutoCloseable lease = manager.open(profile, user, worker, lifetime, endpoint, listener);
+AutoCloseable lease = manager.openFromHost(profile, user, worker, lifetime, listener);
 ```
 
 Supply the foreground profile context, matching user handle, handler,
-lifetime Binder, owned endpoint and HostedWindowGrant.Listener. Keep the
-handler alive through teardown. The call consumes the endpoint even if
+lifetime Binder and HostedWindowGrant.Listener. Keep the handler alive
+through teardown. If an authorized local caller already owns the
+endpoint, use `open(profile, user, worker, lifetime, endpoint, listener)`
+instead. The call consumes the endpoint even if
 it refuses an overlapping session. Switching users or stopping the
 owning user shuts down the socket, including outstanding copies. Wait for
 the ended callback before opening a replacement after a successful call.

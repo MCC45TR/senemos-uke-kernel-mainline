@@ -113,6 +113,17 @@ public final class CanvasPeer {
         check(Build.VERSION.SDK_INT == 37 && Build.VERSION.RELEASE.equals("17") &&
                 Build.SUPPORTED_ABIS[0].equals("arm64-v8a"));
         int mode = System.in.read();
+        if (mode == 'n') {
+            com.android.server.uke.WindowLifecycle.refuseTickets();
+            return;
+        }
+        if (mode == 'h') {
+            com.android.server.uke.WindowLifecycle.receive(channel -> {
+                TaskPeer.run();
+                TaskWindows.run(channel, true);
+            });
+            return;
+        }
         if (mode == 's' || mode == 'c') {
             BinderPeer.run(mode == 's', fd);
             return;

@@ -45,7 +45,7 @@ if $canvas; then
         "$src"/platform/headers/*.java
     peers+=("$src/CanvasPeer.java" "$src"/platform/*.java "$guest"/../platform/*.java)
     # Real manager under test with stand-ins for boot callbacks and binding.
-    peers+=("$guest/../server/HostedWindowManager.java" "$src"/server/fixture/*.java)
+    peers+=("$guest"/../server/HostedWindow{Manager,Socket}.java "$src"/server/fixture/*.java)
 fi
 "$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "headers:classes:$sdk" -d tests "${peers[@]}"
 if $canvas; then

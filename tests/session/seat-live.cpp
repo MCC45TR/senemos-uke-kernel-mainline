@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "../../boot/session/frontend.hpp"
 #include "../../boot/session/launcher.hpp"
+#include "../../boot/session/window-handoff.hpp"
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QDBusMetaType>
 #include <QDBusVirtualObject>
 #include <QElapsedTimer>
@@ -11,6 +14,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <poll.h>
+#include <sys/pidfd.h>
 
 using namespace uke::session;
 constexpr auto root = "/org/freedesktop/login1";
@@ -98,6 +102,53 @@ static void require(bool ok, char step) {
     }
 }
 
+// Fake a broken host on the private test mount. Check that even a
+// well-formed descriptor cannot survive a malformed transfer in ART.
+static void rejectTickets() {
+    WindowHandoff handoff;
+    QProcess guest;
+    guest.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    guest.start("/canvas/frames-canvas.sh", {"--handoff", handoff.path()});
+    require(guest.waitForStarted(3000) && guest.write("n", 1) == 1 && guest.waitForBytesWritten(2000), 'n');
+    for (char kind : std::string("MSL02FD")) {
+        pollfd event{handoff.descriptor(), POLLIN, 0};
+        require(poll(&event, 1, 12000) == 1 && (event.revents & POLLIN), kind);
+        frames::Fd channel(accept4(event.fd, nullptr, nullptr, SOCK_CLOEXEC));
+        int pair[2];
+        require(channel.value >= 0 && !socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), kind);
+        frames::Fd probe(pair[0]), offered(pair[1]);
+        if (kind == 'F') offered.reset(open("/dev/null", O_RDONLY | O_CLOEXEC));
+        if (kind == 'D') offered.reset(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+        require(offered.value >= 0, kind);
+        char ticket[] = "UKW1";
+        if (kind == 'M') ticket[0] = '?';
+        const size_t length = kind == 'S' ? 3 : kind == 'L' ? 5 : 4;
+        iovec data{ticket, length};
+        msghdr message{};
+        message.msg_iov = &data;
+        message.msg_iovlen = 1;
+        alignas(cmsghdr) char control[CMSG_SPACE(2 * sizeof(int))]{};
+        if (kind != '0') {
+            int rights[2]{offered.value, offered.value};
+            const auto n = kind == '2' ? sizeof(rights) : sizeof(int);
+            message.msg_control = control;
+            message.msg_controllen = CMSG_SPACE(n);
+            auto header = CMSG_FIRSTHDR(&message);
+            header->cmsg_level = SOL_SOCKET;
+            header->cmsg_type = SCM_RIGHTS;
+            header->cmsg_len = CMSG_LEN(n);
+            memcpy(CMSG_DATA(header), rights, n);
+        }
+        require(sendmsg(channel.value, &message, MSG_NOSIGNAL) == ssize_t(length), kind);
+        offered.reset();
+        channel.reset();
+        pollfd closed{probe.value, 0, 0};
+        require(poll(&closed, 1, 3000) == 1 && (closed.revents & POLLHUP), kind);
+    }
+    require(guest.waitForFinished(5000) && guest.exitStatus() == QProcess::NormalExit &&
+            !guest.exitCode(), 'n');
+}
+
 int main(int argc, char** argv) {
     if (qgetenv("UKE_SEAT_FIXTURE") != "private" || qgetenv("DBUS_SESSION_BUS_ADDRESS").isEmpty()
             || qEnvironmentVariableIsSet("DBUS_SYSTEM_BUS_ADDRESS")
@@ -141,6 +192,52 @@ int main(int argc, char** argv) {
             require(false, 'l');
         } catch (const std::runtime_error&) {}
         command('g');
+        for (char failure : std::string("UPX")) {
+            WindowHandoff handoff;
+            Launcher launcher;
+            frames::Fd client(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+            const auto path = QFile::encodeName(handoff.path());
+            sockaddr_un address{};
+            address.sun_family = AF_UNIX;
+            require(size_t(path.size()) < sizeof(address.sun_path), failure);
+            memcpy(address.sun_path, path.constData(), path.size() + 1);
+            require(!::connect(client.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)), failure);
+            frames::Fd pid(pidfd_open(failure == 'P' ? owner.processId() : getpid(), 0));
+            require(pid.value >= 0, failure);
+            require(!handoff.deliver(launcher, failure == 'U' ? getuid() + 1 : getuid(),
+                                     failure == 'X' ? client.value : pid.value), failure);
+            char byte;
+            require(!launcher.running() && handoff.descriptor() == -1 && !QFile::exists(handoff.path()) &&
+                    !handoff.deliver(launcher, getuid(), pid.value) &&
+                    recv(client.value, &byte, 1, MSG_DONTWAIT) == 0, failure);
+        }
+        std::cout << "PASS window handoff refused wrong UID, unrelated process, invalid pidfd and reuse\n";
+        for (char event : std::string("LST")) {
+            if (event == 'T' && qgetenv("UKE_GUEST_ROOT").isEmpty()) continue;
+            WindowLaunch waiting;
+            const auto path = waiting.path();
+            frames::Fd pinned(pidfd_open(getpid(), 0));
+            int refused = 0;
+            auto report = [&](bool sent) { require(!sent, event); ++refused; };
+            require(waiting.arm(getuid(), pinned.value, report) &&
+                    !waiting.arm(getuid(), pinned.value, report), event);
+            if (event != 'T') command(event);
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (!refused && elapsed.elapsed() < (event == 'T' ? 17500 : 2000)) {
+                app.processEvents();
+                QThread::msleep(event == 'T' ? 20 : 2);
+            }
+            require(refused == 1 && !waiting.running() && !QFile::exists(path) &&
+                    !waiting.arm(getuid(), pinned.value, report), event);
+            waiting.stop();
+            require(refused == 1, event);
+            if (event == 'T') {
+                require(elapsed.elapsed() > 14000, event);
+                std::cout << "PASS absent Android worker timed out and released the socket" << std::endl;
+            }
+        }
+        std::cout << "PASS pending Android transfer cancelled on lock and sleep" << std::endl;
         for (char key : std::string("LSQ")) {
             Launcher launcher;
             bool windows = key != 'S';
@@ -198,18 +295,12 @@ int main(int argc, char** argv) {
             }
             launcher.stop();
         }
-        auto canvas = [&](bool tasks) {
+        auto canvas = [&](bool tasks, bool across = false) {
             Launcher launcher;
-            auto peer = launcher.start(tasks ? Launcher::Mode::windows : Launcher::Mode::outputs);
+            std::optional<WindowLaunch> mounted;
+            auto running = [&] { return mounted ? mounted->running() : launcher.running(); };
             QProcess guest;
             guest.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-            guest.setChildProcessModifier([fd = peer.value] {
-                if (fcntl(fd, F_SETFD, 0) < 0) _exit(126);
-            });
-            guest.start("/canvas/frames-canvas.sh", {QString::number(peer.value)});
-            require(guest.waitForStarted(3000), 'g');
-            peer.reset();
-            require(guest.write(tasks ? "w" : "o", 1) == 1 && guest.waitForBytesWritten(2000), 'o');
             auto line = [&] {
                 QElapsedTimer timer;
                 timer.start();
@@ -220,6 +311,45 @@ int main(int argc, char** argv) {
                 }
                 return guest.readLine().trimmed();
             };
+            if (across) {
+                auto path = mounted.emplace().path();
+                guest.start("/canvas/frames-canvas.sh", {"--handoff", path});
+                require(guest.waitForStarted(3000), 'g');
+                QByteArray info;
+                for (int i = 0; i < 32; ++i) {
+                    const auto field = line();
+                    require(!field.isEmpty(), 'i');
+                    info += field;
+                    if (field == "}") break;
+                }
+                int pid = QJsonDocument::fromJson(info).object().value("child-pid").toInt();
+                require(pid > 1, 'p');
+                frames::Fd pinned(pidfd_open(pid, 0));
+                require(pinned.value >= 0, 'P');
+                int delivered = 0;
+                require(mounted->arm(getuid(), pinned.value, [&](bool sent) {
+                    require(sent, 'D');
+                    ++delivered;
+                }), 'a');
+                pinned.reset();
+                require(guest.write("h", 1) == 1 && guest.waitForBytesWritten(2000), 'h');
+                QElapsedTimer elapsed;
+                elapsed.start();
+                while (!delivered && elapsed.elapsed() < 16000) {
+                    app.processEvents();
+                    QThread::msleep(2);
+                }
+                require(delivered == 1 && mounted->path().isEmpty() && !QFile::exists(path), 'D');
+            } else {
+                auto peer = launcher.start(tasks ? Launcher::Mode::windows : Launcher::Mode::outputs);
+                guest.setChildProcessModifier([fd = peer.value] {
+                    if (fcntl(fd, F_SETFD, 0) < 0) _exit(126);
+                });
+                guest.start("/canvas/frames-canvas.sh", {QString::number(peer.value)});
+                require(guest.waitForStarted(3000), 'g');
+                peer.reset();
+                require(guest.write(tasks ? "w" : "o", 1) == 1 && guest.waitForBytesWritten(2000), 'o');
+            }
             QList<QByteArray> live;
             if (tasks) {
                 auto pair = line().split(' ');
@@ -233,7 +363,7 @@ int main(int argc, char** argv) {
                         first[1].toULongLong() && second[1].toULongLong() && first[1] != second[1], 'v');
                 live = {first[1], second[1]};
             }
-            require(launcher.running(), 'r');
+            require(running(), 'r');
             command('L');
             // A per-view HUP may precede the control EOF. Each announced
             // output can retire once, and no new frame may follow the lock.
@@ -247,13 +377,16 @@ int main(int argc, char** argv) {
             require((guest.state() == QProcess::NotRunning || guest.waitForFinished(5000)) &&
                     guest.exitStatus() == QProcess::NormalExit && !guest.exitCode(), 'q');
             app.processEvents();
-            require(!launcher.running(), 'l');
+            require(!running(), 'l');
         };
         if (!qgetenv("UKE_GUEST_ROOT").isEmpty()) {
+            rejectTickets();
             canvas(false);
             std::cout << "PASS standalone frontend and ARM64 Canvas on both outputs" << std::endl;
             canvas(true);
             std::cout << "PASS standalone frontend and ARM64 task pair locked together" << std::endl;
+            canvas(true, true);
+            std::cout << "PASS private mount and pinned Android process received two task windows" << std::endl;
         }
         owner.closeWriteChannel();
         require(owner.waitForFinished(2000) && owner.exitCode() == 0, 'q');

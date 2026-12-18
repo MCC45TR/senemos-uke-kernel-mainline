@@ -2,6 +2,13 @@
 # SPDX-License-Identifier: MIT
 # Run only from the private directory produced by prepare-art.sh --canvas.
 set -Eeuo pipefail
+mounts=()
+if [[ $# == 2 && $1 == --handoff && -S $2 ]]; then
+    exec 3>&1
+    mounts=(--as-pid-1 --info-fd 3 --ro-bind "$2" /dev/uke-host/windows)
+    # The test runtime requires a numeric argument. Mode h ignores it.
+    set -- 3
+fi
 [[ $# == 1 && $1 =~ ^[0-9]+$ ]] || exit 2
 ulimit -c 0
 here=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -18,7 +25,7 @@ exec timeout -k 2 25 bwrap --unshare-all --uid 0 --gid 0 --die-with-parent --cle
     --ro-bind "$here/qemu-aarch64-static" /qemu --ro-bind "$here/apex" /apex \
     --ro-bind "$here/generated" /linkerconfig \
     --ro-bind "$here/system" /system \
-    --dev /dev --ro-bind "$here/abi" /dev/__properties__ --proc /proc --tmpfs /tmp --tmpfs /data --dir /data/dalvik-cache --ro-bind "$here/app" /data/local/tmp \
+    --dev /dev "${mounts[@]}" --ro-bind "$here/abi" /dev/__properties__ --proc /proc --tmpfs /tmp --tmpfs /data --dir /data/dalvik-cache --ro-bind "$here/app" /data/local/tmp \
     --setenv ANDROID_ROOT /system --setenv ANDROID_ART_ROOT "$a" --setenv ANDROID_DATA /data \
     --setenv ANDROID_I18N_ROOT /apex/com.android.i18n --setenv ANDROID_TZDATA_ROOT /apex/com.android.tzdata \
     --setenv TZ UTC --setenv TMPDIR /tmp --setenv BOOTCLASSPATH "$bc" \

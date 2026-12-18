@@ -73,7 +73,7 @@ EOF
     # services/core/Android.bp untouched for the optional document patch.
     server=services/core/java
     mkdir -p "$server"/{com/android/server/uke,org/senemos/session}
-    cp "$src"/server/HostedWindow{Grant,Manager}.java "$server/com/android/server/uke/"
+    cp "$src"/server/HostedWindow{Grant,Manager,Socket}.java "$server/com/android/server/uke/"
     # Instantiate directly so no additional reflection keep rule is needed.
     sed -i '/^        t.traceBegin("SleepModeService");$/i\        t.traceBegin("StartHostedWindowManager");\n        mSystemServiceManager.startService(new com.android.server.uke.HostedWindowManager(context));\n        t.traceEnd();\n' "$startup"
     cp "$src/platform/WindowWire.java" "$server/org/senemos/session/"

@@ -55,6 +55,10 @@ timeout -k 2 55 env -i PATH=/usr/bin:/bin HOME="$tmp" XDG_RUNTIME_DIR="$tmp" UKE
 grep -qF 'PASS launched Wayland frontend' "$tmp/launch.log"
 if [[ -n $canvas ]]; then
     grep -qF 'PASS standalone frontend and ARM64 Canvas on both outputs' "$tmp/launch.log"
-    [[ $(grep -cF 'Task channel HUP and EOF' "$tmp/launch.log") == 2 ]]
+    [[ $(grep -cF 'Task channel HUP and EOF' "$tmp/launch.log") == 4 ]]
+    grep -qF 'PASS host endpoint received by Android manager across namespaces' "$tmp/launch.log"
+    grep -qF 'PASS Android rejected seven malformed window transfers' "$tmp/launch.log"
+    grep -qF 'PASS absent Android worker timed out and released the socket' "$tmp/launch.log"
+    grep -qF 'PASS private mount and pinned Android process' "$tmp/launch.log"
     grep -qF 'PASS standalone frontend and ARM64 task pair locked together' "$tmp/launch.log"
 fi

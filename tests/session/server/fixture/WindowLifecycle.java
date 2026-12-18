@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 package com.android.server.uke;
 
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.UserHandle;
 import android.system.ErrnoException;
@@ -118,6 +120,45 @@ public final class WindowLifecycle implements HostedWindowGrant.Listener {
             check(ended == 3);
         }
         System.err.println("PASS window manager boot, exclusive profile, switch while binding and cutoff");
+    }
+
+    public interface Client { void run(int fd) throws IOException; }
+
+    public static void refuseTickets() throws IOException {
+        for (String reason : new String[]{"Invalid window handoff", "Invalid window handoff",
+                "Invalid window handoff", "Invalid window handoff", "Invalid window handoff",
+                "Expected a window socket", "Disconnected window endpoint"}) {
+            try {
+                HostedWindowSocket.receive().close();
+                throw new AssertionError("Accepted invalid ticket");
+            } catch (IOException expected) {
+                if (!reason.equals(expected.getMessage())) throw expected;
+            }
+        }
+        System.err.println("PASS Android rejected seven malformed window transfers");
+    }
+
+    public static void receive(Client client) throws IOException {
+        WindowLifecycle fixture = new WindowLifecycle();
+        fixture.manager.onStart();
+        if (Looper.myLooper() == null) Looper.prepare();
+        Handler worker = new Handler(Looper.myLooper());
+        UserHandle user = UserHandle.getUserHandleForUid(10002);
+        try {
+            fixture.manager.openFromHost(null, user, worker, null, fixture);
+            throw new AssertionError("Window handoff before boot");
+        } catch (IOException expected) {
+            check("Hosted window session unavailable".equals(expected.getMessage()));
+        }
+        fixture.manager.onBootPhase(SystemService.PHASE_BOOT_COMPLETED);
+        AutoCloseable lease = fixture.manager.openFromHost(null, user, worker, null, fixture);
+        try (ParcelFileDescriptor copy = HostedWindowGrant.last.duplicate()) {
+            client.run(copy.getFd());
+        } finally {
+            try { lease.close(); } catch (Exception e) { throw new IOException(e); }
+        }
+        check(fixture.ended == 1);
+        System.err.println("PASS host endpoint received by Android manager across namespaces");
     }
 
     public static void run() throws IOException {
