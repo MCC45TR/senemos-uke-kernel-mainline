@@ -33,6 +33,8 @@ grep -Fxq "$vpin  v4.sha256" "$review"
 for dir in "$super" "$v4" "$recovery" "$signed";do
     (cd "$dir";sha256sum --strict --quiet -c SHA256SUMS)
 done
+bash "$here/../../boot/android17/penguin/shared-layout.sh" "$super/shared-super.json" \
+    "$super/layout.txt" "$super/logical.sha256" "$slot"
 release=$(jq -er 'select(.proof_only and .flash_targets==[])|.release_id' "$v4/shared-v4.json")
 jq -e --arg slot "$slot" --arg pin "$vpin" --arg release "$release" \
     --arg boot "$(digest "$v4/boot.img")" --arg child "$(digest "$signed/vbmeta_system.img")" '

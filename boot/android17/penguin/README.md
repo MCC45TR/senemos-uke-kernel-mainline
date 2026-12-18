@@ -1125,6 +1125,33 @@ tests/boot-dispatch/android17-penguin-shared-super.sh "$GEOMETRY" \
     --verify "$NEW_DIRECTORY" "$SUPER_PIN" "$CORE_SHA256"
 ```
 
+### Populate a single shared Android slot
+
+When a framework and its vendor images fit one group but two copies
+exceed the physical capacity, select one Android slot explicitly. Supply
+the matching shared logical and v4 directories from the same signed
+core. Use `a` or `b` for `SLOT`. The default command above continues
+to require both sets. A failed two-slot build never switches modes.
+
+```bash
+boot/android17/penguin/shared-super.sh --single "$SLOT" "$GEOMETRY" \
+    "$LOGICAL" "$LOGICAL_PIN" "$V4" "$V4_PIN" "$NEW_DIRECTORY"
+(cd "$NEW_DIRECTORY" && sha256sum SHA256SUMS)
+tests/boot-dispatch/android17-penguin-shared-super.sh "$GEOMETRY" \
+    "$LOGICAL" "$LOGICAL_PIN" "$V4" "$V4_PIN" \
+    --verify-single "$NEW_DIRECTORY" "$SUPER_PIN" "$CORE_SHA256" "$SLOT"
+tests/boot-dispatch/android17-penguin-single-layout.sh "$SLOT" "$NEW_DIRECTORY"
+```
+
+The second manifest version records one populated slot and an explicit
+`empty_slot`. The builder compares the three metadata tables, extracts
+all fourteen entries and checks seven empty files and seven byte matches.
+The layout check binds the slot declarations to the read-only groups,
+physical extents, logical byte counts and digest names. Signing and guest
+tests require the populated slot. The empty group offers no Android
+rollback image. Fedora still needs separate storage, a verified boot
+path and its own recovery. No OTA snapshot allocation is implied.
+
 Keep this whole-device super image off the tablet. It replaces both
 groups and carries no root AVB authorization. It cannot migrate Fedora
 from userdata or provision the selector state partition.
@@ -1201,7 +1228,8 @@ TMPDIR="$PRIVATE_WORK" tests/boot-dispatch/android17-penguin-restore-super.sh \
 
 This PC test checks the original volume extents and types, applies
 the expanded image to a disposable file, reads all fourteen logical
-images and restores every byte from backup. It does not test a
+entries, checks any declared empty group and restores every byte from
+backup. It does not test a
 bootloader write or authorize a device installation. Keep recovery
 backups separate from releases and source repositories.
 

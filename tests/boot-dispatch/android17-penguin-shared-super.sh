@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# PC only. Exercise a mirrored allocation or recheck a retained mirror.
+# PC only. Exercise a mirrored allocation or recheck a retained image.
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
-[[ $EUID != 0 && ( $# == 5 || ( $# == 9 && ${6:-} == --verify ) ) ]] || {
-    echo "Usage: $0 GEOMETRY LOGICAL LOGICAL_PIN V4 V4_PIN [--verify SUPER SUPER_PIN CORE_PIN]" >&2;exit 2
+[[ $EUID != 0 && ( $# == 5 || ( $# == 9 && ${6:-} == --verify ) ||
+    ( $# == 10 && ${6:-} == --verify-single && ${10:-} =~ ^[ab]$ ) ) ]] || {
+    echo "Usage: $0 GEOMETRY LOGICAL LOGICAL_PIN V4 V4_PIN [--verify SUPER SUPER_PIN CORE_PIN | --verify-single SUPER SUPER_PIN CORE_PIN a|b]" >&2;exit 2
 }
 self=$(realpath -e "$0")
 builder=$(realpath -e "$(dirname "$self")/../../boot/android17/penguin/shared-super.sh")
@@ -14,8 +15,10 @@ logical=$(realpath -e "$2")
 v4=$(realpath -e "$4")
 slot=("$logical" "$3" "$v4" "$5")
 digest(){ sha256sum <"$1"|cut -d' ' -f1; }
-check_mirror(){
+check_image(){
     local mirror=$1 super_pin=$2 core=$3 part name hash s
+    local -a populated=(a b)
+    if [[ -n ${4:-} ]];then populated=("$4");fi
     local -a parts=(system system_ext product vendor odm system_dlkm vendor_dlkm)
     [[ $core =~ ^[a-f0-9]{64}$ && $super_pin =~ ^[a-f0-9]{64}$ ]]
     local -a leaves=({odm,product,system,system_dlkm,system_ext,vbmeta_system,vendor,vendor_dlkm}.img shared.json)
@@ -26,16 +29,17 @@ check_mirror(){
     done
     [[ $(digest "$mirror/SHA256SUMS") == "$super_pin" &&
        $(digest "$logical/SHA256SUMS") == "${slot[1]}" && $(digest "$v4/SHA256SUMS") == "${slot[3]}" ]]
-    jq -es --arg logical "${slot[1]}" --arg boot "${slot[3]}" --arg core "$core" \
+    bash "$(dirname "$builder")/shared-layout.sh" "$mirror/shared-super.json" "$mirror/layout.txt" "$mirror/logical.sha256"
+    jq -es --arg selected "${populated[*]}" --arg logical "${slot[1]}" --arg boot "${slot[3]}" --arg core "$core" \
         --arg geometry "$(digest "$geometry")" --arg image "$(digest "$v4/boot.img")" \
         --arg child "$(digest "$logical/vbmeta_system.img")" '
         length==4 and (.[0] as $s | .[1] as $l | .[2] as $v | .[3] as $m |
         $s.role=="penguin-shared-super" and $s.expanded_bytes==11274289152 and $s.tail_bytes>=0 and
         $s.storage_admission=="uke-separate-fedora-v1" and $s.storage_admission==$l.storage_admission and
         $l.role=="penguin-shared-logical" and $v.role=="penguin-shared-v4" and $v.root_signed==false and
-        all($s,$l,$v;.schema_version==1) and
+        all($l,$v;.schema_version==1) and
         all($s,$v;.proof_only==true and .flash_targets==[] and .geometry_sha256==$geometry) and
-        [$s.slots[].slot]==["a","b"] and all($s.slots[];.logical_pin==$logical and .v4_pin==$boot and
+        [$s.slots[].slot]==($selected|split(" ")) and all($s.slots[];.logical_pin==$logical and .v4_pin==$boot and
             .logical_bytes==$l.logical_bytes) and
         all($s.slots[],$l,$v;.core_sha256==$core and .release_id==$m.release_id) and
         all($s.slots[],$l;.boot_sha256==$image and .vbmeta_system_sha256==$child) and
@@ -48,7 +52,7 @@ check_mirror(){
     (cd "$v4";sha256sum -- "${headers[@]}" |cmp - SHA256SUMS
         sha256sum boot.img init_boot.img vendor_boot.img dtbo.img |cmp - inputs.sha256)
     (cd "$mirror";sha256sum super.img layout.txt logical.sha256 shared-super.json |cmp - SHA256SUMS)
-    for s in a b;do
+    for s in "${populated[@]}";do
         for part in "${parts[@]}";do
             hash=$(awk -v f="$part.img" '$2==f{print $1}' "$logical/SHA256SUMS")
             [[ $hash =~ ^[a-f0-9]{64}$ ]]
@@ -56,10 +60,10 @@ check_mirror(){
         done
     done |cmp - "$mirror/logical.sha256"
     cat "$mirror/SHA256SUMS"
-    echo 'PASS mirrored PenguinOS super, both groups and all fourteen partition digests'
+    echo "PASS PenguinOS super and seven partition digests per populated slot (${populated[*]})"
 }
-if (( $# == 9 ));then
-    check_mirror "$(realpath -e "$7")" "$8" "$9"
+if (( $# >= 9 ));then
+    check_image "$(realpath -e "$7")" "$8" "$9" "${10:-}"
     exit 0
 fi
 work=$(mktemp -d "$logical/../mirror.XXXXXXXX")
@@ -100,4 +104,4 @@ for i in 0 1;do
     grep -Fxq 'Mirror does not match the selected core and boot inputs' error
 done
 echo 'PASS stale core refused separately on each slot'
-check_mirror mirror "$(digest mirror/SHA256SUMS)" "$(jq -er .core_sha256 "$logical/shared.json")"
+check_image mirror "$(digest mirror/SHA256SUMS)" "$(jq -er .core_sha256 "$logical/shared.json")"

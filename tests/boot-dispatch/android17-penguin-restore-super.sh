@@ -11,6 +11,7 @@ umask 077
 [[ -f $1 && -O $1 && ! -L $1 && $(stat -c%a "$1") == 600 &&
    -d $3 && ! -L $3 && $2 =~ ^[0-9a-f]{64}$ && $4 =~ ^[0-9a-f]{64}$ ]]
 input=$(realpath -e "$1")
+here=$(dirname "$(realpath -e "$0")")
 raw_pin=$2
 super=$(realpath -e "$3")
 size=11274289152
@@ -26,10 +27,8 @@ for f in SHA256SUMS layout.txt logical.sha256 shared-super.json super.img;do
 done
 [[ $(digest SHA256SUMS) == "$4" ]]
 sha256sum super.img layout.txt logical.sha256 shared-super.json |cmp - SHA256SUMS
-jq -e --argjson size "$size" '
-    .role=="penguin-shared-super" and .proof_only==true and .flash_targets==[] and
-    .expanded_bytes==$size and [.slots[].slot]==["a","b"]
-' shared-super.json >/dev/null
+bash "$here/../../boot/android17/penguin/shared-layout.sh" shared-super.json layout.txt logical.sha256
+empty=$(jq -r '.empty_slot // ""' shared-super.json)
 restore(){
     # Bound the decompressor even when the source is malformed.
     (ulimit -f $((size/1024));zstd -qdc -- "$input" >trial)
@@ -67,7 +66,12 @@ for slot in a b;do
     for part in system system_ext product vendor odm system_dlkm vendor_dlkm;do
         name=${part}_$slot
         lpunpack --slot="$index" --partition="$name" trial . >unpack.log 2>&1
-        sha256sum "$name.img" >>observed
+        if [[ $slot == "$empty" ]];then
+            [[ -f $name.img && ! -s $name.img ]]
+        else
+            [[ -s $name.img ]]
+            sha256sum "$name.img" >>observed
+        fi
         unlink "$name.img"
     done
 done

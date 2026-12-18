@@ -62,6 +62,8 @@ done
 snapshot "$6/shared.json" shared.json
 snapshot "$6/vbmeta_system.img" vbmeta_system.img
 cd "$work"
+bash "$here/shared-layout.sh" shared-super.json layout.txt logical.sha256 "$slot" ||
+    { echo 'Shared slot mismatch' >&2;exit 1; }
 jq -es --arg s "$slot" 'length==1 and .[0].product=="uke" and (.[0].partitions |
     .super==11274289152 and .["vbmeta_"+$s]==131072 and .["vbmeta_system_"+$s]==131072 and
     .["boot_"+$s]==100663296 and .["recovery_"+$s]==104857600 and .["dtbo_"+$s]==25165824 and
@@ -71,15 +73,15 @@ sha256sum boot-descriptors.img boot.img dtbo.img init_boot.img vendor_boot.img b
 jq -es --arg s "$slot" --arg v "$(digest v4.sha256)" --arg geom "$(digest geometry.json)" \
     --arg b "$(digest boot.img)" --arg c "$(digest vbmeta_system.img)" '
     select(length==4) | .[0] as $m | .[1] as $v4 | .[2] as $r | .[3] as $boot |
-    select($m.schema_version==1 and $m.role=="penguin-shared-super" and $m.proof_only==true and
+    select($m.role=="penguin-shared-super" and $m.proof_only==true and
         $m.flash_targets==[] and $m.storage_admission=="uke-separate-fedora-v1" and
-        $m.geometry_sha256==$geom and $m.expanded_bytes==11274289152 and
-        [$m.slots[].slot]==["a","b"]) | $m.slots[] | select(.slot==$s) |
+        $m.geometry_sha256==$geom and $m.expanded_bytes==11274289152) | $m.slots[] | select(.slot==$s) |
     select(.v4_pin==$v and .boot_sha256==$b and .vbmeta_system_sha256==$c and
         .core_sha256==$v4.core_sha256 and .release_id==$v4.release_id and
         $v4.geometry_sha256==$geom and $v4.role=="penguin-shared-v4" and
         $v4.root_signed==false and $v4.proof_only==true and $v4.flash_targets==[] and
-        .core_sha256==$r.core_sha256 and .release_id==$r.release_id and .release_id==$boot.release_id and
+        .logical_bytes==$r.logical_bytes and .core_sha256==$r.core_sha256 and
+        .release_id==$r.release_id and .release_id==$boot.release_id and
         $r.role=="penguin-shared-logical" and $r.boot_sha256==$b and $r.vbmeta_system_sha256==$c and
         $r.storage_admission==$m.storage_admission and $boot.boot.boot_sha256==$b and
         $boot.boot_profile=="systemd-shared-v1" and ($boot.android_bootstrap |
