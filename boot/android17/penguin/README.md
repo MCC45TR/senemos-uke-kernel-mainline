@@ -1267,6 +1267,22 @@ The check runs the ARM64 selector logic on the PC with the command
 line from the shared Image and the test AVB chain. Its output stays
 outside the guest.
 
+To exercise the prepared kernel's Uke device-tree transformation on
+the PC, export the same two variables and append
+`--board "$PRIVATE_LIVE_CAPTURE" "$CAPTURE_SHA256"` to the isolated
+signing test. Use an owned mode 0400 or 0600 `uke-abl-v1` observation
+and its independently recorded digest. Keep the capture private.
+The prepared tree must include the generated ABL overlays, the
+ARM64 selector, libfdt sources and the kernel config extractor.
+
+This mode checks the measured SoC against the reviewed vendor DTB,
+applies the board overlay and supplies the recorded panel and splash
+information. It compares the command line after kernel transformation
+with the selector output for both AVB delivery paths. The slot and
+verification parameters come from the PC test. Run the guest test
+separately. Only a physical boot can verify what the installed
+bootloader actually supplies.
+
 The shared offline profile uses one vbmeta_system chain at location 1.
 Verify the actual bootloader chain, key trust and rollback policy
 independently for each device. The result remains an offline artifact

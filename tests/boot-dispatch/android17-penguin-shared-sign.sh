@@ -4,8 +4,9 @@
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
-[[ $EUID != 0 && ( $# == 9 || ( $# == 13 && ${10} == --guest ) ) ]] || {
-    echo "Usage: $0 SUPER SUPER_PIN GEOMETRY SLOT V4 LOGICAL MEASURED_RECOVERY MEASUREMENT_PIN DISPATCHER [--guest FEDORA_FIXTURE LINUX_SHA NEW_LOGS]" >&2
+[[ $EUID != 0 && ( $# == 9 || ( $# == 13 && ${10} == --guest ) ||
+    ( $# == 12 && ${10} == --board ) ) ]] || {
+    echo "Usage: $0 SUPER SUPER_PIN GEOMETRY SLOT V4 LOGICAL MEASURED_RECOVERY MEASUREMENT_PIN DISPATCHER [--guest FEDORA_FIXTURE LINUX_SHA NEW_LOGS | --board LIVE LIVE_SHA256]" >&2
     exit 2
 }
 base=$(realpath -e "$(dirname "$0")/../..")
@@ -70,7 +71,12 @@ printf 'androidboot.vbmeta.hash_alg = "sha256"\nandroidboot.vbmeta.size = "%s"\n
 "$inspector" --check-android-avb-handoff vbmeta.img vbmeta_system.img cmdline config
 echo "PASS slot $4 shared super, measured recovery, one reviewed signing call and dispatcher"
 )
-if (( $# == 13 ));then
+if (( $# == 12 ));then
+    unpack_bootimg --boot_img "$5/boot.img" --out "$work/boot" >"$work/header"
+    bash "$base/tests/boot-dispatch/android17-penguin-shared-bootargs.sh" \
+        "${UKE_PREPARED_LINUX:?}" "$work/boot/kernel" "$4" "$work/signed" "${UKE_FIXTURE_DISPATCHER:?}" \
+        --board "$5" "${11}" "${12}"
+elif (( $# == 13 ));then
     bash "$base/tests/boot-dispatch/android17-penguin-shared-guest.sh" \
         "$1" "$2" "$4" "$5" "$7" "$8" "$work/signed" "$(digest "$review")" "${@:11}"
 fi
