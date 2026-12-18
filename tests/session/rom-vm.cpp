@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Private diskless VM only. Optional bounded second-stage init diagnostic.
 #include "../../boot/session/rom-guest.hpp"
+#include "../../boot/session/rom-apex.hpp"
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -131,7 +132,59 @@ static void bootFixture() {
     check(hosted::prepareBootFiles("/stage"), "prepare boot mounts");
 }
 
-static void isolate(frames::Fd tree, bool diagnostic) {
+static void linkerConfig() {
+    check(!mount("tmpfs", "/apex", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "size=1m") &&
+          !mount("/bootstrap-apex", "/apex", nullptr, MS_BIND | MS_REC, nullptr) &&
+          !mount("tmpfs", "/linkerconfig", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "size=8m"),
+          "bootstrap mounts");
+    const auto list = readFile("/apex/apex-info-list.xml");
+    for (auto& module : rom::apex::modules) {
+        const auto path = std::string("/apex/") + module.name;
+        const auto manifest = readFile(path + "/apex_manifest.pb");
+        const auto version = std::to_string(rom::apex::version(manifest, module));
+        struct stat a{}, b{};
+        struct statvfs fs{};
+        constexpr auto required = ST_RDONLY | ST_NODEV | ST_NOSUID;
+        check(list.find(module.file) != list.npos && !stat(path.c_str(), &a) &&
+              !stat((path + "@" + version).c_str(), &b) && a.st_dev == b.st_dev &&
+              !statvfs(path.c_str(), &fs) && (fs.f_flag & required) == required, module.name);
+        dprintf(2, "PASS bootstrap APEX %s@%s\n", module.name, version.c_str());
+    }
+    auto run = [](const char* path, const char* option, const char* target) {
+        const pid_t child = fork();
+        check(child >= 0, "fork linker");
+        if (!child) {
+            if (close_range(0, ~0U, 0) || open("/dev/null", O_RDONLY) != 0) _exit(123);
+            if (open("/linkerconfig/log", O_CREAT | O_TRUNC | O_WRONLY, 0600) != 1 ||
+                    dup2(1, 2) != 2) _exit(124);
+            char* env[] = {nullptr};
+            execle(path, path, option, target, nullptr, env);
+            _exit(126);
+        }
+        int status{};
+        check(waitpid(child, &status, 0) == child, "wait for linker");
+        auto output = readFile("/linkerconfig/log");
+        dprintf(2, "%s status %d %.1500s\n", path, status, output.c_str());
+        check(!status, "Android linker failed");
+        return output;
+    };
+    run("/apex/com.android.runtime/bin/linkerconfig", "--target", "/linkerconfig");
+    const auto config = readFile("/linkerconfig/ld.config.txt");
+    dprintf(2, "Generated linker configuration %zu bytes\n", config.size());
+    for (auto dir : {"dir.system = /system/bin/", "dir.vendor = /vendor/bin/",
+                     "dir.product = /product/bin/"})
+        check(config.find(dir) != config.npos, "missing linker configuration");
+    const auto dependencies = run("/apex/com.android.runtime/bin/linker64", "--list",
+                                  "/system/bin/servicemanager");
+    for (auto lib : {"libbinder.so => /system/lib64/libbinder.so",
+                     "libc.so => /apex/com.android.runtime/lib64/bionic/libc.so"})
+        check(dependencies.find(lib) != dependencies.npos, "missing Binder or Bionic library");
+    check(dependencies.find("failed to find generated linker configuration") == dependencies.npos,
+          "linker ignored generated configuration");
+    dprintf(2, "PASS Android linkerconfig from verified factory APEX\n");
+}
+
+static void isolate(frames::Fd tree, bool diagnostic, bool bootstrap) {
     rom::Guest guest;
     const rom::IdRange mapping{1000, 100000, 65535};
     for (auto bad : {rom::IdRange{0, 100000, 65535}, {65534, 100000, 65535},
@@ -172,6 +225,7 @@ static void isolate(frames::Fd tree, bool diagnostic) {
         check(!access("/system/bin/init", X_OK) && !access("/dev/null", R_OK | W_OK),
               "Android executable and standard devices");
         dprintf(2, "PASS isolated Android PID 1, mapped files, private Binder and hidden host paths\n");
+        if (bootstrap) linkerConfig();
         if (diagnostic) {
             try {
                 rom::sealForExec(true);
@@ -208,7 +262,8 @@ static void exercise(const std::string& record, const std::string& id) {
         throw std::logic_error("public staging accepted");
     } catch (const std::invalid_argument&) {}
     check(!chmod("/stage", 0700), "private stage");
-    auto tree = source.root("/stage");
+    const bool bootstrap = readFile("/proc/cmdline").find(" uke.apex=1 ") != std::string::npos;
+    auto tree = bootstrap ? rom::bootstrapRoot(source, "/stage") : source.root("/stage");
     dprintf(2, "PASS pinned release and both Android init digests\n");
     check(access("/stage/system", F_OK) && errno == ENOENT, "staging leak");
     check(!move_mount(tree.value, "", AT_FDCWD, "/android", MOVE_MOUNT_F_EMPTY_PATH), "move tree");
@@ -239,13 +294,14 @@ static void exercise(const std::string& record, const std::string& id) {
     frames::Fd childRoot(open_tree(AT_FDCWD, "/android", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
                                    AT_RECURSIVE));
     check(childRoot.value >= 0 && !umount2("/android", UMOUNT_NOFOLLOW | MNT_DETACH), "teardown");
-    isolate(std::move(childRoot), readFile("/proc/cmdline").find(" uke.second=1 ") != std::string::npos);
+    isolate(std::move(childRoot), readFile("/proc/cmdline").find(" uke.second=1 ") != std::string::npos,
+            bootstrap);
     for (auto dev : mounted) {
         const auto node = "/sys/dev/block/" + std::to_string(major(dev)) + ":" + std::to_string(minor(dev));
         for (unsigned i = 0; i < 200 && !access(node.c_str(), F_OK); ++i) usleep(10000);
         check(access(node.c_str(), F_OK) && errno == ENOENT, "leaked mapping");
     }
-    for (unsigned i = 0; i < rom::roles.size(); ++i) {
+    for (unsigned i = 0; i < rom::roles.size() + (bootstrap ? std::size(rom::apex::modules) : 0); ++i) {
         const auto node = "/sys/block/loop" + std::to_string(i) + "/loop/backing_file";
         for (unsigned t = 0; t < 200 && !access(node.c_str(), F_OK); ++t) usleep(10000);
         check(access(node.c_str(), F_OK) && errno == ENOENT, "leaked loop");

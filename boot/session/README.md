@@ -52,6 +52,25 @@ Only verified reads are exposed. A later integrity error must end the
 session. Discard the namespace and all descriptors on failure. Keep
 raw devices, image FDs and broker privileges outside the Android guest.
 
+For the PenguinOS 17 factory bootstrap profile, call
+`rom::bootstrapRoot(source, scratch)` from `rom-apex.hpp`. This wraps
+`source.root(scratch)` and requires five additional loop devices in the
+broker. The factory packages for runtime, i18n, tzdata, virt and the
+vendor DRM composer come from the selected release's verified system
+and vendor filesystems. Each must have a stored ext4 payload as its
+first ZIP entry at offset 4096. Only the supported factory manifest
+fields are accepted. The enclosing partition's dm-verity mapping
+authenticates reads. Do not use this path for data updates or external
+packages.
+
+The result includes read-only active and versioned mounts under
+`/bootstrap-apex` and an inventory for Android linkerconfig. A compatible
+hosted init must preserve this subtree when setting up mount namespaces
+and recursively bind it to `/apex` in the bootstrap namespace. Standalone
+init creates its own tmpfs there. The factory set covers early startup
+only. Later APEX activation, including compressed modules, requires a
+separate post-data view.
+
 Use `rom-guest.hpp` in a dedicated single-threaded broker. Pass the
 detached tree, the login's allocated user and group ranges and a trusted
 bootstrap callback to `Guest::start`. Guest ID zero maps to the login.
@@ -99,6 +118,13 @@ standalone binary and collects a bounded log through a private FIFO.
 It checks for property socket creation and early-init actions. Later
 service failure or guest shutdown may follow those markers. This test
 cannot certify boot completion, policy enforcement or a usable desktop.
+
+Use `--bootstrap` in place of `--second-stage` for the factory bootstrap
+test. It requires host debugfs. Inside the VM it runs the ROM's
+`linkerconfig` and checks the generated system, vendor and product paths.
+The ROM's `linker64 --list` must resolve the Binder and Bionic libraries
+for servicemanager. It also rejects a changed runtime APEX on a disposable
+copy before the guest starts. This mode does not launch Android init.
 
 ## Binder devices
 

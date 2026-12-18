@@ -23,7 +23,8 @@ inline void authenticate(std::string_view data, std::string_view expected) {
 
 // Inspect the inode before opening for I/O. Reject links, nested mounts
 // and special files, even when the enclosing package is being replaced.
-inline frames::Fd regular(int directory, const std::string& name, uint64_t size = 0) {
+inline frames::Fd regular(int directory, const std::string& name, uint64_t size = 0,
+                          off_t limit = 32 << 20) {
     open_how how{};
     how.flags = O_PATH | O_CLOEXEC;
     how.resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV;
@@ -31,7 +32,7 @@ inline frames::Fd regular(int directory, const std::string& name, uint64_t size 
     struct stat st{};
     checked(pin.value >= 0 && !fstat(pin.value, &st), "pin Android release input");
     if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size < 1 ||
-            (size && uint64_t(st.st_size) != size) || (!size && st.st_size > (32 << 20)))
+            (size && uint64_t(st.st_size) != size) || (!size && st.st_size > limit))
         throw std::invalid_argument("invalid Android release input");
     const auto path = "/proc/self/fd/" + std::to_string(pin.value);
     frames::Fd fd(open(path.c_str(), O_RDONLY | O_CLOEXEC));

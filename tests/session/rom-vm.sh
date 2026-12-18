@@ -5,11 +5,13 @@ umask 077
 export LC_ALL=C
 gapps=0
 second=0
+apex=0
+if [[ ${1:-} == --bootstrap ]]; then apex=1; shift; fi
 if [[ ${1:-} == --second-stage ]]; then second=1; shift; fi
 if [[ ${1:-} == --penguin-gapps ]]; then gapps=1; shift; fi
-[[ $# == 8 && $EUID != 0 && $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$ &&
+[[ $# == 8 && $EUID != 0 && $((apex + second)) -le 1 && $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$ &&
    $4 =~ ^[a-f0-9]{64}$ ]] || {
-    echo "Usage: $0 [--second-stage] [--penguin-gapps] ROM_ID PAIRED_DIRECTORY LAYOUT LAYOUT_SHA256 SENEMOS_OUTPUT GEN_INIT_CPIO ARM64_TEST_INIT ARM64_SYSROOT" >&2
+    echo "Usage: $0 [--bootstrap|--second-stage] [--penguin-gapps] ROM_ID PAIRED_DIRECTORY LAYOUT LAYOUT_SHA256 SENEMOS_OUTPUT GEN_INIT_CPIO ARM64_TEST_INIT ARM64_SYSROOT" >&2
     exit 2
 }
 qemu=$(command -v "${QEMU_SYSTEM_AARCH64:-qemu-system-aarch64}")
@@ -65,7 +67,7 @@ done
 run() {
     timeout -k 3 120 "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1024M -accel tcg \
         -nodefaults -no-reboot -nic none -display none -monitor none -serial stdio \
-        -kernel "$kernel/Image" -initrd initrd -append "console=ttyAMA0 rdinit=/init quiet uke.rom=fixture uke.second=$second uke.gapps=$gapps panic=-1" \
+        -kernel "$kernel/Image" -initrd initrd -append "console=ttyAMA0 rdinit=/init quiet uke.rom=fixture uke.apex=$apex uke.second=$second uke.gapps=$gapps panic=-1" \
         -fsdev local,id=rom,path=images,readonly=on,security_model=none -device virtio-9p-device,fsdev=rom,mount_tag=paired 2>&1 | tee "$1"
 }
 run good
@@ -74,6 +76,10 @@ if ((second)); then
     grep -qF 'OBSERVED Android second stage, property socket and early-init actions' good
 else
     grep -qF 'PASS four private boot mounts survived namespace switch, descriptors closed' good
+    if ((apex)); then
+        [[ $(grep -c '^PASS bootstrap APEX ' good) == 5 ]]
+        grep -qF 'PASS Android linkerconfig from verified factory APEX' good
+    fi
     if grep -qF 'Android | ' good; then exit 1; fi
 fi
 grep -qF 'PASS pinned release and both Android init digests' good
@@ -81,6 +87,21 @@ grep -qF 'PASS detached root, ARM64 init read and all mappings retired' good
 [[ $(grep -cF 'dm-verity read-only Android 17' good) == 5 ]]
 if ((gapps)); then [[ $(grep -cF 'PASS verified read' good) == 5 ]]; fi
 # Change only this disposable reflink. The release pin stays untouched.
+if ((apex)); then
+    # The first payload block follows the 4 KiB local ZIP header.
+    block=$(debugfs -R 'bmap /system/apex/com.android.runtime.apex 1' images/system.img 2>/dev/null)
+    [[ $block =~ ^[1-9][0-9]{0,7}$ && $(((block + 1) * 4096)) -le $(stat -c%s images/system.img) ]]
+    offset=$((block * 4096 + 1080))
+    [[ $(od -An -tx1 -j "$offset" -N2 images/system.img | tr -d ' ') == 53ef ]]
+    printf '\000\000' | dd of=images/system.img bs=1 seek="$offset" conv=notrunc status=none
+    run bad-apex
+    grep -Ei 'verity.*(corrupt|mismatch)' bad-apex >/dev/null
+    grep -qF 'FAIL Android root open verified Android filesystem' bad-apex
+    if grep -qF 'PASS isolated Android PID 1' bad-apex; then exit 1; fi
+    dd if="$src/system.img" of=images/system.img bs=4096 skip="$block" seek="$block" count=1 \
+        conv=notrunc status=none
+    echo 'PASS modified runtime APEX refused before guest execution'
+fi
 printf '\000\000' | dd of=images/odm.img bs=1 seek=1080 conv=notrunc status=none
 run bad
 grep -qF 'FAIL Android root open verified Android filesystem' bad

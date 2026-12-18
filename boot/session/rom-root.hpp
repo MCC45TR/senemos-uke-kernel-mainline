@@ -46,7 +46,7 @@ inline frames::Fd staging(const std::string& path) {
 
 // Feed only pinned read-only files to LOOP_CONFIGURE. Let the last
 // consumer release the loop, including on failure and broker exit.
-inline frames::Fd loop(int source) {
+inline frames::Fd loop(int source, uint64_t offset = 0, uint64_t size = 0) {
     frames::Fd control(open("/dev/loop-control", O_RDWR | O_CLOEXEC | O_NOFOLLOW));
     checked(control.value >= 0, "open loop control");
     const int index = ioctl(control.value, LOOP_CTL_GET_FREE);
@@ -56,15 +56,35 @@ inline frames::Fd loop(int source) {
     checked(block.value >= 0, "open Android image loop");
     loop_config config{};
     config.fd = source;
+    config.info.lo_offset = offset;
+    config.info.lo_sizelimit = size;
     config.block_size = 4096;
     config.info.lo_flags = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR;
     checked(!ioctl(block.value, LOOP_CONFIGURE, &config), "configure Android image loop");
     loop_info64 status{};
     checked(!ioctl(block.value, LOOP_GET_STATUS64, &status), "check Android image loop");
     if ((status.lo_flags & config.info.lo_flags) != config.info.lo_flags ||
-            status.lo_offset || status.lo_sizelimit || (status.lo_flags & LO_FLAGS_PARTSCAN))
+            status.lo_offset != offset || status.lo_sizelimit != size ||
+            (status.lo_flags & LO_FLAGS_PARTSCAN))
         throw std::runtime_error("invalid Android loop mode");
     return block;
+}
+
+inline frames::Fd readOnlyExt4(int block, dev_t device) {
+    struct stat st{};
+    const auto path = "/proc/self/fd/" + std::to_string(block);
+    frames::Fd context(fsopen("ext4", FSOPEN_CLOEXEC));
+    checked(context.value >= 0 &&
+            !fsconfig(context.value, FSCONFIG_SET_STRING, "source", path.c_str(), 0) &&
+            !fsconfig(context.value, FSCONFIG_SET_FLAG, "ro", nullptr, 0) &&
+            !fsconfig(context.value, FSCONFIG_SET_FLAG, "noload", nullptr, 0) &&
+            !fsconfig(context.value, FSCONFIG_CMD_CREATE, nullptr, nullptr, 0),
+            "open verified Android filesystem");
+    frames::Fd tree(fsmount(context.value, FSMOUNT_CLOEXEC,
+                          MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV));
+    checked(tree.value >= 0 && !fstat(tree.value, &st), "mount verified Android filesystem");
+    if (st.st_dev != device) throw std::runtime_error("wrong mounted Android device");
+    return tree;
 }
 
 // One fresh read-only mapping per role. Always remove by the device
@@ -132,18 +152,7 @@ public:
         checked(dm.value >= 0 && !fstat(dm.value, &st), "open Android verity device");
         if (!S_ISBLK(st.st_mode) || st.st_rdev != device)
             throw std::runtime_error("wrong Android verity device");
-        const auto path = "/proc/self/fd/" + std::to_string(dm.value);
-        frames::Fd context(fsopen("ext4", FSOPEN_CLOEXEC));
-        checked(context.value >= 0 &&
-                !fsconfig(context.value, FSCONFIG_SET_STRING, "source", path.c_str(), 0) &&
-                !fsconfig(context.value, FSCONFIG_SET_FLAG, "ro", nullptr, 0) &&
-                !fsconfig(context.value, FSCONFIG_SET_FLAG, "noload", nullptr, 0) &&
-                !fsconfig(context.value, FSCONFIG_CMD_CREATE, nullptr, nullptr, 0),
-                "open verified Android filesystem");
-        frames::Fd tree(fsmount(context.value, FSMOUNT_CLOEXEC,
-                              MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV));
-        checked(tree.value >= 0 && !fstat(tree.value, &st), "mount verified Android filesystem");
-        if (st.st_dev != device) throw std::runtime_error("wrong mounted Android device");
+        auto tree = readOnlyExt4(dm.value, device);
         Command drop(device);
         drop.header.flags = DM_DEFERRED_REMOVE;
         checked(!ioctl(control, DM_DEV_REMOVE, &drop), "schedule Android verity cleanup");
