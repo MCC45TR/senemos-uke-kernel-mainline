@@ -48,6 +48,24 @@ jq -e --arg release "$release" --slurpfile extracted embedded/receipt.json \
 check=$repo/boot/image/check-shared-android-link.sh
 args=(embedded/initramfs.cpio.gz "$linked" "$mod/config" "$mod/uke-boot-selector")
 bash "$check" --inspect "${args[@]}"
+# Two cores can share an ABI and selector executable but differ in the
+# initrd script that discovers partitions. Require the reviewed checkout
+# for new v4 inputs. Leave historical read-only inspection available.
+if [[ $mode == --penguin ]];then
+    gzip -dc "${args[0]}" >outer
+    cpio --quiet -it <outer >members
+    match_route(){
+        if [[ $(grep -Fxc "$1" members) != 1 ]] ||
+            ! cpio --quiet -i --to-stdout "$1" <outer |
+                cmp -s - "$repo/boot/image/boot-selector/$2";then
+            echo "Missing, duplicate or outdated shared boot member: $1" >&2
+            exit 1
+        fi
+    }
+    match_route usr/libexec/uke-shared-boot shared-boot-initrd.sh
+    match_route usr/libexec/uke-shared-boot-routing shared-boot.sh
+    match_route usr/lib/systemd/system/uke-shared-boot.service uke-shared-boot.service
+fi
 profile=$(jq -er .android_bootstrap.profile_id "$linked")
 if [[ $profile == penguin-uke-senemos || $mode == --penguin ]];then
     bash "$check" --penguin "$inputs" "$pin" "${args[@]}"
