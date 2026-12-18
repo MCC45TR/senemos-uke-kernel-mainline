@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
 # This package has its own source set. Never run the top-level kernel SRPM target.
 %global debug_package %{nil}
-%global commit a50ea91b4d3bc2f9b06a8f05561a4a74ac7392a8
+%global commit 87787e8e5db4371233e9a933ef3faf4398d7e0d6
 %global upstream https://raw.githubusercontent.com/MCC45TR/senemos-uke-kernel-mainline/%{commit}
 
 Name:           uke-android-session
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Wayland frontend for the Uke hosted Android session
 License:        MIT
@@ -50,15 +50,15 @@ install -pm 0644 "%{SOURCE9}" views.hpp
 install -pm 0644 "%{SOURCE10}" contacts.hpp
 sha256sum --strict -c - <<'DIGESTS'
 3261559b7f050f1691b0001544b8497469dea818a3b03136fc5cca0478b595ee  LICENSE
-ff2c435c219a51ed379eabb7a434a4c7ac3d2dd61c2e9c051154de2eac1b5d6f  frontend.cpp
+bb0b5c38f394340be102618ec65396b7bc09b4560f7254f9cf91368e678f341d  frontend.cpp
 acec2874f05e3ab99889fd5908fdc27bd3a45180a6109b77afb570e1e6b467f6  frontend.hpp
 5e175f5524cd5edd3fefc207b5b3d14d915c6ab009c69138b5cf638309083f15  seat.hpp
-742b7ea2f51b43130347e20fa2c06779e01dfef52fa5c6c74c3bc659e05d298c  supervisor.hpp
-19f333b99946587afa0b36ee7ed60a0c6fcc73d9454f6d87459086714aef682b  control.hpp
+f2495d43003aae8596cd83e5bb28fbc072d78b6a944f3db0b35ecce663f3e77a  supervisor.hpp
+3ce6ce0727b0111994389677ee294ce65b195a48ffb0aad9c8468e26a834478a  control.hpp
 acd568f600663e6207a5c91219bd82669776313251a1e3b4a7487b70d80188fb  presentation.hpp
 dd7c621803eea3f7d82f0d68d865b6167902b51a26487dbc4cdc80437d660b81  frame-channel.hpp
 839295c029c529b829c2330473d652c46f4fb847b3549b603346f8581c40b915  frames.hpp
-616a3b7e880eb3f957396c33f0c95d85bb44d2ba154402e4dd6235bb7585cbae  views.hpp
+7a4b53cf274271c84980771c2cf32d4b5e52c6aea8cca855870b4763ee6e5af9  views.hpp
 66f25f3df5e9767b872e53f6f6f8c92da6ac30503f31fe2a598c147ad915af61  contacts.hpp
 DIGESTS
 
@@ -87,5 +87,8 @@ test "$status" = 64
 %{_libexecdir}/%{name}
 
 %changelog
+* Fri Dec 18 2026 MCC45TR <MCC45TR@users.noreply.github.com> - 0.2.0-1
+- Negotiate primary and secondary displays and handle primary removal.
+
 * Wed Dec 16 2026 MCC45TR <MCC45TR@users.noreply.github.com> - 0.1.0-1
 - Add the login-bound Wayland frontend for both presentation modes.
