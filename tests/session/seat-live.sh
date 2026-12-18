@@ -23,6 +23,13 @@ c++ "${flags[@]}" "$src/frontend.cpp" "$tmp/seat.cpp" \
     -o "$tmp/frontend" "${qt[@]}"
 c++ "${flags[@]}" "$here/seat-live.cpp" "$tmp/seat.cpp" \
     -o "$tmp/client" "${qt[@]}"
+if [[ ${UKE_TEST_SUBIDS:-0} == 1 ]]; then
+    # Determine the expected mapping independently of the three workers.
+    mapfile -t ids < <(unshare --map-root-user --map-auto -- \
+        awk '$1 == 1 && $3 > 1000 {print $2 + 999}' /proc/self/{uid,gid}_map)
+    [[ ${#ids[@]} == 2 ]]
+    XDG_RUNTIME_DIR="$tmp" timeout -k 2 25 "$tmp/client" --mapped "${ids[@]}"
+fi
 timeout -k 2 25 env -i PATH=/usr/bin:/bin HOME="$tmp" XDG_RUNTIME_DIR="$tmp" \
     XDG_SESSION_TYPE=wayland UKE_SEAT_FIXTURE=private dbus-run-session -- kwin_wayland \
     --virtual --no-lockscreen --width 960 --height 600 --output-count 2 --no-kactivities \
@@ -54,6 +61,8 @@ timeout -k 2 85 env -i PATH=/usr/bin:/bin HOME="$tmp" XDG_RUNTIME_DIR="$tmp" UKE
     --no-global-shortcuts --socket uke-seat --exit-with-session "$tmp/launch" 2>&1 | tee "$tmp/launch.log"
 grep -qF 'PASS launched Wayland frontend' "$tmp/launch.log"
 grep -qF 'PASS local consent before guest signal, revocation and fresh seat check' "$tmp/launch.log"
+grep -qF 'PASS immutable ROM and server pin, exclusive launch and clean retry' "$tmp/launch.log"
+grep -qF 'PASS server exit revoked live windows despite retained channels' "$tmp/launch.log"
 grep -qF 'PASS Qt window close, safe default, cancellation, withdrawal and logout' "$tmp/launch.log"
 if [[ -n $canvas ]]; then
     grep -qF 'PASS standalone frontend and ARM64 Canvas on both outputs' "$tmp/launch.log"

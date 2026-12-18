@@ -13,6 +13,7 @@
 #include <optional>
 #include <utility>
 #include <poll.h>
+#include <sys/pidfd.h>
 #include <sys/un.h>
 
 namespace uke::session {
@@ -26,14 +27,46 @@ struct WindowTicket {
 };
 static_assert(sizeof(WindowTicket) == 16);
 
+// Host IDs from the supervisor's namespace mapping for AID_SYSTEM.
+// A pidfd alone does not establish which Android identity the process uses.
+struct MappedSystem {
+    uid_t uid;
+    gid_t gid;
+
+    bool valid() const {
+        return uid && gid && uid != 65534 && gid != 65534 &&
+               uid != uid_t(-1) && gid != gid_t(-1);
+    }
+
+    bool matches(int fd) const {
+        constexpr auto fields = PIDFD_INFO_PID | PIDFD_INFO_CREDS;
+        pidfd_info info{};
+        info.mask = fields;
+        pollfd state{fd, POLLIN, 0};
+        return valid() && fd >= 0 && !ioctl(fd, PIDFD_GET_INFO, &info) &&
+               (info.mask & fields) == fields && info.pid && info.pid == info.tgid &&
+               info.ruid == uid && info.euid == uid && info.suid == uid && info.fsuid == uid &&
+               info.rgid == gid && info.egid == gid && info.sgid == gid && info.fsgid == gid &&
+               poll(&state, 1, 0) == 0;
+    }
+};
+
 // One private notification inode per hosted ROM. Bind only this file
 // read-only into the guest. CLOSE_WRITE wakes an idle system_server.
 class WindowSignal final : public QObject {
+    const QString rom;
+    const MappedSystem system;
+    frames::Fd server;
+    QPointer<QObject> owner;
     QTemporaryDir directory;
     dev_t device{};
     ino_t inode{};
 public:
-    WindowSignal() : directory(qEnvironmentVariable("XDG_RUNTIME_DIR") + "/uke-request-XXXXXX") {
+    WindowSignal(QString romId, MappedSystem mapping) : rom(std::move(romId)), system(mapping),
+            directory(qEnvironmentVariable("XDG_RUNTIME_DIR") + "/uke-request-XXXXXX") {
+        static const QRegularExpression id(QStringLiteral(R"(\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z)"));
+        if (!system.valid() || !id.match(rom).hasMatch())
+            throw std::invalid_argument("invalid hosted ROM identity");
         struct stat st{};
         if (!getuid() || getuid() != geteuid() || getgid() != getegid() ||
                 !directory.isValid() || !directory.path().startsWith('/') ||
@@ -48,6 +81,16 @@ public:
         inode = st.st_ino;
     }
     QString path() const { return directory.filePath("request"); }
+
+    // Called once by the trusted supervisor, independently of the peer.
+    // A restarted Android runtime must use a fresh mount and identity.
+    bool pinServer(int pidfd) {
+        if (thread() != QThread::currentThread() || server.value >= 0) return false;
+        frames::Fd pin(fcntl(pidfd, F_DUPFD_CLOEXEC, 3));
+        if (!system.matches(pin.value)) return false;
+        server.reset(std::exchange(pin.value, -1));
+        return true;
+    }
 
 private:
     friend class WindowLaunch;
@@ -69,12 +112,13 @@ class WindowHandoff final {
     QTemporaryDir directory;
     frames::Fd listener;
 
-    static bool matches(int connection, uid_t uid, int pinned) {
+    static bool matches(int connection, MappedSystem system, int pinned) {
         ucred peer{};
         socklen_t size = sizeof(peer);
-        if (!uid || uid == uid_t(-1) || uid == 65534 || pinned < 0 ||
+        if (!system.matches(pinned) ||
                 getsockopt(connection, SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
-                size != sizeof(peer) || peer.uid != uid || peer.pid <= 0) return false;
+                size != sizeof(peer) || peer.uid != system.uid || peer.gid != system.gid ||
+                peer.pid <= 0) return false;
         int fd = -1;
         size = sizeof(fd);
         if (getsockopt(connection, SOL_SOCKET, SO_PEERPIDFD, &fd, &size)) return false;
@@ -113,13 +157,13 @@ public:
 
     // Call once on readability, after authorization. Failure burns the
     // rendezvous as well. Never retry a transfer to a different process.
-    bool deliver(Launcher& launcher, uid_t systemUid, int serverPidfd, const WindowTicket& ticket,
+    bool deliver(Launcher& launcher, MappedSystem system, int serverPidfd, const WindowTicket& ticket,
                  WindowDecisions& decisions) {
         if (listener.value < 0) return false;
         frames::Fd connection(accept4(listener.value, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
         listener.reset();
         if (!QFile::remove(path()) || connection.value < 0 || !ticket.valid() ||
-                !matches(connection.value, systemUid, serverPidfd)) return false;
+                !matches(connection.value, system, serverPidfd)) return false;
         auto endpoint = launcher.start(Launcher::Mode::windows);
         if (decisions.attach(connection.value) && frames::sendPacket(connection.value, ticket, endpoint.value))
             return true;
@@ -130,16 +174,16 @@ public:
 };
 
 // Keep login1 events flowing while the selected Android worker comes up.
-// The listener and its pin are retired before reporting the result.
+// One lease per ROM, from socket setup through presentation teardown.
 class WindowLaunch final : public QObject {
     Seat seat{QDBusConnection::connectToBus(
             "unix:path=/run/dbus/system_bus_socket", "uke-session-handoff")};
     Launcher launcher;
     WindowDecisions decisions{[this] { stop(); }};
-    std::optional<WindowHandoff> handoff{std::in_place};
+    QPointer<WindowSignal> source;
+    std::optional<WindowHandoff> handoff;
     frames::Fd pinned;
     WindowTicket ticket;
-    uid_t uid = 0;
     QSocketNotifier input{QSocketNotifier::Read};
     QSocketNotifier exited{QSocketNotifier::Read};
     QMessageBox* prompt = nullptr;
@@ -155,17 +199,17 @@ class WindowLaunch final : public QObject {
     }
 
     bool ready() const {
-        if (!handoff || pinned.value < 0) return false;
-        pollfd watch[]{{pinned.value, POLLIN, 0}, {handoff->descriptor(), POLLIN, 0}};
-        return poll(watch, 2, 0) == 0;
+        if (!handoff || !source || !source->system.matches(pinned.value)) return false;
+        pollfd watch{handoff->descriptor(), POLLIN, 0};
+        return poll(&watch, 1, 0) == 0;
     }
 
-    void approve(QPointer<const WindowSignal> signal) {
+    void approve() {
         dismiss();
-        if (!seat.current() || !ready() || !signal || deadline.remainingTime() <= 0)
+        if (!seat.current() || !ready() || deadline.remainingTime() <= 0)
             return stop();
         ticket.serial = QRandomGenerator::system()->generate64();
-        if (!signal->publish(ticket)) return stop();
+        if (!source->publish(ticket)) return stop();
         input.setSocket(handoff->descriptor());
         input.setEnabled(true);
         deadline.start(15000);
@@ -173,26 +217,33 @@ class WindowLaunch final : public QObject {
 
     void finish(bool readable) {
         input.setEnabled(false);
-        exited.setEnabled(false);
         dismiss();
         deadline.stop();
         bool sent = false;
-        if (readable && handoff && completed) {
-            try { sent = handoff->deliver(launcher, uid, pinned.value, ticket, decisions); }
+        if (readable && handoff && completed && source) {
+            try { sent = handoff->deliver(launcher, source->system, pinned.value, ticket, decisions); }
             catch (const std::exception&) { sent = false; }
         }
         if (!sent) {
+            exited.setEnabled(false);
+            pinned.reset();
             decisions.stop();
             launcher.stop();
+            if (source) source->owner.clear();
+            source.clear();
         }
-        pinned.reset();
         handoff.reset();
         auto notify = std::exchange(completed, {});
         if (notify) notify(sent);
     }
 
 public:
-    WindowLaunch() {
+    explicit WindowLaunch(WindowSignal& signal) {
+        if (signal.thread() != thread() || signal.owner) return;
+        handoff.emplace();
+        source = &signal;
+        signal.owner = this;
+        connect(&signal, &QObject::destroyed, this, &WindowLaunch::stop);
         deadline.setSingleShot(true);
         deadline.setTimerType(Qt::PreciseTimer);
         connect(&input, &QSocketNotifier::activated, this, [this] {
@@ -207,27 +258,22 @@ public:
     QString path() const { return handoff ? handoff->path() : QString{}; }
 
     // Call on the login owner's GUI thread. False means no callback was
-    // registered. The caller can close its pidfd immediately on return.
-    bool arm(uid_t systemUid, int serverPidfd, const WindowSignal& signal, const QString& romId,
-             int32_t androidUser, std::function<void(bool)> result) {
-        static const QRegularExpression id(QStringLiteral(R"(\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z)"));
-        if (!handoff || completed || !result || !systemUid || systemUid == uid_t(-1) ||
-                systemUid == 65534 || androidUser < 0 || !id.match(romId).hasMatch() ||
+    // registered. Unmount and discard a failed launch.
+    bool arm(int32_t androidUser, std::function<void(bool)> result) {
+        if (!handoff || completed || !result || !source || androidUser < 0 ||
                 !qobject_cast<QApplication*>(QCoreApplication::instance()) ||
                 QThread::currentThread() != QCoreApplication::instance()->thread() ||
-                thread() != QThread::currentThread() || signal.thread() != thread() ||
+                thread() != QThread::currentThread() || source->thread() != thread() ||
                 QGuiApplication::platformName() != QStringLiteral("wayland")) return false;
-        pinned.reset(fcntl(serverPidfd, F_DUPFD_CLOEXEC, 3));
+        pinned.reset(fcntl(source->server.value, F_DUPFD_CLOEXEC, 3));
         if (!ready() || !seat.acquire() || !handoff) {
             stop();
             return false;
         }
-        uid = systemUid;
         ticket.androidUser = androidUser;
         completed = std::move(result);
         exited.setSocket(pinned.value);
         exited.setEnabled(true);
-        connect(&signal, &QObject::destroyed, this, &WindowLaunch::stop);
         const bool turkish = QLocale().language() == QLocale::Turkish;
         prompt = new QMessageBox;
         prompt->setAttribute(Qt::WA_QuitOnClose, false);
@@ -236,7 +282,7 @@ public:
         prompt->setWindowTitle(turkish ? QStringLiteral("Android pencereleri")
                                        : QStringLiteral("Android windows"));
         prompt->setText((turkish ? QStringLiteral("%1 uygulamaları masaüstünde açılsın mı?")
-                                 : QStringLiteral("Allow %1 apps to open on the desktop?")).arg(romId));
+                                 : QStringLiteral("Allow %1 apps to open on the desktop?")).arg(source->rom));
         prompt->setInformativeText((turkish
             ? QStringLiteral("Android kullanıcısı %1 bu oturumda yalnızca kendi pencerelerindeki dokunma ve işaretçi hareketlerini alabilir.")
             : QStringLiteral("Android user %1 can receive touch and pointer input in its windows only for this session.")).arg(androidUser));
@@ -247,9 +293,8 @@ public:
         prompt->setDefaultButton(cancel);
         prompt->setEscapeButton(cancel);
         prompt->setWindowModality(Qt::ApplicationModal);
-        connect(prompt, &QDialog::finished, this,
-                [this, allow, source = QPointer<const WindowSignal>(&signal)](int) {
-            if (prompt && prompt->clickedButton() == allow) approve(source);
+        connect(prompt, &QDialog::finished, this, [this, allow](int) {
+            if (prompt && prompt->clickedButton() == allow) approve();
             else stop();
         });
         deadline.start(25000);

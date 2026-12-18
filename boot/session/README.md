@@ -98,6 +98,8 @@ separate process. With the graphics fixture prepared below, use
 `bash tests/session/seat-live.sh --canvas "$NEW_GRAPHICS_DIR"`
 to connect an independent ARM64 ART process and check both output
 and window modes on lock. Task placement and login events are simulated.
+On a PC with subordinate UID and GID ranges, set `UKE_TEST_SUBIDS=1`
+to also check mapped Android system credentials using util-linux unshare.
 
 After authenticating an unlocked seat and its Android profile, create a
 private Unix `SOCK_SEQPACKET | SOCK_CLOEXEC` socket pair per session. Hand
@@ -202,30 +204,36 @@ and optimizer rules to PenguinSystemUI.
 Use `WindowLaunch` from `window-handoff.hpp` only for application
 windows. Run the owner with a QApplication and Qt 6 Widgets so it can
 show a local confirmation. The separate frontend still uses Qt Gui.
-The trusted supervisor must select and authenticate the ROM
-and bind the active login to one
-foreground Android profile. Use a fresh private PID and user namespace
+The trusted supervisor must select and authenticate the ROM and bind
+the active login to one foreground Android profile.
+Use a fresh private PID and user namespace
 with the desktop UID and GID mapped to guest root. The host launcher
 must remain outside the guest PID namespace.
 
-1. Construct a `WindowSignal signal` for the hosted ROM. Bind the
-   regular file at `signal.path()` read-only at `/dev/uke-host/request`
+1. Construct `WindowSignal signal(romId, {systemUid, systemGid})` for
+   the hosted ROM on the Qt Wayland GUI thread. Select a stable ID from
+   the authenticated host registry matching `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`.
+   Supply the host UID and GID mapped to Android system (1000) by the
+   supervisor. Never take IDs or labels from an incoming connection.
+   Bind the file at `signal.path()` read-only at `/dev/uke-host/request`
    before Android boot completes. Keep this object for the ROM lifetime.
-   Construct a fresh `WindowLaunch launch` for each authorization and
-   bind its socket at `launch.path()` read-only at `/dev/uke-host/windows`.
+   Construct `WindowLaunch launch(signal)` for each authorization.
+   If `launch.path()` is empty, discard this launch. Each signal allows
+   one pending or active session. Bind the socket at `launch.path()`
+   read-only at `/dev/uke-host/windows`.
    Limit guest access to system_server using the enclosing directory
    and enforcing policy. Keep the host runtime directory private.
-2. Pin the selected system_server with a pidfd from the trusted process
-   supervisor. Obtain its host UID from the approved user mapping.
-   Never take either identity from the incoming connection.
-3. After Android boot, call
-   `launch.arm(mappedSystemUid, serverPidfd, signal, romId, androidUser, report)`
-   on the Qt Wayland GUI thread. Use a stable ID from the trusted host
-   registry matching `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}` and the selected
-   Android user number, independent of the Linux UID. Never use a label
-   supplied by an app or guest. A false return means setup failed.
-   Otherwise keep the launch object alive. The owner can close its
-   original pidfd.
+2. Call `signal.pinServer(serverPidfd)` once after the trusted process
+   supervisor identifies system_server and its credentials have settled.
+   The caller can close its descriptor after the call. Require success.
+   PIDFD_GET_INFO checks the mapped credentials of the live process
+   leader. The supervisor must still establish the process role and ROM
+   provenance independently. Restarting the runtime requires a fresh
+   signal, private mounts and process pin.
+3. After Android boot, call `launch.arm(androidUser, report)` on the
+   same GUI thread. Use the selected Android user number, independent of
+   the Linux UID. A false return means setup failed. Otherwise keep the
+   launch object alive.
 4. The local dialog names the ROM and Android user and asks permission
    for windows and pointer input during this session. Cancel is the default.
    The prompt expires after 25 seconds. Only explicit approval with the
@@ -237,7 +245,10 @@ must remain outside the guest PID namespace.
    runs. A true result means the host sent one anonymous endpoint.
    Wait for the guest grant before announcing application readiness.
    Call `launch.stop()` and discard the grant on failure or revocation.
-   Both a pending transfer and a running session observe login loss.
+   Both a pending transfer and a running session observe login loss
+   and the exit of the pinned server, even with other socket copies open.
+   Discard the launch after teardown. A new launch for the same runtime
+   uses the existing signal and pin but requires new permission.
 
 At boot completion the hosted system service watches the guest-root-owned
 request inode for CLOSE_WRITE. It ignores preexisting file contents.
@@ -262,7 +273,7 @@ With a caller-supplied listener, answer confirmClose once after local
 confirmation. Handle withdrawn requests by dismissing their prompts.
 Removal invalidates any pending decision. Close the grant on logout,
 lock or user switch. Reopening requires a fresh endpoint and authorization.
-The host ROM supervisor and its authorization UI are separate integration work.
+The host ROM supervisor must integrate the local authorization UI.
 
 #### Closing an application window
 
