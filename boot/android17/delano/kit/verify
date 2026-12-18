@@ -6,6 +6,16 @@ out=$(realpath -e "$1")
 kit=$(realpath -e "$2")
 dist=$out/dist
 product=$out/target/product/uke
+# Final images are regenerated during target_files packaging and may
+# differ from individual PRODUCT_OUT files, including the AVB footers.
+target="$product/obj/PACKAGING/target_files_intermediates/aospa_uke-target_files/IMAGES"
+[[ -d $target && ! -L $target ]]
+# This tree writes the complete OTA to PRODUCT_OUT, even with dist enabled.
+[[ -f $product/aospa_uke-ota.zip && ! -L $product/aospa_uke-ota.zip ]]
+if [[ ! -e $dist/aospa_uke-ota.zip ]];then
+    ln "$product/aospa_uke-ota.zip" "$dist/aospa_uke-ota.zip"
+fi
+[[ $product/aospa_uke-ota.zip -ef $dist/aospa_uke-ota.zip ]]
 host=$out/host/linux-x86/bin
 [[ -d $product && -x $host/aapt2 ]]
 work=$(mktemp -d "$kit/verify.XXXXXXXX")
@@ -13,11 +23,16 @@ trap 'find "$work" -depth -delete' EXIT
 for img in boot init_boot dtbo vendor_boot vbmeta vbmeta_system recovery system system_ext system_dlkm product vendor vendor_dlkm odm;do
     [[ -s $product/$img.img ]]
 done
-"$host/unpack_bootimg" --boot_img "$product/boot.img" --out "$work/boot" >"$kit/header.txt"
+"$host/unpack_bootimg" --boot_img "$target/boot.img" --out "$work/boot" >"$kit/header.txt"
 cmp "$work/boot/kernel" device/xiaomi/uke-kernel/kernel
-cmp -n "$(stat -c%s device/xiaomi/uke-kernel/dtbo.img)" "$product/dtbo.img" device/xiaomi/uke-kernel/dtbo.img
-"$host/avbtool" info_image --image "$product/vbmeta.img" >"$kit/avb.txt"
+cmp -n "$(stat -c%s device/xiaomi/uke-kernel/dtbo.img)" "$target/dtbo.img" device/xiaomi/uke-kernel/dtbo.img
+"$host/avbtool" info_image --image "$target/vbmeta.img" >"$kit/avb.txt"
 grep -Eq '^Flags:[[:space:]]+0$' "$kit/avb.txt"
+keys=$PWD/external/avb/test/data
+"$host/avbtool" extract_public_key --key "$keys/testkey_rsa2048.pem" --output "$kit/chain.avbpubkey"
+"$host/avbtool" verify_image --image "$target/vbmeta.img" --key "$keys/testkey_rsa4096.pem" \
+    --expected_chain_partition "vbmeta_system:1:$kit/chain.avbpubkey" >"$kit/avb-check.log"
+"$host/avbtool" verify_image --image "$target/vbmeta_system.img" --key "$keys/testkey_rsa2048.pem" >>"$kit/avb-check.log"
 for name in Phonesky PrebuiltGmsCore GoogleServicesFramework PenguinDex PenguinSystemUI;do
     find "$product"/{system,system_ext,product} -type f -name "$name*.apk" -size +1k -print >"$work/$name"
     [[ -s $work/$name ]] || { echo "Absent $name";exit 1; }
@@ -49,11 +64,11 @@ grep -Fxq 'pre-device=uke' "$kit/ota-metadata"
 grep -Fxq 'post-sdk-level=37' "$kit/ota-metadata"
 grep -Fxq android-info.txt "$work/${fast[0]}.list"
 bash "$kit/verify-plan" "${fast[0]}"
-unzip -p "${fast[0]}" super_empty.img |cmp - "$product/super_empty.img"
+unzip -p "${fast[0]}" super_empty.img |cmp - "$target/super_empty.img"
 for img in boot init_boot dtbo vendor_boot recovery vbmeta vbmeta_system system system_ext system_dlkm product vendor vendor_dlkm odm;do
     grep -Fxq "$img.img" "$work/${fast[0]}.list"
-    unzip -p "${fast[0]}" "$img.img" |cmp - "$product/$img.img"
+    unzip -p "${fast[0]}" "$img.img" |cmp - "$target/$img.img"
 done
 bash "$kit/verify-ota" "${ota[0]}" "${fast[0]}" "$host" "$source_root/build/make/target/product/security/testkey.x509.pem" "$kit"
-sha256sum "${ota[0]}" "${fast[0]}" >"$kit/packages.sha256"
+sha256sum "${fast[0]}" "${ota[0]}" >"$kit/packages.sha256"
 echo 'PASS build inputs, boot kernel, package identities and OTA/Fastboot archive layouts on host'
