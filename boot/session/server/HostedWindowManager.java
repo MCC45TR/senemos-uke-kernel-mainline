@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: MIT
+package com.android.server.uke;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.ParcelFileDescriptor;
+import android.os.UserHandle;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+
+import com.android.server.SystemService;
+
+import java.io.IOException;
+import java.util.HashSet;
+
+// Hosted product only. No public service, thread, or socket at boot.
+public final class HostedWindowManager extends SystemService {
+    private final HashSet<UserHandle> stopping = new HashSet<>();
+    private UserHandle target;
+    private Lease current;
+    private boolean ready;
+
+    public HostedWindowManager(Context context) { super(context); }
+
+    @Override public void onStart() {
+        publishLocalService(HostedWindowManager.class, this);
+    }
+
+    @Override public synchronized void onBootPhase(int phase) {
+        if (phase == PHASE_BOOT_COMPLETED) ready = true;
+    }
+
+    @Override public void onUserSwitching(TargetUser from, TargetUser to) {
+        Lease old;
+        synchronized (this) {
+            target = to.getUserHandle();
+            old = current;
+        }
+        if (old != null) old.close();
+    }
+
+    @Override public void onUserStopping(TargetUser user) {
+        Lease old;
+        synchronized (this) {
+            UserHandle handle = user.getUserHandle();
+            stopping.add(handle);
+            old = current != null && current.user.equals(handle) ? current : null;
+        }
+        if (old != null) old.close();
+    }
+
+    @Override public synchronized void onUserStopped(TargetUser user) {
+        stopping.remove(user.getUserHandle());
+    }
+
+    // Local caller has authenticated the host and authorized touch for this
+    // profile. Consumes socket even on refusal. Keep the worker until ended.
+    public AutoCloseable open(Context profile, UserHandle user, Handler worker, IBinder lifetime,
+                              ParcelFileDescriptor socket, HostedWindowGrant.Listener listener)
+            throws IOException {
+        Lease lease = new Lease(user, socket, listener);
+        try {
+            synchronized (this) {
+                if (!ready || user == null || listener == null || current != null ||
+                        stopping.contains(user) || (target != null && !target.equals(user)))
+                    throw new IOException("Hosted window session unavailable");
+                current = lease;
+            }
+            // Never hold the manager lock while checking packages or binding.
+            HostedWindowGrant grant = new HostedWindowGrant(profile, user, worker, lifetime,
+                    lease.duplicate(), lease);
+            lease.install(grant);
+            return lease;
+        } catch (IOException | RuntimeException | LinkageError failure) {
+            lease.release();
+            throw failure;
+        }
+    }
+
+    private final class Lease implements HostedWindowGrant.Listener, AutoCloseable {
+        final UserHandle user;
+        final HostedWindowGrant.Listener listener;
+        private ParcelFileDescriptor cutoff;
+        private HostedWindowGrant grant;
+        private boolean installed;
+
+        Lease(UserHandle user, ParcelFileDescriptor socket, HostedWindowGrant.Listener listener) {
+            this.user = user;
+            this.cutoff = socket;
+            this.listener = listener;
+        }
+
+        synchronized ParcelFileDescriptor duplicate() throws IOException {
+            if (cutoff == null) throw new IOException("Revoked window endpoint");
+            return cutoff.dup();
+        }
+
+        void install(HostedWindowGrant opened) throws IOException {
+            synchronized (this) {
+                if (cutoff != null) {
+                    grant = opened;
+                    installed = true;
+                    return;
+                }
+            }
+            // A switch raced bindService. Its callback will release this lease.
+            opened.close();
+            throw new IOException("Profile changed during window binding");
+        }
+
+        private synchronized boolean live() { return cutoff != null && grant != null; }
+
+        @Override public void connected() {
+            if (live()) listener.connected();
+        }
+
+        @Override public void confirmClose(int request, int task, HostedWindowGrant.Decision answer) {
+            if (live()) listener.confirmClose(request, task, answer);
+        }
+
+        @Override public void close() {
+            HostedWindowGrant opened;
+            ParcelFileDescriptor endpoint;
+            synchronized (this) {
+                if (cutoff == null) return;
+                endpoint = cutoff;
+                cutoff = null;
+                opened = grant;
+                grant = null;
+            }
+            // Stop traffic immediately even when the display worker is busy.
+            try { Os.shutdown(endpoint.getFileDescriptor(), OsConstants.SHUT_RDWR); }
+            catch (ErrnoException ignored) { }
+            try { endpoint.close(); } catch (IOException ignored) { }
+            if (opened != null) opened.close();
+        }
+
+        void release() {
+            close();
+            synchronized (HostedWindowManager.this) {
+                if (current == this) current = null;
+            }
+        }
+
+        @Override public void ended() {
+            release();
+            synchronized (this) {
+                if (!installed) return;
+                installed = false;
+            }
+            listener.ended();
+        }
+    }
+}

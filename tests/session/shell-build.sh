@@ -27,10 +27,11 @@ mkdir "$tmp/output"
 [[ -s $tmp/output/classes.dex ]]
 echo "PASS hosted Shell source group with compile-only platform headers"
 sha256sum < "$tmp/output/classes.dex"
-"${javac[@]}" -cp "$sdk" -d "$tmp/server" server/HostedWindowGrant.java platform/WindowWire.java
+"${javac[@]}" -cp "$sdk" -d "$tmp/system" "$src/server/headers/SystemService.java"
+"${javac[@]}" -cp "$tmp/system:$sdk" -d "$tmp/server" server/*.java platform/WindowWire.java
 mkdir "$tmp/server-dex"
 "$JAVA_HOME/bin/java" -cp "$d8" com.android.tools.r8.D8 --min-api 37 \
-    --map-diagnostics warning error --lib "$sdk" --output "$tmp/server-dex" \
+    --map-diagnostics warning error --lib "$sdk" --classpath "$tmp/system" --output "$tmp/server-dex" \
     "$tmp"/server/com/android/server/uke/*.class "$tmp"/server/org/senemos/session/*.class
 [[ -s $tmp/server-dex/classes.dex ]]
 echo "PASS hosted system server window grant"

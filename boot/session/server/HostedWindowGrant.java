@@ -55,9 +55,10 @@ public final class HostedWindowGrant implements AutoCloseable, ServiceConnection
     private int uid;
     private Messenger service;
     private boolean bound, linked, ready, closed;
+    private volatile boolean revoked;
 
     // Takes ownership of the endpoint on entry. No Binder API is published.
-    public HostedWindowGrant(Context profile, UserHandle user, Handler handler, IBinder lifetime,
+    HostedWindowGrant(Context profile, UserHandle user, Handler handler, IBinder lifetime,
                              ParcelFileDescriptor socket, Listener listener) throws IOException {
         this.profile = profile;
         this.user = user;
@@ -78,7 +79,7 @@ public final class HostedWindowGrant implements AutoCloseable, ServiceConnection
             bound = true; // Even a refused binding needs to release the ServiceConnection.
             if (!accepted || !worker.postDelayed(timeout, 15000))
                 throw new IOException("Cannot bind hosted windows");
-        } catch (IOException | RuntimeException | RemoteException e) {
+        } catch (IOException | RuntimeException | RemoteException | LinkageError e) {
             disconnect();
             throw new IOException("Cannot open hosted windows", e);
         }
@@ -106,7 +107,7 @@ public final class HostedWindowGrant implements AutoCloseable, ServiceConnection
     private boolean active() {
         UserManager manager = profile.getSystemService(UserManager.class);
         KeyguardManager lock = profile.getSystemService(KeyguardManager.class);
-        return !closed && lifetime.isBinderAlive() && manager != null && manager.isUserUnlocked() &&
+        return !closed && !revoked && lifetime.isBinderAlive() && manager != null && manager.isUserUnlocked() &&
                 manager.isUserForeground() && lock != null && !lock.isDeviceLocked() && !lock.isKeyguardLocked();
     }
 
@@ -159,7 +160,10 @@ public final class HostedWindowGrant implements AutoCloseable, ServiceConnection
         return true;
     }
 
-    private void revoke() { worker.postAtFrontOfQueue(this::close); }
+    private void revoke() {
+        revoked = true;
+        worker.postAtFrontOfQueue(this::close);
+    }
     @Override public void onBindingDied(ComponentName name) { close(); }
     @Override public void onNullBinding(ComponentName name) { close(); }
     @Override public void onServiceDisconnected(ComponentName name) { close(); }

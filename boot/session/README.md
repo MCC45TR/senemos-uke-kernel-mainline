@@ -159,20 +159,32 @@ git -C "$ANDROID_BUILD_TOP/packages/apps/PenguinSystemUI" apply --check "$NEW_PA
 ```
 
 Use absolute paths. Repeat the two Git commands without `--check` to
-apply. The generator verifies six input file digests and refuses to
+apply. The generator verifies nine input file digests and refuses to
 replace an existing destination. Recheck the platform APIs and both
 build targets before updating the digests. The Shell patch adds the
 adapter to the production source group and tracks registration of the
-existing organizer. It also adds a local HostedWindowGrant to services.core.
+existing organizer. SystemServer registers HostedWindowManager with
+LocalServices. Startup opens no channel and starts no display worker.
 The app patch keeps the existing JNI library and adds the frame library,
 internal app picker, private bound service, English and Turkish titles
 and optimizer rules to PenguinSystemUI.
 
 The hosted session launcher must authenticate the host, obtain permission
 for touch input and supply the connected socket. On a dedicated system
-server handler, construct `com.android.server.uke.HostedWindowGrant` with
-the foreground profile context and user handle, handler, lifetime Binder,
-owned endpoint and listener. Keep this handler alive through teardown.
+server handler after boot completion, obtain the local manager and
+keep its returned lease until logout or revocation.
+
+```java
+HostedWindowManager manager = LocalServices.getService(HostedWindowManager.class);
+AutoCloseable lease = manager.open(profile, user, worker, lifetime, endpoint, listener);
+```
+
+Supply the foreground profile context, matching user handle, handler,
+lifetime Binder, owned endpoint and HostedWindowGrant.Listener. Keep the
+handler alive through teardown. The call consumes the endpoint even if
+it refuses an overlapping session. Switching users or stopping the
+owning user shuts down the socket, including outstanding copies. Wait for
+the ended callback before opening a replacement after a successful call.
 The grant validates SystemUI's signature, service and UID, then binds
 explicitly to its primary process. No public Binder endpoint is installed.
 The connected callback indicates that the picker request was accepted.
@@ -425,6 +437,9 @@ tests/session/window-vm.sh "$NEW_GRAPHICS_DIR" "$GEN_INIT_CPIO" \
 
 The second test starts two ART processes with different UIDs on a private
 Binder driver. A test context object supplies the service Messenger.
+Both tests run the production manager with simulated system-service
+callbacks and binding, including a user switch during setup. The binding
+fixture stays in the private test DEX.
 The test checks Android sender identity, descriptor transfer, the session
 and frame protocols, sealed pixel contents, close confirmation and Binder
 death. The test supplies the task placement and acts as the compositor.

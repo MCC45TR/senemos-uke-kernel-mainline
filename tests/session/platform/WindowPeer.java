@@ -52,6 +52,7 @@ final class WindowPeer {
     }
 
     static void run() throws IOException {
+        com.android.server.uke.WindowLifecycle.run();
         WindowWire.Pending pending = new WindowWire.Pending();
         check(!pending.offer(0, 1) && !pending.offer(1, 0));
         check(pending.offer(1, 8) && !pending.offer(1, 9));

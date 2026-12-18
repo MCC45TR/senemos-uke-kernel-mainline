@@ -44,9 +44,13 @@ if $canvas; then
     "$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "$sdk" -d headers \
         "$src"/platform/headers/*.java
     peers+=("$src/CanvasPeer.java" "$src"/platform/*.java "$guest"/../platform/*.java)
+    # Real manager under test with stand-ins for boot callbacks and binding.
+    peers+=("$guest/../server/HostedWindowManager.java" "$src"/server/fixture/*.java)
 fi
 "$JAVA_HOME/bin/javac" --release 17 -Xlint:all -Werror -cp "headers:classes:$sdk" -d tests "${peers[@]}"
-if $canvas; then shell_classes=(tests/com/android/wm/shell/*.class); fi
+if $canvas; then
+    shell_classes=(tests/com/android/wm/shell/*.class tests/com/android/server/{,uke/}*.class)
+fi
 "$JAVA_HOME/bin/java" -cp "$d8" com.android.tools.r8.D8 --min-api 35 --map-diagnostics warning error \
     --lib "$sdk" --classpath classes --output fixture tests/org/senemos/session/*.class "${shell_classes[@]}"
 mv fixture/classes.dex root/app/tests.dex
@@ -122,7 +126,7 @@ debugfs -R 'ls -p /system/lib64' "$system" 2>>extract.log |
     awk -F/ '$3~/^100/ && $6~/^[a-zA-Z0-9_@.+-]+[.]so$/ {print $6}' | sort -u > available
 # Public system libraries preload at VM creation. Include dependencies
 # actually present in system. APEX exports remain in their own namespaces.
-for round in {1..16}; do
+for ((round = 0; round < 16; ++round)); do
     {
         printf '%s\n' libartpalette-system.so heapprofd_client_api.so liblog.so libz.so libbinder_ndk.so
         awk '/^[^# ]+[.]so$/ {print $1}' root/system/etc/public.libraries.txt

@@ -16,6 +16,9 @@ cd "$tmp"
 shell=libs/WindowManager/Shell
 ui=packages/apps/PenguinSystemUI
 organizer=$shell/src/com/android/wm/shell/ShellTaskOrganizer.java
+startup=services/java/com/android/server/SystemServer.java
+mkdir -p "base/$(dirname "$startup")"
+git --git-dir="$projects/frameworks/base.git" show "HEAD:$startup" >"base/$startup"
 mkdir -p "base/$(dirname "$organizer")" app
 git --git-dir="$projects/frameworks/base.git" show "HEAD:$organizer" >"base/$organizer"
 git --git-dir="$projects/frameworks/base.git" show "HEAD:$shell/Android.bp" >"base/$shell/Android.bp"
@@ -39,6 +42,8 @@ owner=base/$shell/uke
 test ! -s format.log
 [[ $(find "$owner" -type f | wc -l) == 18 ]]
 cmp base/services/core/java/com/android/server/uke/HostedWindowGrant.java "$src/server/HostedWindowGrant.java"
+cmp base/services/core/java/com/android/server/uke/HostedWindowManager.java "$src/server/HostedWindowManager.java"
+[[ $(grep -Fc 'startService(new com.android.server.uke.HostedWindowManager(context));' "base/$startup") == 1 ]]
 cmp base/services/core/java/org/senemos/session/WindowWire.java "$src/platform/WindowWire.java"
 grep -Fqx '            org.senemos.session.WindowService.registered(this);' "base/$organizer"
 grep -Fqx '        org.senemos.session.WindowService.unregistered(this);' "base/$organizer"
