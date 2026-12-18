@@ -170,4 +170,47 @@ exchange "$host" original.pkt "$approved" "$limit" || { cat log >&2; exit 1; }
 cmp baseline out/fedora.ext4
 sha256sum -c original
 echo 'PASS paired GPT capture, stale layout refusal and byte-identical offline transfer'
+mkdir recovery
+backup=out/fedora.ext4
+identity=$(stat -c '%d:%i:%s:%y:%z' "$backup")
+restore_pin=$(digest reference)
+restore(){
+    ./receive --restore-gpt "$@" recovery </dev/null >report 2>reason
+}
+refuse_restore(){
+    local message=$1
+    shift
+    if restore "$@";then exit 1;fi
+    grep -Fq "$message" reason || { cat reason >&2;exit 1; }
+    [[ -z $(find recovery -mindepth 1 -print -quit) ]]
+}
+args=(original.pkt "$approved" "$backup" "$restore_pin" "$limit")
+refuse_restore 'GPT capture digest mismatch' another.pkt "$approved" "$backup" "$restore_pin" "$limit"
+refuse_restore 'sealed backup' larger.pkt "$(digest larger.pkt)" "$backup" "$restore_pin" "$limit"
+ln -s "$backup" symlink
+refuse_restore 'sealed backup' original.pkt "$approved" symlink "$restore_pin" "$limit"
+refuse_restore 'backup budget' original.pkt "$approved" "$backup" "$restore_pin" 4096
+refuse_restore 'SHA-256 mismatch' original.pkt "$approved" "$backup" "$pin" "$limit"
+(
+    flock -xn 8
+    refuse_restore 'locked' "${args[@]}"
+) 8<"$backup"
+# Corrupt the root directory inode while retaining a valid superblock
+# and an exact digest for the damaged image. Only e2fsck should catch it.
+cp "$backup" damaged
+chmod 0600 damaged
+debugfs -w -R 'clri <2>' damaged 2>/dev/null
+chmod 0400 damaged
+refuse_restore 'read-only e2fsck' original.pkt "$approved" damaged "$(digest damaged)" "$limit"
+restore "${args[@]}" || { cat reason >&2;exit 1; }
+grep -Fq "Verified offline restore bytes=$bytes " report
+image=recovery/restored.ext4
+[[ $(stat -c %a "$image") == 400 && ! $image -ef $backup ]]
+cmp reference "$image"
+debugfs -R 'cat /payload' "$image" 2>/dev/null |cmp - root/payload
+if restore "${args[@]}";then exit 1;fi
+grep -Fq 'Destination exists' reason
+[[ $(stat -c '%d:%i:%s:%y:%z' "$backup") == "$identity" ]]
+cmp "$backup" "$image"
+echo 'PASS full offline Fedora restore, ext4 check, file readback and refusal cases'
 echo 'PASS paired Fedora transfer and rejection cases'

@@ -187,6 +187,30 @@ establish the current bootloader command or authorize repartitioning.
 Run `tests/boot-dispatch/fedora-dualboot-pair.sh` on a PC with
 4 KiB sector support in sfdisk for a local serial and GPT rehearsal.
 
+### Restore the original Fedora filesystem to a new file
+
+Use the same PC receiver built with `UKE_FEDORA_TLS`, the original
+unsplit capture and the digest of the raw backup from the transfer.
+Keep the received file in mode 0400. Use a private directory with
+space for the nonzero blocks, filesystem overhead and the 8 GiB
+recovery reserve. Use a separate physical disk for an independent
+backup. A second file on the same disk only tests the procedure.
+
+```sh
+mkdir -m 0700 "$RESTORE_DIR"
+./receive-fedora-dualboot --restore-gpt "$CAPTURE" "$CAPTURE_SHA256" \
+    "$PRIVATE_BACKUP/fedora.ext4" "$BACKUP_SHA256" "$MAX_NONZERO_BYTES" "$RESTORE_DIR"
+```
+
+This local command derives the original length from the GPT. It
+copies every block into a fresh sparse file without cloning extents,
+checks the full SHA-256 by readback and runs `/usr/sbin/e2fsck -fn`
+before publishing `restored.ext4`. It never overwrites an existing
+entry or opens a tablet connection. The GPT determines the size
+only. Keep the original pairing and transfer records together.
+The restored file contains personal data. Verify the required files
+and recovery path separately before any partition change.
+
 ### Rehearse migration from a Fedora-only root
 
 Use a private x86_64 Linux PC with e2fsprogs, fuse2fs, fusermount3,

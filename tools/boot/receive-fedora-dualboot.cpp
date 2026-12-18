@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// PC only. Receive one Zstandard frame of offline e2image -ra data.
+// PC only. Receive one Zstandard frame of offline e2image -ra data,
+// or rehearse an offline restore of the verified raw backup.
 // The expected length and digest must come from an independent measurement.
 #include <algorithm>
 #include <array>
@@ -21,6 +22,8 @@
 #ifdef UKE_FEDORA_TLS
 #include "../../boot/image/provision/fedora-channel.hpp"
 #include "fedora-backup-gpt.hpp"
+#include <sys/file.h>
+#include <sys/wait.h>
 #endif
 
 namespace {
@@ -89,6 +92,54 @@ struct SparseFile {
         offset += size;
     }
 };
+
+#ifdef UKE_FEDORA_TLS
+// Write the entire logical image to a new regular file. No reflinks or
+// copy_file_range, no mounting, no writes to an existing file or device.
+void restore(SparseFile& image, const char* path, std::uint64_t bytes) {
+    const int handle = open(path, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    struct stat before{}, after{};
+    require(handle >= 0 && fstat(handle, &before) == 0 && S_ISREG(before.st_mode) &&
+            before.st_uid == geteuid() && (before.st_mode & 07777) == 0400 && before.st_nlink == 1 &&
+            before.st_size == static_cast<off_t>(bytes), "Expected a sealed backup matching userdata size");
+    const auto source = "/proc/self/fd/" + std::to_string(handle);
+    const int fd = open(source.c_str(), O_RDONLY | O_CLOEXEC);
+    require(fd >= 0 && flock(fd, LOCK_SH | LOCK_NB) == 0, "Backup unavailable or locked");
+    auto raw = std::make_unique<unsigned char[]>(batch);
+    while (image.offset < bytes) {
+        const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(batch, bytes - image.offset));
+        const auto n = pread(fd, raw.get(), size, static_cast<off_t>(image.offset));
+        if (n < 0 && errno == EINTR) continue;
+        require(n == static_cast<ssize_t>(size), "Incomplete restore input");
+        image.append(raw.get(), size);
+    }
+    require(lstat(path, &after) == 0 && after.st_dev == before.st_dev && after.st_ino == before.st_ino &&
+            after.st_size == before.st_size && after.st_ctim.tv_sec == before.st_ctim.tv_sec &&
+            after.st_ctim.tv_nsec == before.st_ctim.tv_nsec, "Backup changed during restore");
+    close(fd);
+    close(handle);
+}
+
+// Check the anonymous destination before publication. Give e2fsck only
+// a read-only image handle and suppress path-bearing filesystem diagnostics.
+void check_restore(const std::string& source) {
+    const auto child = fork();
+    require(child >= 0, "Cannot start filesystem check");
+    if (!child) {
+        const int input = open(source.c_str(), O_RDONLY);
+        const int sink = open("/dev/null", O_RDWR);
+        if (input < 3 || sink < 3 || dup2(sink, 0) < 0 || dup2(sink, 1) < 0 ||
+            dup2(sink, 2) < 0 || dup2(input, 3) < 0) _exit(126);
+        execl("/usr/sbin/e2fsck", "e2fsck", "-fn", "/proc/self/fd/3", nullptr);
+        _exit(127);
+    }
+    int status{};
+    pid_t result;
+    do { result = waitpid(child, &status, 0); } while (result < 0 && errno == EINTR);
+    require(result == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+            "Restored filesystem did not pass read-only e2fsck");
+}
+#endif
 
 void receive(SparseFile& image, std::uint64_t bytes) {
     std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> decoder(ZSTD_createDCtx(), ZSTD_freeDCtx);
@@ -159,6 +210,7 @@ std::string readback(int fd, std::uint64_t bytes) {
 int main(int argc, char** argv) try {
     std::uint64_t bytes = 0;
     std::string expected;
+    const char* backup = nullptr;
 #ifdef UKE_FEDORA_TLS
     if (argc == 4 && std::string_view(argv[1]) == "--inspect-gpt") {
         require(geteuid() != 0, "Use an unprivileged account");
@@ -167,7 +219,17 @@ int main(int argc, char** argv) try {
         return 0;
     }
     const char* pairing = nullptr;
-    if (argc == 7 && (std::string_view(argv[1]) == "--paired" || std::string_view(argv[1]) == "--paired-gpt")) {
+    if (argc > 1 && std::string_view(argv[1]) == "--restore-gpt") {
+        require(argc == 8, "Usage: --restore-gpt CAPTURE CAPTURE_SHA256 BACKUP BACKUP_SHA256 "
+                           "MAX_NONZERO_BYTES PRIVATE_DIRECTORY");
+        require(geteuid() != 0, "Use an unprivileged account");
+        bytes = uke::transfer::backup_request(argv[2], argv[3]).bytes;
+        require(bytes <= 512 * gib, "Unsupported restore size");
+        backup = argv[4];
+        expected = argv[5];
+        argv += 3;
+        argc -= 3;
+    } else if (argc == 7 && (std::string_view(argv[1]) == "--paired" || std::string_view(argv[1]) == "--paired-gpt")) {
         require(geteuid() != 0, "Use an unprivileged account");
         if (std::string_view(argv[1]) == "--paired-gpt") {
             const auto request = uke::transfer::backup_request(argv[3], argv[4]);
@@ -192,7 +254,7 @@ int main(int argc, char** argv) try {
     struct stat info{};
     require(dir >= 0 && fstat(dir, &info) == 0 && info.st_uid == geteuid() &&
             (info.st_mode & 07777) == 0700, "Expected an owned private directory");
-    constexpr char name[] = "fedora.ext4";
+    const char* name = backup ? "restored.ext4" : "fedora.ext4";
     require(fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) < 0 && errno == ENOENT, "Destination exists");
     space(dir, limit);
     const int fd = openat(dir, ".", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
@@ -208,8 +270,10 @@ int main(int argc, char** argv) try {
         require(expected.size() == 64 && expected.find_first_not_of("0123456789abcdef") ==
                 std::string::npos, "Invalid first-pass digest");
     }
+    if (backup) restore(image, backup, bytes);
+    else
 #endif
-    receive(image, bytes);
+        receive(image, bytes);
 #ifdef UKE_FEDORA_TLS
     if (channel) channel->finish();
 #endif
@@ -218,10 +282,14 @@ int main(int argc, char** argv) try {
     require(readback(fd, bytes) == expected, "Backup SHA-256 mismatch");
     space(dir, 0);
     const auto source = "/proc/self/fd/" + std::to_string(fd);
+#ifdef UKE_FEDORA_TLS
+    if (backup) check_restore(source);
+#endif
     require(linkat(AT_FDCWD, source.c_str(), dir, name, AT_SYMLINK_FOLLOW) == 0, "Cannot publish backup");
     require(fsync(dir) == 0, "Published backup directory sync failed");
     std::cout << expected << "  " << name << '\n';
-    std::cout << "Verified transfer bytes=" << bytes << " nonzero=" << image.stored << '\n';
+    std::cout << (backup ? "Verified offline restore bytes=" : "Verified transfer bytes=")
+              << bytes << " nonzero=" << image.stored << '\n';
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
