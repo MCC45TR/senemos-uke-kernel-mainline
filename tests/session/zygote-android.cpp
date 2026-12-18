@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // ARM64 Bionic parent and child in the private zygote.sh fixture only.
 #include "../../boot/session/android/zygote-server.hpp"
+#include "../../boot/session/android/hosted-dev.hpp"
+#include <stdio.h>
 #include <stdlib.h>
 
 #define BOOT_PATH "/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:" \
@@ -13,14 +15,25 @@
     "/system/framework/WfdCommon.jar"
 
 int main(int argc, char** argv) {
-    if (argc != 2 || getppid() != 1 || getuid() || getgid()) return 1;
+    if (argc != 2 || getpid() != 1 || getuid() || getgid()) return 1;
     const int notify = atoi(argv[1]);
+    if (notify < 3 || !uke::session::hosted::attachBootFiles()) {
+        perror("Android mount handoff");
+        return 7;
+    }
+    if (open("/dev/uke-host/request", O_WRONLY | O_CLOEXEC) >= 0 || errno != EROFS) return 8;
+    const pid_t parent = fork();
+    if (parent < 0) return 9;
+    if (parent) {
+        char stop;
+        return read(notify, &stop, 1) == 1 && stop == 'Q' ? 0 : 10;
+    }
+    close(notify);
     int done[2];
-    if (notify < 3 || pipe(done)) return 2;
+    if (pipe(done)) return 2;
     const pid_t child = fork();
     if (child < 0) return 3;
     if (!child) {
-        close(notify);
         close(done[0]);
         if (setresgid(1000, 1000, 1000) || setresuid(1000, 1000, 1000) ||
                 write(done[1], "R", 1) != 1) _exit(4);
@@ -40,7 +53,6 @@ int main(int argc, char** argv) {
     close(done[1]);
     char status;
     if (read(done[0], &status, 1) != 1 || status != 'R' ||
-            !uke::session::reportSystemServer(child) ||
-            write(notify, "Z", 1) != 1) return 5;
+            !uke::session::reportSystemServer(child)) return 5;
     for (;;) pause();
 }

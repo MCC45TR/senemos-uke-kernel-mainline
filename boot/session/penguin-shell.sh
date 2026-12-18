@@ -19,10 +19,11 @@ owner=$shell/uke
 organizer=$shell/src/com/android/wm/shell/ShellTaskOrganizer.java
 startup=services/java/com/android/server/SystemServer.java
 zygote=core/jni/com_android_internal_os_Zygote.cpp
+first=init/first_stage_init.cpp
 ui=packages/apps/PenguinSystemUI
 mkdir -p "frameworks/base/$(dirname "$organizer")" frameworks/base/services/core "$ui"
 mkdir -p "frameworks/base/$(dirname "$startup")" frameworks/base/services/core/java/com/android/server
-mkdir -p frameworks/base/core/jni
+mkdir -p frameworks/base/core/jni system/core/init
 extract() {
     git --git-dir="$projects/$1.git" show "HEAD:$2" >"$1/$2"
     printf '%s  %s\n' "$3" "$1/$2" | sha256sum --check -
@@ -32,6 +33,7 @@ extract frameworks/base "$organizer" 10aed18480393bcbe01be161e447917536360cf53bf
 extract frameworks/base services/core/Android.bp a283b859cb2d1fa9222f4dca3577c331cb48a09edf72b2764e3922128050afc0
 extract frameworks/base "$startup" 412c480358054a185e293910184727794bfc8329f845de89087aca70cb5cac98
 extract frameworks/base "$zygote" 898a5d23b60a7dbcaea24c2230b9588cc85ec561fe9b760ad9b5b15ebf60f4b8
+extract system/core "$first" db85be4b80e5e39a4b9df67ba602c1f93ab7ffbc85f1428433994bf59a7c7813
 extract frameworks/base services/core/java/com/android/server/SystemService.java 727df5d1e18c683aeb9fa75f9e8d4e06b1c4ea45d2bce7c0f196905a985e13d2
 extract frameworks/base services/core/java/com/android/server/SystemServiceManager.java bf646abde0f9e5aad77c9317c034e25a509ab05c4a6fa0b9974b26690e0a0416
 grep -Fqx '    srcs: ["java/**/*.java"],' frameworks/base/services/core/Android.bp
@@ -39,11 +41,22 @@ extract "$ui" Android.bp 05be319a5e06b6bbb4f52d52025d52ecf51bc0f04429e72716b57e7
 extract "$ui" AndroidManifest.xml 21dda14cb5099f16b071e0ed54a60fc0b71cb1052fb4afb39e5ffd6f0a2984a5
 extract "$ui" proguard.flags 07eda4f6428c79d15acbe3b940ffa9a1a2a5a219d5ae90cbaf0b32d8a7408873
 
-# Use a temporary index per component so both patches apply at the project root.
-for tree in frameworks/base "$ui"; do
+# Use a temporary index per component so each patch applies at the project root.
+for tree in system/core frameworks/base "$ui"; do
     git -C "$tree" init -q --template=
     git -C "$tree" add -f .
 done
+(
+    cd system/core
+    cp "$src/android/hosted-dev.hpp" init/uke-hosted-dev.hpp
+    cp "$src/../../LICENSE" init/uke-hosted-dev.LICENSE
+    git add -N -f init/uke-hosted-dev.{hpp,LICENSE}
+    # Mounting earlier would hide all three endpoints behind the new tmpfs.
+    sed -i '/^#include "first_stage_init.h"$/a\#include "uke-hosted-dev.hpp"
+        /CHECKCALL(mount("tmpfs", "\/dev", "tmpfs", MS_NOSUID, "mode=0755"));$/a\    if (argc > 1 && std::string(argv[1]) == "--uke-hosted" &&\n        (argc != 2 || !errors.empty() || !::uke::session::hosted::attachBootFiles())) {\n        _exit(125);\n    }
+    ' "$first"
+    git diff --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ >"$tmp/system-core.patch"
+)
 (
     cd frameworks/base
     cp "$src/android/zygote-server.hpp" core/jni/uke-zygote-server.hpp
@@ -106,6 +119,8 @@ EOF
 EOF
     git diff --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ >"$tmp/penguin-systemui.patch"
 )
+grep -Fqx '+#include "uke-hosted-dev.hpp"' system-core.patch
+grep -Fqx '+        (argc != 2 || !errors.empty() || !::uke::session::hosted::attachBootFiles())) {' system-core.patch
 grep -Fqx '+        ":uke_hosted_shell_sources",' frameworks-base.patch
 grep -Fqx '+      (void)::uke::session::reportSystemServer(pid);' frameworks-base.patch
 grep -Fqx '+#include "uke-zygote-server.hpp"' frameworks-base.patch
@@ -115,5 +130,5 @@ grep -Fqx '+        mSystemServiceManager.startService(new com.android.server.uk
 grep -Fqx '+        "libuke_frames",' penguin-systemui.patch
 grep -Fqx '+            android:name="org.senemos.session.AppPicker"' penguin-systemui.patch
 mkdir -- "$out"
-cp frameworks-base.patch penguin-systemui.patch "$out/"
+cp system-core.patch frameworks-base.patch penguin-systemui.patch "$out/"
 (cd "$out" && sha256sum *.patch >SHA256SUMS)

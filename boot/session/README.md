@@ -176,7 +176,7 @@ Keep the native method names on `org.senemos.session.FrameStream` and
 APIs and check its Shell listener signatures. The standalone public SDK
 build excludes this adapter. Never include the PC test source tree.
 
-For PenguinOS, generate both patches from the synchronized Git projects
+For PenguinOS, generate the three patches from the synchronized Git projects
 on the PC. Use a separate hosted checkout with clean component trees.
 Check and apply each patch in its own repository. Keep the standalone
 product unchanged.
@@ -184,13 +184,14 @@ product unchanged.
 ```sh
 bash boot/session/penguin-shell.sh "$ANDROID_BUILD_TOP/.repo/projects" "$NEW_PATCH_DIR"
 (cd "$NEW_PATCH_DIR" && sha256sum -c SHA256SUMS)
+git -C "$ANDROID_BUILD_TOP/system/core" apply --check "$NEW_PATCH_DIR/system-core.patch"
 git -C "$ANDROID_BUILD_TOP/frameworks/base" apply --check "$NEW_PATCH_DIR/frameworks-base.patch"
 git -C "$ANDROID_BUILD_TOP/packages/apps/PenguinSystemUI" apply --check "$NEW_PATCH_DIR/penguin-systemui.patch"
 ```
 
-Use absolute paths. Repeat the two Git commands without `--check` to
-apply. The generator verifies ten input file digests and refuses to
-replace an existing destination. Recheck the platform APIs and both
+Use absolute paths. Repeat the three Git commands without `--check` to
+apply. The generator verifies eleven input file digests and refuses to
+replace an existing destination. Recheck the platform APIs and affected
 build targets before updating the digests. The Shell patch adds the
 adapter to the production source group and tracks registration of the
 existing organizer. The hosted framework patch also modifies the parent
@@ -202,6 +203,37 @@ display worker starts at boot.
 The app patch keeps the existing JNI library and adds the frame library,
 internal app picker, private bound service, English and Turkish titles
 and optimizer rules to PenguinSystemUI.
+
+### Preserving the boot sockets across first-stage init
+
+The hosted system/core patch installs three individual read-only mounts
+immediately after first-stage init creates its new `/dev` tmpfs. Mounts
+made on the previous `/dev` would be hidden. This hook requires an
+isolated runtime with its own root and private mount propagation. It
+does not implement Android storage, device or SELinux setup. Never
+execute the physical device's init against Fedora's live devices.
+
+1. After `signal.prepareZygote()`, take the private directory containing
+   `signal.path()`. In the owning login, call
+   `uke::session::hosted::BootFiles::pin` from `boot-files.hpp` on an
+   instance with this absolute directory path. Keep the instance alive
+   through creation of the bootstrap child.
+2. Reserve descriptors 48 through 50 in that child. Call
+   `exportToChild()` before the bootstrap exec. These slots must be
+   unused. The inherited O_PATH references identify, in order, the
+   Zygote listener, readiness listener and empty request file.
+3. Inside the isolated user and mount namespaces, run
+   `uke::session::hosted::prepareBootFiles(directory)` as PID 1 before
+   detaching the old root. This reopens the sources in the new mount
+   namespace, checks them against the original inodes and replaces the
+   references with detached, read-only, nosuid, nodev, noexec mounts.
+4. Remove all access to the host root and unrelated descriptors before
+   executing the authenticated hosted first stage with the sole argument
+   `--uke-hosted`. Preserve the three slots across that exec. The hook
+   verifies all mounts, attaches them under `/dev/uke-host`, closes the
+   slots and finally grants traversal to Android group 1000. Failure
+   exits the hosted first stage with status 125. Discard the namespace
+   on any failed step. The per-launch windows socket is separate.
 
 ### Passing a window endpoint into a running guest
 
@@ -219,8 +251,8 @@ must remain outside the guest PID namespace.
    the authenticated host registry matching `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`.
    Supply the host UID and GID mapped to Android system (1000) by the
    supervisor. Never take IDs or labels from an incoming connection.
-   Bind the file at `signal.path()` read-only at `/dev/uke-host/request`
-   before Android boot completes. Keep this object for the ROM lifetime.
+   Keep this object for the ROM lifetime. Its request file will appear
+   read-only at `/dev/uke-host/request` after first-stage setup.
    Construct `WindowLaunch launch(signal)` for each authorization.
    If `launch.path()` is empty, discard this launch. Each signal allows
    one pending or active session. Bind the socket at `launch.path()`
@@ -228,9 +260,8 @@ must remain outside the guest PID namespace.
    Limit guest access to system_server using the enclosing directory
    and enforcing policy. Keep the host runtime directory private.
 2. Before starting hosted PenguinOS, call `signal.prepareZygote()` once.
-   Require a nonempty result and bind that socket read-only at
-   `/dev/uke-host/zygote`. Bind `signal.readyPath()` separately at
-   `/dev/uke-host/ready`, also read-only. Keep the directory and both
+   Require a nonempty result and use the first-stage handoff above for
+   `/dev/uke-host/zygote` and `/dev/uke-host/ready`. Keep the directory and both
    mounts under supervisor control. Enforcing policy must restrict the
    first socket and child pidfd transfer to the primary Zygote, and the
    second connection to system_server. File ownership alone cannot
@@ -293,7 +324,8 @@ bash tests/session/zygote.sh "$QEMU_AARCH64_STATIC" "$NEW_GRAPHICS_DIR" "$WORK/z
 
 Use an API 31 or newer compiler target for pidfd_open. Prepare the
 current test DEX on a filesystem with reflink support and a writable
-parent directory. The test uses an isolated PID 1 and a Bionic parent.
+parent directory. The test runs the mount hook in an isolated Bionic
+PID 1 before starting the Zygote parent fixture.
 The mapped child runs the hosted manager in ART with simulated boot
 phases. This does not start the whole framework or validate device policy.
 

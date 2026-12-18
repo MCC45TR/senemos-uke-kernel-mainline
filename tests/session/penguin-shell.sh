@@ -18,6 +18,9 @@ ui=packages/apps/PenguinSystemUI
 organizer=$shell/src/com/android/wm/shell/ShellTaskOrganizer.java
 startup=services/java/com/android/server/SystemServer.java
 zygote=core/jni/com_android_internal_os_Zygote.cpp
+first=init/first_stage_init.cpp
+mkdir -p core/init
+git --git-dir="$projects/system/core.git" show "HEAD:$first" >"core/$first"
 mkdir -p base/core/jni
 git --git-dir="$projects/frameworks/base.git" show "HEAD:$zygote" >"base/$zygote"
 mkdir -p "base/$(dirname "$startup")"
@@ -35,10 +38,18 @@ done
 cmp one/SHA256SUMS two/SHA256SUMS
 if bash "$src/penguin-shell.sh" "$projects" "$tmp/one"; then exit 1; fi
 apply() {
+    git -C core apply "$@" --whitespace=error-all "$tmp/one/system-core.patch" || return 1
     git -C base apply "$@" --whitespace=error-all "$tmp/one/frameworks-base.patch" || return 1
     git -C app apply "$@" --whitespace=error-all "$tmp/one/penguin-systemui.patch"
 }
 apply
+cmp core/init/uke-hosted-dev.hpp "$src/android/hosted-dev.hpp"
+cmp core/init/uke-hosted-dev.LICENSE "$src/../../LICENSE"
+[[ $(grep -Fc '::uke::session::hosted::attachBootFiles()' "core/$first") == 1 ]]
+sed -n '/CHECKCALL(mount("tmpfs", "\/dev",/,/CHECKCALL(mkdir("\/dev\/pts",/p' "core/$first" >stage
+grep -Fqx '    if (argc > 1 && std::string(argv[1]) == "--uke-hosted" &&' stage
+grep -Fqx '        (argc != 2 || !errors.empty() || !::uke::session::hosted::attachBootFiles())) {' stage
+grep -Fqx '        _exit(125);' stage
 cmp base/core/jni/uke-zygote-server.hpp "$src/android/zygote-server.hpp"
 [[ $(grep -Fc '::uke::session::reportSystemServer(pid);' "base/$zygote") == 1 ]]
 sed -n '/^      gSystemServerPid = pid;$/,/^  }$/p' "base/$zygote" >parent
@@ -126,5 +137,8 @@ if [[ $# == 3 ]]; then
     echo 'PASS compiled window service manifest and five refused variants'
 fi
 apply -R
+[[ ! -e core/init/uke-hosted-dev.hpp && ! -e core/init/uke-hosted-dev.LICENSE ]]
+git --git-dir="$projects/system/core.git" show "HEAD:$first" | cmp - "core/$first"
+echo 'PASS hosted first stage after /dev creation and exact source restoration'
 apply --check
 echo "PASS reproducible, reversible PenguinSystemUI and WM Shell integration patches"
