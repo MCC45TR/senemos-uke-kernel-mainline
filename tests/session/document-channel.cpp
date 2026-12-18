@@ -40,7 +40,9 @@ static void peer(int directory, bool write) {
     assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
-static void withdraw(int directory, bool malformed) {
+enum class End { host, owner, malformed };
+
+static void withdraw(int directory, End reason) {
     int s[2];
     pairOf(s);
     DocumentChannel broker(s[0], directory, {}, 1, 42);
@@ -48,7 +50,7 @@ static void withdraw(int directory, bool malformed) {
     unsigned char buffer[32];
     broker.advance(POLLOUT);
     assert(recv(s[1], buffer, 20, MSG_WAITALL) == 20);
-    if (malformed) {
+    if (reason == End::malformed) {
         const unsigned char oversized[]{0, 2, 0, 0};
         assert(send(s[1], oversized, 4, 0) == 4);
         try { broker.advance(POLLIN); assert(false); }
@@ -61,7 +63,18 @@ static void withdraw(int directory, bool malformed) {
         }
         broker.advance(POLLOUT);
         assert(recv(s[1], buffer, 8, MSG_WAITALL) == 8 && buffer[7] == 0);
-        broker.revoke();
+        if (reason == End::owner) {
+            // The system owner keeps a duplicate of the provider endpoint.
+            // Withdrawal must work even while the provider holds its FD.
+            int guard = fcntl(s[1], F_DUPFD_CLOEXEC, 3);
+            assert(guard >= 0 && shutdown(guard, SHUT_RDWR) == 0);
+            close(guard);
+            auto p = broker.watch();
+            assert(poll(&p, 1, 1000) == 1);
+            broker.advance(p.revents);
+        } else {
+            broker.revoke();
+        }
     }
     assert(broker.watch().fd < 0 && recv(s[1], buffer, 1, 0) == 0);
     close(s[1]);
@@ -78,8 +91,9 @@ int main() {
     assert(directory >= 0);
     peer(directory, false);
     peer(directory, true);
-    withdraw(directory, false);
-    withdraw(directory, true);
+    withdraw(directory, End::host);
+    withdraw(directory, End::owner);
+    withdraw(directory, End::malformed);
     close(directory);
     assert(!fs::exists("other"));
     assert(std::distance(fs::directory_iterator("media"), fs::directory_iterator{}) == 5);

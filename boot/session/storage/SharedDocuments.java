@@ -13,6 +13,8 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.RemoteException;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.ProxyFileDescriptorCallback;
@@ -32,7 +34,6 @@ import android.webkit.MimeTypeMap;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.Locale;
-import java.util.UUID;
 
 // Included only in the hosted ROM's existing ExternalStorageProvider.
 public final class SharedDocuments extends DocumentsProvider {
@@ -43,16 +44,28 @@ public final class SharedDocuments extends DocumentsProvider {
     private static final String[] COLUMNS = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_FLAGS};
     private final HandlerThread worker = new HandlerThread("SharedDocuments");
-    private volatile Grant current;
-    private long generation;
+    private final DocumentSlot<Grant> slot = new DocumentSlot<>();
     private Handler handler;
     private KeyguardManager lock;
     private UserManager users;
 
-    private static final class Grant {
-        final String id = UUID.randomUUID().toString();
+    private final class Grant implements IBinder.DeathRecipient {
+        final String id;
+        final IBinder request;
         final DocumentLink link;
-        Grant(DocumentLink link) { this.link = link; }
+        final IBinder lifetime;
+        Grant(DocumentLink link, IBinder lifetime, IBinder request, String id) {
+            this.id = id;
+            this.request = request;
+            this.link = link;
+            this.lifetime = lifetime;
+        }
+        @Override public void binderDied() {
+            // Reject new reads immediately. Never call the resolver on
+            // the death recipient thread.
+            try { link.close(); } catch (IOException ignored) { }
+            handler.post(() -> retire(slot.remove(lifetime, request, id)));
+        }
         String child(int n) { return id + "-" + n; }
         int find(String document) throws FileNotFoundException {
             for (int i = 0; i < link.items.size(); ++i) if (child(i).equals(document)) return i;
@@ -70,22 +83,26 @@ public final class SharedDocuments extends DocumentsProvider {
         filter.addAction(Intent.ACTION_USER_BACKGROUND);
         getContext().registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
-                withdraw(null);
+                retire(slot.clear());
             }
         }, filter, Context.RECEIVER_NOT_EXPORTED);
         return true;
     }
 
     private boolean unlocked() {
-        return users.isUserUnlocked() && !lock.isDeviceLocked() && !lock.isKeyguardLocked();
+        return users.isUserForeground() && users.isUserUnlocked() && !lock.isDeviceLocked() && !lock.isKeyguardLocked();
+    }
+
+    private boolean validForAttach(Grant g) {
+        return g.lifetime.isBinderAlive() && g.link.active() && unlocked();
     }
 
     private boolean valid(Grant g) {
-        return g != null && g == current && g.link.active() && unlocked();
+        return g != null && g == slot.current() && validForAttach(g);
     }
 
     private Grant requireGrant() throws FileNotFoundException {
-        Grant g = current;
+        Grant g = slot.current();
         if (!valid(g)) throw new FileNotFoundException();
         return g;
     }
@@ -94,16 +111,10 @@ public final class SharedDocuments extends DocumentsProvider {
         getContext().getContentResolver().notifyChange(DocumentsContract.buildRootsUri(AUTHORITY), null);
     }
 
-    private void withdraw(String id) {
-        Grant old;
-        synchronized (this) {
-            old = current;
-            if (id != null && (old == null || !old.id.equals(id))) return;
-            ++generation;
-            current = null;
-        }
+    private void retire(Grant old) {
         if (old == null) return;
         try { old.link.close(); } catch (IOException ignored) { }
+        old.lifetime.unlinkToDeath(old, 0);
         long token = Binder.clearCallingIdentity();
         try {
             for (int i = 0; i < old.link.items.size(); ++i) revokeDocumentPermission(old.child(i));
@@ -146,34 +157,51 @@ public final class SharedDocuments extends DocumentsProvider {
         if (Binder.getCallingUid() != Process.SYSTEM_UID || extras == null ||
                 !Process.myUserHandle().equals(extras.getParcelable("user", UserHandle.class)))
             throw new SecurityException();
+        IBinder lifetime = extras.getBinder("lifetime");
+        IBinder request = extras.getBinder("request");
+        if (lifetime == null || request == null) throw new SecurityException();
         Bundle result = new Bundle();
         try {
             if (method.equals(PREFIX + "revoke")) {
-                if (arg == null) throw new IllegalArgumentException();
-                withdraw(arg);
+                retire(slot.remove(lifetime, request, arg));
             } else if (method.equals(PREFIX + "attach")) {
                 ParcelFileDescriptor socket = extras.getParcelable("socket", ParcelFileDescriptor.class);
                 if (socket == null) throw new IllegalArgumentException();
-                long epoch;
-                synchronized (this) { epoch = generation; }
-                Grant fresh = new Grant(connect(socket));
-                synchronized (this) {
-                    if (epoch != generation || current != null || !unlocked()) {
-                        fresh.link.close();
-                        throw new SecurityException();
-                    }
-                    current = fresh;
+                DocumentSlot.Ticket ticket = slot.reserve(lifetime, request);
+                if (ticket == null) {
+                    socket.close();
+                    throw new IOException("Document owner already active");
                 }
-                result.putString("grant", fresh.id);
-                notifyRoots();
+                Grant fresh = null;
+                boolean linked = false;
+                boolean published = false;
+                try {
+                    fresh = new Grant(connect(socket), lifetime, request, ticket.id);
+                    lifetime.linkToDeath(fresh, 0);
+                    linked = true;
+                    if (!validForAttach(fresh) || !slot.publish(ticket, fresh))
+                        throw new IOException("Inactive document owner");
+                    published = true;
+                    result.putString("grant", fresh.id);
+                    notifyRoots();
+                } catch (RemoteException e) {
+                    throw new IOException("Cannot bind document owner", e);
+                } finally {
+                    if (!published) {
+                        slot.remove(lifetime, request, ticket.id);
+                        if (linked) lifetime.unlinkToDeath(fresh, 0);
+                        if (fresh != null) fresh.link.close();
+                    }
+                }
             } else if (method.equals(PREFIX + "save")) {
-                Grant g = requireGrant();
-                if (!g.id.equals(arg)) throw new SecurityException();
-                String name = extras.getString("name");
                 ParcelFileDescriptor copy = extras.getParcelable("source", ParcelFileDescriptor.class);
-                if (name == null || copy == null) throw new IllegalArgumentException();
+                if (copy == null) throw new IllegalArgumentException();
                 try (ParcelFileDescriptor.AutoCloseInputStream in =
                         new ParcelFileDescriptor.AutoCloseInputStream(copy)) {
+                    Grant g = requireGrant();
+                    if (g.lifetime != lifetime || g.request != request || !g.id.equals(arg)) throw new SecurityException();
+                    String name = extras.getString("name");
+                    if (name == null) throw new IllegalArgumentException();
                     g.link.save(name, in, extras.getLong("length", -1), () -> valid(g));
                 }
             } else throw new IllegalArgumentException();
@@ -186,7 +214,7 @@ public final class SharedDocuments extends DocumentsProvider {
 
     @Override public Cursor queryRoots(String[] projection) {
         MatrixCursor rows = new MatrixCursor(projection == null ? ROOT : projection);
-        Grant g = current;
+        Grant g = slot.current();
         if (valid(g) && !g.link.items.isEmpty()) {
             rows.newRow().add(Root.COLUMN_ROOT_ID, g.id).add(Root.COLUMN_DOCUMENT_ID, g.id)
                     .add(Root.COLUMN_TITLE, "Fedora").add(Root.COLUMN_FLAGS, Root.FLAG_LOCAL_ONLY);
