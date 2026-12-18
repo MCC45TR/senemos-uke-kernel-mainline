@@ -138,6 +138,11 @@ check --journal system.journal || {
             --output-fields=_COMM,_SYSTEMD_UNIT --grep='^PStore console-ramoops-0 ' |
             jq -sc '{entries:length,comm:map(select(._COMM=="systemd-pstore"))|length,
                      unit:map(select(._SYSTEMD_UNIT=="systemd-pstore.service"))|length}' >&2 || :
+        if guest_archive_matches_field system.journal console;then
+            echo 'Journal FILE matches the archive. Service attribution remains unverified.' >&2
+        else
+            echo 'Could not match one native root journal FILE to the archive.' >&2
+        fi
     else
         echo 'No nonempty system journal in the restored root' >&2
     fi

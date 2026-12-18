@@ -104,3 +104,17 @@ check_route(){
         cmp -s - <(printf '%s\n' uke-shared-boot uke-boot-selector uke-boot-selector \
             uke-android-first-stage uke-boot-selector uke-root-guard)
 }
+
+# Diagnostic only, after the trusted journal check failed. Compare bytes
+# without printing a console, accepting a marker or inferring authorship.
+guest_archive_matches_field(){
+    local count
+    local -a query=(--file="$1" --quiet --no-pager --all _TRANSPORT=journal _UID=0 _GID=0
+        --grep='^PStore console-ramoops-0 ')
+    [[ -s $1 && -s $2 && $(stat -c%s "$2") -le 2097152 ]] || return 1
+    count=$(journalctl "${query[@]}" -o json --output-fields=_UID |wc -l) || return 1
+    [[ $count == 1 ]] || return 1
+    # journalctl -o cat appends a newline to the binary FILE field.
+    journalctl "${query[@]}" -o cat --output-fields=FILE |
+        cmp -s - <(cat -- "$2" && printf '\n')
+}
