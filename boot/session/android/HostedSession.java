@@ -8,8 +8,12 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.LauncherActivityInfo;
+import android.content.pm.LauncherApps;
 import android.hardware.display.DisplayManager;
+import android.os.Binder;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.MessageQueue;
@@ -28,6 +32,46 @@ import java.util.Map;
 // Application-window mode only. The trusted ROM task owner drives placement
 // and removal events on the same dedicated handler as the display readers.
 public final class HostedSession implements AutoCloseable {
+    static final String PICKER = "org.senemos.session.AppPicker";
+    static final String EXTRA_TICKET = "org.senemos.session.TICKET";
+
+    // The host receives a normal window request. This local handle stays
+    // in the Android activity launch and is never sent to the host.
+    static class PickerTicket extends Binder {
+        volatile int display = Display.INVALID_DISPLAY;
+    }
+
+    // Keep a value snapshot, not a package-manager object whose metadata
+    // can be resolved again after an uninstall or user switch.
+    record Choice(ComponentName name, int uid, long installed) {
+        static Choice from(ComponentName name, ActivityInfo activity, UserHandle user,
+                           UserHandle current, int ownerUid, long installed) {
+            ApplicationInfo app = activity.applicationInfo;
+            if (app == null || !current.equals(user) || !activity.enabled || !activity.exported ||
+                    !app.enabled || app.uid <= 0 || app.uid == ownerUid || installed <= 0 ||
+                    (app.flags & ApplicationInfo.FLAG_SUSPENDED) != 0 ||
+                    !current.equals(UserHandle.getUserHandleForUid(app.uid)) ||
+                    !name.getPackageName().equals(app.packageName) ||
+                    !name.getPackageName().equals(activity.packageName) ||
+                    !name.getClassName().equals(activity.name)) return null;
+            return new Choice(name, app.uid, installed);
+        }
+
+        static Choice from(LauncherActivityInfo app) {
+            return from(app.getComponentName(), app.getActivityInfo(), app.getUser(),
+                    Process.myUserHandle(), Process.myUid(), app.getFirstInstallTime());
+        }
+
+        LauncherActivityInfo resolve(LauncherApps launcher) {
+            if (launcher == null) return null;
+            for (LauncherActivityInfo candidate : launcher.getActivityList(
+                    name.getPackageName(), Process.myUserHandle())) {
+                if (name.equals(candidate.getComponentName()) && equals(from(candidate))) return candidate;
+            }
+            return null;
+        }
+    }
+
     public interface Owner {
         void onLaunchRequested(int request, int displayId, ComponentName component);
         void onCloseRequested(int request, int taskId);
@@ -59,17 +103,22 @@ public final class HostedSession implements AutoCloseable {
     private final class Window implements HostedDisplay.Listener {
         final int request;
         final int launchUid;
-        final LauncherActivityInfo selection;
+        final Choice selection;
+        final ComponentName component;
+        final PickerTicket ticket;
         long view;
         HostedDisplay surface;
         boolean cancelled;
         int displayId = Display.INVALID_DISPLAY;
         int taskId;
 
-        Window(int request, LauncherActivityInfo selection) {
+        Window(int request, Choice selection, PickerTicket ticket) {
             this.request = request;
             this.selection = selection;
-            launchUid = selection.getApplicationInfo().uid;
+            this.ticket = ticket;
+            component = ticket == null ? selection.name()
+                    : new ComponentName(context.getPackageName(), PICKER);
+            launchUid = ticket == null ? selection.uid() : Process.myUid();
         }
 
         void attach(SessionLink.Event event) throws IOException {
@@ -102,14 +151,18 @@ public final class HostedSession implements AutoCloseable {
 
         @Override public void onDisplay(Display target) {
             displayId = target.getDisplayId();
-            if (!active() || !surface.requestLaunch(context, selection)) {
+            if (ticket != null) ticket.display = displayId;
+            if (!active() || !(ticket == null ? surface.requestLaunch(context,
+                    selection.resolve(context.getSystemService(LauncherApps.class)))
+                    : surface.requestPicker(context, component, ticket))) {
                 surface.close();
                 return;
             }
-            owner.onLaunchRequested(request, displayId, selection.getComponentName());
+            owner.onLaunchRequested(request, displayId, component);
         }
 
         @Override public void onClosed() {
+            if (ticket != null) ticket.display = Display.INVALID_DISPLAY;
             if (closed || !windows.remove(request, this)) return;
             try {
                 link.finish(view);
@@ -151,7 +204,7 @@ public final class HostedSession implements AutoCloseable {
         }
     }
 
-    private boolean active() {
+    boolean active() {
         UserManager user = context.getSystemService(UserManager.class);
         KeyguardManager lock = context.getSystemService(KeyguardManager.class);
         return !closed && user != null && lock != null && user.isUserUnlocked() &&
@@ -191,15 +244,30 @@ public final class HostedSession implements AutoCloseable {
     // names and user handles are never accepted over the frame channel.
     public int launch(LauncherActivityInfo selection) throws IOException {
         checkThread();
+        return launchChoice(selection == null ? null : Choice.from(selection));
+    }
+
+    int launchChoice(Choice selection) throws IOException {
+        checkThread();
+        if (selection == null) throw new IllegalArgumentException("invalid launcher activity");
+        return openWindow(selection, null);
+    }
+
+    int launchPicker(PickerTicket ticket) throws IOException {
+        checkThread();
+        if (ticket == null || !"com.android.systemui".equals(context.getPackageName()))
+            throw new IllegalStateException("SystemUI launcher required");
+        return openWindow(null, ticket);
+    }
+
+    private int openWindow(Choice selection, PickerTicket ticket) throws IOException {
         if (!active()) {
             close();
             throw new IOException("user session inactive");
         }
-        if (!Process.myUserHandle().equals(selection.getUser()))
-            throw new IllegalArgumentException("different Android user");
         try {
             int request = link.open();
-            windows.put(request, new Window(request, selection));
+            windows.put(request, new Window(request, selection, ticket));
             return request;
         } catch (IOException e) {
             close();
@@ -226,7 +294,7 @@ public final class HostedSession implements AutoCloseable {
         Window w = windows.get(request);
         if (w == null || w.surface == null) return false;
         if (task <= 0 || display <= Display.DEFAULT_DISPLAY || display != w.displayId ||
-                !w.selection.getUser().equals(user) || !w.selection.getComponentName().equals(base) ||
+                !Process.myUserHandle().equals(user) || !w.component.equals(base) ||
                 (w.taskId != 0 && w.taskId != task)) {
             w.surface.close();
             return false;

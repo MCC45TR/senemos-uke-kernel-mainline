@@ -31,6 +31,7 @@ if [[ $# == 2 && $1 == --canvas ]]; then
     [[ -x $2 && $2 == /* ]]
     run_session "UKE_SESSION_CANVAS=$2"
     grep -qF 'PASS Android 17 task matching with simulated Shell callbacks' "$tmp/log"
+    grep -qF 'PASS Android picker identity, reinstall, profile and SystemUI task checks' "$tmp/log"
     grep -qF 'PASS Android 17 window lock with simulated keyguard' "$tmp/log"
     grep -qF 'PASS Android 17 task windows' "$tmp/log"
     grep -qF 'PASS Android 17 Canvas pixel samples' "$tmp/log"

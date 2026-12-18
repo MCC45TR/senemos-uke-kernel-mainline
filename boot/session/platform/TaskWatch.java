@@ -111,7 +111,9 @@ final class TaskWatch implements ShellTaskOrganizer.TaskAppearedListener,
                 info.effectiveUid == uid && info.isRunning && info.isVisible() &&
                 component.equals(info.baseActivity) &&
                 info.topActivity != null &&
-                component.getPackageName().equals(info.topActivity.getPackageName());
+                component.getPackageName().equals(info.topActivity.getPackageName()) &&
+                (!"com.android.systemui".equals(component.getPackageName()) ||
+                        component.equals(info.topActivity));
     }
 
     private void observe(RunningTaskInfo info) {

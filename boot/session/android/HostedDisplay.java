@@ -5,6 +5,7 @@ import android.app.ActivityManager;
 import android.app.ActivityOptions;
 import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.LauncherActivityInfo;
@@ -19,6 +20,7 @@ import android.hardware.display.VirtualDisplay;
 import android.hardware.display.VirtualDisplayConfig;
 import android.media.Image;
 import android.media.ImageReader;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.MessageQueue;
@@ -128,10 +130,21 @@ public final class HostedDisplay implements AutoCloseable {
     // The Android launcher supplies a fresh, user-selected entry. Success
     // means dispatch only. Confirm task placement with the ROM task owner.
     public boolean requestLaunch(Context context, LauncherActivityInfo selected) {
+        return selected != null && request(context, selected, selected.getComponentName(), null);
+    }
+
+    boolean requestPicker(Context context, ComponentName component, HostedSession.PickerTicket ticket) {
+        if (ticket == null || !context.getPackageName().equals(component.getPackageName()) ||
+                !HostedSession.PICKER.equals(component.getClassName())) return false;
+        return request(context, null, component, ticket);
+    }
+
+    private boolean request(Context context, LauncherActivityInfo selected, ComponentName component,
+                            HostedSession.PickerTicket ticket) {
         if (handler.getLooper() != Looper.myLooper())
             throw new IllegalStateException("wrong display thread");
         if (closed || display == null || !usable(display.getDisplay()) ||
-                !Process.myUserHandle().equals(selected.getUser()) ||
+                (selected != null && !Process.myUserHandle().equals(selected.getUser())) ||
                 !context.getPackageManager().hasSystemFeature(
                         PackageManager.FEATURE_ACTIVITIES_ON_SECONDARY_DISPLAYS)) return false;
         int id = display.getDisplay().getDisplayId();
@@ -140,16 +153,28 @@ public final class HostedDisplay implements AutoCloseable {
         ActivityManager activities = context.getSystemService(ActivityManager.class);
         LauncherApps launcher = context.getSystemService(LauncherApps.class);
         if (user == null || lock == null || launcher == null || activities == null ||
-                !user.isUserUnlocked() || lock.isDeviceLocked() || lock.isKeyguardLocked()) return false;
-        Intent main = Intent.makeMainActivity(selected.getComponentName())
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                !user.isUserUnlocked() || !user.isUserForeground() ||
+                lock.isDeviceLocked() || lock.isKeyguardLocked()) return false;
+        Intent main;
+        if (ticket == null) {
+            main = Intent.makeMainActivity(component)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        } else {
+            if (ticket.display != id) return false;
+            Bundle extras = new Bundle();
+            extras.putBinder(HostedSession.EXTRA_TICKET, ticket);
+            main = new Intent().setComponent(component).putExtras(extras)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK |
+                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS);
+        }
         try {
-            if (!launcher.isActivityEnabled(selected.getComponentName(), selected.getUser()) ||
+            if ((selected != null && !launcher.isActivityEnabled(component, selected.getUser())) ||
                     !activities.isActivityStartAllowedOnDisplay(context, id, main)) return false;
             ActivityOptions options = ActivityOptions.makeBasic();
             listener.configureLaunch(options);
-            launcher.startMainActivity(selected.getComponentName(), selected.getUser(), null,
-                    options.setLaunchDisplayId(id).toBundle());
+            Bundle args = options.setLaunchDisplayId(id).toBundle();
+            if (ticket == null) launcher.startMainActivity(component, selected.getUser(), null, args);
+            else context.startActivity(main, args);
             return true;
         } catch (SecurityException | ActivityNotFoundException | IllegalArgumentException e) {
             return false;

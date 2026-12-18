@@ -4,6 +4,37 @@
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
+check_picker() {
+    aapt2 dump xmltree --file AndroidManifest.xml "$1" |awk '
+        function finish() {
+            if (picker) {
+                seen++
+                if (!internal || !excluded || !fixed || !resize || !own || process) bad++
+            }
+            activity=picker=internal=excluded=fixed=resize=own=process=0
+        }
+        /^[[:space:]]*E: / {
+            # The picker declaration is a leaf with no filters or children.
+            if (picker && index($0, "E: ") > depth) bad++
+            finish()
+            activity=($0 ~ /E: activity /)
+            depth=index($0, "E: ")
+        }
+        /:targetActivity\(0x[0-9a-f]+\)="org[.]senemos[.]session[.]AppPicker"/ {bad++}
+        activity && /:process\(0x[0-9a-f]+\)=/ {process=1}
+        activity && /:name\(0x01010003\)="org[.]senemos[.]session[.]AppPicker"/ {picker=1}
+        activity && /:exported\(0x01010010\)=false$/ {internal=1}
+        activity && /:excludeFromRecents\(0x01010017\)=true$/ {excluded=1}
+        activity && /:allowTaskReparenting\(0x01010204\)=false$/ {fixed=1}
+        activity && /:resizeableActivity\(0x010104f6\)=true$/ {resize=1}
+        activity && /:taskAffinity\(0x01010012\)=""$/ {own=1}
+        END {finish(); if (seen!=1 || bad) exit 1}'
+}
+if [[ $# == 2 && $1 == --picker-manifest ]];then
+    check_picker "$2"
+    echo 'PASS non-exported SystemUI picker manifest'
+    exit 0
+fi
 if [[ $# == 4 && $1 == --inputs ]]; then
     mode=inputs
     code=$(realpath -e -- "$3")
@@ -14,7 +45,7 @@ elif [[ $# == 1 ]]; then
     apk=$(realpath -e -- "$1")
     code=$apk
 else
-    echo "Usage: $0 HOSTED_APK | --inputs BASE_APK SHELL_DEX ARM64_LIBRARY" >&2
+    echo "Usage: $0 HOSTED_APK | --picker-manifest APK | --inputs BASE_APK SHELL_DEX ARM64_LIBRARY" >&2
     exit 2
 fi
 tmp=$(mktemp -d)
@@ -29,6 +60,7 @@ unzip -Z1 "$apk" >files
 grep -Fxq 'lib/arm64-v8a/liblunaris_water_ripple.so' files
 path=lib/arm64-v8a/libuke_frames.so
 if [[ $mode == apk ]]; then
+    check_picker "$apk"
     [[ $(grep -Fxc "$path" files) == 1 ]] || {
         echo 'Expected one embedded ARM64 frame library' >&2
         exit 1
@@ -53,7 +85,7 @@ dexdump -d "$code" |awk -F"'" '
             exit 1
         }
     }' >classes
-for name in ContactRoute FrameStream HostedDisplay HostedOutputs HostedSession SessionLink ShellWindows TaskWatch WindowLock;do
+for name in AppPicker ContactRoute FrameStream HostedDisplay HostedOutputs HostedSession SessionLink ShellWindows TaskWatch WindowLock;do
     [[ $(grep -Fxc "Lorg/senemos/session/$name;" classes) == 1 ]] || {
         echo "Missing or duplicate hosted class $name" >&2
         exit 1

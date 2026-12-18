@@ -9,6 +9,7 @@ filegroup {
         "android/HostedOutputs.java",
         "android/HostedSession.java",
         "android/SessionLink.java",
+        "platform/AppPicker.java",
         "platform/ShellWindows.java",
         "platform/TaskWatch.java",
         "platform/WindowLock.java",

@@ -4,6 +4,8 @@ package org.senemos.session;
 import android.app.ActivityManager.RunningTaskInfo;
 import android.app.ActivityOptions;
 import android.content.ComponentName;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
 import android.os.IBinder;
 import android.os.UserHandle;
 
@@ -16,11 +18,18 @@ import java.util.function.Consumer;
 final class TaskPeer implements TaskWatch.Target {
     private final ArrayDeque<Runnable> shell = new ArrayDeque<>(), session = new ArrayDeque<>();
     private final ShellTaskOrganizer source = new ShellTaskOrganizer();
-    private final ComponentName main = new ComponentName("org.example.draw", "Main");
+    private final ComponentName main;
     private final IBinder cookie = TaskWatch.mark(ActivityOptions.makeBasic());
-    private final TaskWatch watch = new TaskWatch(source, shell::add, session::add,
-            cookie, UserHandle.of(10), main, 6, 1010123, this);
+    private final TaskWatch watch;
     private int placed, withdrawn;
+
+    private TaskPeer() { this(new ComponentName("org.example.draw", "Main")); }
+
+    private TaskPeer(ComponentName component) {
+        main = component;
+        watch = new TaskWatch(source, shell::add, session::add,
+                cookie, UserHandle.of(10), main, 6, 1010123, this);
+    }
 
     private static void check(boolean value) {
         if (!value) throw new AssertionError("task observation");
@@ -79,7 +88,52 @@ final class TaskPeer implements TaskWatch.Target {
         p.end(1, 1);
     }
 
+    private static void picker() {
+        ActivityInfo activity = new ActivityInfo();
+        ApplicationInfo app = new ApplicationInfo();
+        activity.applicationInfo = app;
+        app.uid = 1010123;
+        app.packageName = activity.packageName = "org.example.draw";
+        activity.name = "Main";
+        activity.enabled = activity.exported = app.enabled = true;
+        UserHandle user = UserHandle.of(10);
+        ComponentName name = new ComponentName(app.packageName, activity.name);
+        var chosen = HostedSession.Choice.from(name, activity, user, user, 1010001, 50);
+        check(chosen != null && chosen.equals(HostedSession.Choice.from(name, activity, user, user, 1010001, 50)));
+        check(!chosen.equals(HostedSession.Choice.from(name, activity, user, user, 1010001, 51)));
+        check(HostedSession.Choice.from(name, activity, user, user, 1010001, 0) == null);
+        check(HostedSession.Choice.from(name, activity, UserHandle.of(0), user, 1010001, 50) == null);
+        check(HostedSession.Choice.from(name, activity, user, user, app.uid, 50) == null);
+        app.uid++;
+        check(!chosen.equals(HostedSession.Choice.from(name, activity, user, user, 1010001, 50)));
+        app.uid = 10123;
+        check(HostedSession.Choice.from(name, activity, user, user, 1010001, 50) == null);
+        app.uid = chosen.uid();
+        app.flags = ApplicationInfo.FLAG_SUSPENDED;
+        check(HostedSession.Choice.from(name, activity, user, user, 1010001, 50) == null);
+        app.flags = 0;
+        activity.exported = false;
+        check(HostedSession.Choice.from(name, activity, user, user, 1010001, 50) == null);
+        activity.exported = true;
+        activity.name = "Replaced";
+        check(HostedSession.Choice.from(name, activity, user, user, 1010001, 50) == null);
+
+        TaskPeer p = new TaskPeer(new ComponentName("com.android.systemui", HostedSession.PICKER));
+        p.start();
+        RunningTaskInfo info = p.task(21, p.cookie);
+        info.topActivity = p.main;
+        p.source.update(info);
+        drain(p.session);
+        check(p.watch.current(21, 6, true));
+        info.topActivity = new ComponentName("com.android.systemui", "Different");
+        p.source.update(info);
+        check(!p.watch.current(21, 6, false));
+        p.end(1, 1);
+        System.err.println("PASS Android picker identity, reinstall, profile and SystemUI task checks");
+    }
+
     static void run() {
+        picker();
         TaskPeer p = new TaskPeer();
         for (int uid : new int[]{-1, 0, 10123}) {
             try {

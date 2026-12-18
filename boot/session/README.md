@@ -159,23 +159,26 @@ git -C "$ANDROID_BUILD_TOP/packages/apps/PenguinSystemUI" apply --check "$NEW_PA
 ```
 
 Use absolute paths. Repeat the two Git commands without `--check` to
-apply. The generator verifies three input file digests and refuses to
+apply. The generator verifies four input file digests and refuses to
 replace an existing destination. Recheck the platform APIs and both
 build targets before updating the digests. The Shell patch adds the
 adapter to the production source group. The app patch keeps the existing
-JNI library and adds the frame library and optimizer rules to PenguinSystemUI.
+JNI library and adds the frame library, internal app picker, English and
+Turkish titles and optimizer rules to PenguinSystemUI.
 The session owner must still supply the authorized channel, policy and
 per-user lifecycle. Applying the patches alone starts no processes.
 
-Run `bash tests/session/penguin-shell.sh REPO_PROJECTS BPFMT` on the PC
-for patch application, reversal and Blueprint formatting. Run
+Run `bash tests/session/penguin-shell.sh REPO_PROJECTS BPFMT [ANDROID_17_JAR]`
+on the PC for patch application, reversal and Blueprint formatting.
+Supply the SDK jar and put aapt2 on PATH to link the app manifest,
+check the titles and exercise rejected activity declarations. Run
 `bash tests/session/window-lock.sh` with JAVA_HOME for simulated registration.
 Verify that the merged APK requests the subscription permission. The
 window adapter rejects a disabled device unlock listener before registering.
 
 With aapt2, zipalign and dexdump on PATH, run
 `bash tests/session/penguin-apk.sh HOSTED_APK` on the full PenguinSystemUI
-APK before any DEX stripping. It checks the merged permission, alignment,
+APK before any DEX stripping. It checks the picker declaration, merged permission, alignment,
 ARM64 library, JNI exports and class definitions. Use
 `--inputs BASE_APK SHELL_DEX ARM64_LIBRARY` for separate PC inputs.
 Neither check validates the package signature or starts Android.
@@ -194,11 +197,24 @@ ShellTaskOrganizer and its main executor. Use the resulting HostedSession
 for launcher selections. Keep both threads alive through session close
 and listener removal. No second organizer or task leash is needed.
 
+For a built-in launcher use `ShellWindows.openWithPicker` with the same
+arguments in the current user's SystemUI process. This requests one
+private display for the list of Android applications. The activity
+requires its original local Binder object and display, stays out of
+Recents and cannot be launched by other apps. The list presents the
+label and package name. A selection requires a focused picker task.
+The Android side checks the selected activity, UID, profile and first
+install time again when the new window is ready. The host receives
+rendered pixels and window requests. It cannot specify a package or
+user on this channel. Closing the picker leaves other windows under
+the session owner's control.
+
 The adapter assigns a fresh Binder cookie to each launch. It checks the
 initial display contents and listens for task appearance, changes and
 removal. Each private display supports a single visible running task with
 the selected base component, user, launch cookie and same-package top
-activity. A transfer to another display, competing task, missing cookie
+activity. The picker additionally requires its exact top activity.
+A transfer to another display, competing task, missing cookie
 on a visible task or identity change retires the view. Launchers using
 aliases or trampolines that change the base component need separate
 qualification. Input additionally requires focus.

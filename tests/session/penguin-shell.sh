@@ -5,7 +5,8 @@ umask 077
 export LC_ALL=C GIT_NO_LAZY_FETCH=1
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-[[ $# == 2 ]] || { echo "Usage: $0 REPO_PROJECTS BPFMT" >&2; exit 2; }
+[[ $# == 2 || $# == 3 ]] || { echo "Usage: $0 REPO_PROJECTS BPFMT [ANDROID_17_JAR]" >&2; exit 2; }
+if [[ $# == 3 ]]; then sdk=$(realpath -e -- "$3"); fi
 projects=$(realpath -e -- "$1")
 fmt=$(realpath -e -- "$2")
 src=$(cd -- "$(dirname -- "$0")/../../boot/session" && pwd)
@@ -16,7 +17,7 @@ shell=libs/WindowManager/Shell
 ui=packages/apps/PenguinSystemUI
 mkdir -p "base/$shell" app
 git --git-dir="$projects/frameworks/base.git" show "HEAD:$shell/Android.bp" >"base/$shell/Android.bp"
-for file in Android.bp proguard.flags; do
+for file in Android.bp AndroidManifest.xml proguard.flags; do
     git --git-dir="$projects/$ui.git" show "HEAD:$file" >"app/$file"
 done
 for run in one two; do
@@ -34,7 +35,7 @@ if apply --check 2>/dev/null; then exit 1; fi
 owner=base/$shell/uke
 "$fmt" -l "base/$shell/Android.bp" "$owner/Android.bp" app/Android.bp >format.log
 test ! -s format.log
-[[ $(find "$owner" -type f | wc -l) == 15 ]]
+[[ $(find "$owner" -type f | wc -l) == 16 ]]
 for file in "$owner"/{android,platform}/* "$owner"/*.hpp; do
     cmp "$file" "$src/${file#"$owner"/}"
 done
@@ -42,7 +43,52 @@ grep -Fq '"//packages/apps/PenguinSystemUI:__pkg__"' "$owner/Android.bp"
 grep -Fqx '        ":uke_hosted_shell_sources",' "base/$shell/Android.bp"
 grep -Fqx '        "libuke_frames",' app/Android.bp
 grep -Fqx '        "liblunaris_water_ripple",' app/Android.bp
+sed -n '/android:name="org.senemos.session.AppPicker"/,/\/>/p' app/AndroidManifest.xml >picker
+grep -Fqx '            android:exported="false"' picker
+grep -Fqx '            android:excludeFromRecents="true"' picker
+grep -Fqx '            android:taskAffinity=""' picker
+if grep -Fq 'intent-filter' picker;then exit 1;fi
 grep -Fqx -- '-keep class org.senemos.session.** { *; }' app/proguard.flags
+if [[ $# == 3 ]]; then
+    # Only the existing widget picker needs an unrelated app resource.
+    cp -r app/res res
+    echo '<resources><string name="lunaris_bar_title">Bar</string></resources>' >res/values/bar.xml
+    aapt2 compile --dir res -o res.zip
+    audit="$src/../../tests/session/penguin-apk.sh"
+    check_manifest() {
+        aapt2 link --manifest AndroidManifest.xml -I "$sdk" -o "$1.apk" res.zip
+        if bash "$audit" --picker-manifest "$1.apk"; then
+            [[ $1 == valid ]] || { echo "accepted invalid picker: $1" >&2; exit 1; }
+        else
+            [[ $1 != valid ]] || exit 1
+        fi
+    }
+    cp app/AndroidManifest.xml .
+    check_manifest valid
+    aapt2 dump resources valid.apk >labels
+    grep -Fq 'Android uygulamaları' labels
+    grep -Fq 'Android apps' labels
+    for variant in exported recent reparent filter missing process alias duplicate; do
+        case $variant in
+            exported) edit='s/exported="false"/exported="true"/' ;;
+            recent) edit='s/excludeFromRecents="true"/excludeFromRecents="false"/' ;;
+            reparent) edit='s/allowTaskReparenting="false"/allowTaskReparenting="true"/' ;;
+            filter) edit='s|/>|><intent-filter><action android:name="test"/></intent-filter></activity>|' ;;
+            missing) edit='s/session.AppPicker/session.OtherActivity/' ;;
+            process) edit='s|/>|android:process=":other" />|' ;;
+            alias) edit='s|/>|/><activity-alias android:name=".Other" android:targetActivity="org.senemos.session.AppPicker" android:exported="true"/>|' ;;
+            duplicate)
+                { echo '        <activity'; cat picker; } >extra
+                sed '/session.AppPicker/,/\/>/ { /\/>/r extra
+                }' app/AndroidManifest.xml >AndroidManifest.xml
+                check_manifest "$variant"
+                continue ;;
+        esac
+        sed "/session.AppPicker/,/\\/>/ $edit" app/AndroidManifest.xml >AndroidManifest.xml
+        check_manifest "$variant"
+    done
+    echo 'PASS compiled picker manifest and eight refused variants'
+fi
 apply -R
 apply --check
 echo "PASS reproducible, reversible PenguinSystemUI and WM Shell integration patches"

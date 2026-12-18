@@ -39,6 +39,8 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
     private final Map<Integer, IBinder> pending = new HashMap<>();
     private final Map<Integer, TaskWatch> watches = new HashMap<>();
     private HostedSession windows;
+    private int pickerRequest;
+    private int pickerTask;
 
     private ShellWindows(ShellTaskOrganizer organizer, Executor shell, Handler handler, Policy policy,
                          InputManager manager) {
@@ -58,16 +60,53 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
     public static HostedSession open(Context context, Handler handler, ParcelFileDescriptor control,
                                      ShellTaskOrganizer organizer, Executor shellMain, Policy policy)
             throws IOException {
+        return open(context, handler, control, organizer, shellMain, policy, false);
+    }
+
+    public static HostedSession openWithPicker(Context context, Handler handler, ParcelFileDescriptor control,
+                                               ShellTaskOrganizer organizer, Executor shellMain, Policy policy)
+            throws IOException {
+        return open(context, handler, control, organizer, shellMain, policy, true);
+    }
+
+    private static HostedSession open(Context context, Handler handler, ParcelFileDescriptor control,
+                                      ShellTaskOrganizer organizer, Executor shellMain, Policy policy,
+                                      boolean picker) throws IOException {
         ShellWindows owner = new ShellWindows(organizer, shellMain, handler, policy,
                 context.getSystemService(InputManager.class));
         owner.lock.start(context.getSystemService(KeyguardManager.class));
         try {
             owner.windows = new HostedSession(context, handler, control, owner);
+            if (picker) owner.showPicker(handler);
             return owner.windows;
         } catch (IOException | RuntimeException | LinkageError e) {
-            owner.lock.close();
+            if (owner.windows != null) owner.windows.close();
+            else owner.lock.close();
             throw e;
         }
+    }
+
+    private void showPicker(Handler handler) throws IOException {
+        pickerRequest = windows.launchPicker(new AppPicker.Ticket(handler) {
+            @Override boolean active(boolean focused) {
+                try {
+                    if (display <= 0 || lock.blocked() || !windows.active()) return false;
+                } catch (RuntimeException e) {
+                    windows.close();
+                    return false;
+                }
+                if (!focused) return true;
+                TaskWatch watch = watches.get(pickerRequest);
+                return watch != null && pickerTask > 0 && watch.current(pickerTask, display, true);
+            }
+            @Override void launch(HostedSession.Choice selection) {
+                try {
+                    windows.launchChoice(selection);
+                } catch (IOException e) {
+                    windows.close();
+                }
+            }
+        });
     }
 
     @Override public void configureLaunch(int request, ActivityOptions options) {
@@ -81,6 +120,7 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
                 user, component, display, windows.launchUid(request), new TaskWatch.Target() {
                     @Override public void placed(int task) {
                         if (!windows.placed(request, task, display, user, component)) revoke();
+                        else if (request == pickerRequest) pickerTask = task;
                     }
                     @Override public void revoke() { windows.removed(request); }
                 });
@@ -106,6 +146,7 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
     }
 
     @Override public void onRemoved(int request) {
+        if (request == pickerRequest) pickerTask = 0;
         pending.remove(request);
         TaskWatch watch = watches.remove(request);
         if (watch != null) watch.stop();
