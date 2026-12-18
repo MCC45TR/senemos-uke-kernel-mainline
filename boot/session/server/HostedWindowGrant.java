@@ -119,9 +119,7 @@ public final class HostedWindowGrant implements AutoCloseable, ServiceConnection
             }
             service = new Messenger(binder);
             try (ParcelFileDescriptor copy = socket.dup()) {
-                Message open = Message.obtain(null, WindowWire.OPEN, 1, uid, copy);
-                open.replyTo = replies;
-                service.send(open);
+                service.send(WindowWire.open(copy, uid, replies));
             }
         } catch (IOException | RemoteException | RuntimeException e) {
             close();

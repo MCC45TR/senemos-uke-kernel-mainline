@@ -113,6 +113,10 @@ public final class CanvasPeer {
         check(Build.VERSION.SDK_INT == 37 && Build.VERSION.RELEASE.equals("17") &&
                 Build.SUPPORTED_ABIS[0].equals("arm64-v8a"));
         int mode = System.in.read();
+        if (mode == 's' || mode == 'c') {
+            BinderPeer.run(mode == 's', fd);
+            return;
+        }
         if (mode == 'g') {
             WindowPeer.run();
             return;

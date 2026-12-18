@@ -408,9 +408,28 @@ tests/session/window-vm.sh "$NEW_GRAPHICS_DIR" "$GEN_INIT_CPIO" \
 ```
 
 This checks an Android Message with a reply Binder and a socket descriptor,
-revocation across descriptor copies and one-shot decisions. The parcel
-round trip is local to one ART process. Sender UID values are simulated.
-Real cross-process delivery still needs the hosted system server and SystemUI.
+revocation across descriptor copies and one-shot decisions. The four-argument
+test uses one ART process and simulated sender UIDs.
+
+For two-process delivery use a C++20 Android ARM64 compiler with NDK
+headers and the matching PenguinOS Git projects. The runner links the
+prepared system libraries and registers its own JNI methods. It belongs
+only in the private test VM.
+
+```bash
+tests/session/window-binder.sh "$ANDROID_BUILD_TOP/.repo/projects" \
+  "$NEW_GRAPHICS_DIR" "$ANDROID_CXX" "$WORK/window-test"
+tests/session/window-vm.sh "$NEW_GRAPHICS_DIR" "$GEN_INIT_CPIO" \
+  "$WORK/window-init" "$ARM64_IMAGE" "$WORK/window-test"
+```
+
+The second test starts two ART processes with different UIDs on a private
+Binder driver. A test context object supplies the service Messenger.
+The test checks Android sender identity, descriptor transfer, the session
+and frame protocols, sealed pixel contents, close confirmation and Binder
+death. The test supplies the task placement and acts as the compositor.
+The hosted system server, SystemUI, SELinux policy and physical display
+still require separate validation.
 
 ### Low-level views
 

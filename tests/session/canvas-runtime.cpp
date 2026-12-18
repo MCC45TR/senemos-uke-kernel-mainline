@@ -14,6 +14,10 @@ jint registerFrameworkNatives(JNIEnv*);
 
 static int run(JNIEnv* env, jint fd) {
     if (registerFrameworkNatives(env) < 0 || env->ExceptionCheck()) return 5;
+#ifdef UKE_TEST_WINDOW_BINDER
+    extern bool registerWindowBinder(JNIEnv*);
+    if (!registerWindowBinder(env)) return 10;
+#endif
     jclass peer = env->FindClass("org/senemos/session/CanvasPeer");
     if (!peer) return 6;
     jmethodID method = env->GetStaticMethodID(peer, "run", "(I)V");

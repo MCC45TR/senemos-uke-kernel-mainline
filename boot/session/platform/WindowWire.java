@@ -17,6 +17,12 @@ public final class WindowWire {
     public static final int OPEN = 1, READY = 2, CLOSE_REQUEST = 3,
             CONFIRM_CLOSE = 4, KEEP = 5, REMOVED = 6, END = 7;
 
+    public static Message open(ParcelFileDescriptor socket, int target, Messenger owner) {
+        Message message = Message.obtain(null, OPEN, 1, target, socket);
+        message.replyTo = owner;
+        return message;
+    }
+
     static boolean accepts(Message message, Messenger owner, int target) {
         if (message.sendingUid != Process.SYSTEM_UID || message.replyTo == null) return false;
         if (message.what == OPEN) {
