@@ -369,7 +369,7 @@ static void canvasPixels() {
                 cmd.action == action && !cmd.request && !cmd.task, "expected display command");
         return cmd.view;
     };
-    require(!command(Action::outputs), "wrong mode");
+    require(!command(Action::mappedOutputs), "wrong mode");
     int pair[2];
     require(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) == 0, "socketpair");
     Fd channel(pair[0]), guest(pair[1]);
@@ -380,7 +380,7 @@ static void canvasPixels() {
     route.height = 99;
     route.dpi = 320;
     route.milliHz = 120000;
-    require(sendPacket(session.value, message(Action::offer, route.view), guest.value), "offer");
+    require(sendPacket(session.value, message(Action::secondaryOffer, route.view), guest.value), "offer");
     guest.reset();
     require(sendPacket(channel.value, route) && command(Action::bound) == route.view, "attach");
     pollfd ready{channel.value, POLLIN, 0};
@@ -429,8 +429,16 @@ static void canvasDisplays() {
         require(fields.size() == 2 && fields[0] == kind && fields[1].toULongLong(), "output event");
         return fields[1].toULongLong();
     };
+    quint64 home = 0;
     auto painted = [&] {
-        auto id = view("PAINTED");
+        auto fields = canvasLine(process).split(' ');
+        require(fields.size() == 2 && (fields[0] == "HOME" || fields[0] == "PAINTED"),
+                "missing display role");
+        auto id = fields[1].toULongLong();
+        if (fields[0] == "HOME") {
+            require(!home, "duplicate primary display");
+            home = id;
+        }
         require(owner.bound(id) && owner.lastAccepted(id) == 1, "missing Wayland frame");
         return id;
     };
@@ -450,7 +458,10 @@ static void canvasDisplays() {
     gesture.release(0, {42, 55}, screen).stationary(1).commit();
     gesture.release(1, {410, 123}, screen).commit();
     auto touched = view("TOUCH");
-    require(view("PAINTED") == touched && owner.lastAccepted(touched) == 2, "touch redraw");
+    require(home && (home == touched) == (screen->screen() == QGuiApplication::primaryScreen()),
+            "Android home on the wrong output");
+    require(view(touched == home ? "HOME" : "PAINTED") == touched &&
+            owner.lastAccepted(touched) == 2, "touch redraw");
     QPointingDevice pen("Test pen", 1, QInputDevice::DeviceType::Stylus,
                         QPointingDevice::PointerType::Pen, QInputDevice::Capability::Pressure, 1, 1);
     QTabletEvent press(QEvent::TabletPress, &pen, {16, 75}, {830, 243},
@@ -467,6 +478,18 @@ static void canvasDisplays() {
     require(QProcess::execute("/usr/bin/kscreen-doctor", {"output.Virtual-1.enable"}) == 0, "enable");
     auto fresh = painted();
     require(fresh > std::max(a, b) && owner.count() == 2 && owner.bound(kept), "stale display");
+    require(home == kept && QProcess::execute("/usr/bin/kscreen-doctor",
+            {"output.Virtual-0.disable"}) == 0, "remove primary");
+    auto first = view("RETIRED"), second = view("RETIRED");
+    require(first != second && std::min(first, second) == kept && std::max(first, second) == fresh,
+            "stale primary mapping");
+    home = 0;
+    auto promoted = painted();
+    require(promoted == home && promoted > fresh && owner.count() == 1 &&
+            !owner.bound(kept) && !owner.bound(fresh), "secondary did not take over home");
+    require(QProcess::execute("/usr/bin/kscreen-doctor", {"output.Virtual-0.enable"}) == 0,
+            "restore original screen");
+    std::cerr << "PASS Android default display reassigned after primary unplug\n";
     owner.revoke();
     finishCanvas(process);
     require(ends == 1 && !owner.count() && QGuiApplication::topLevelWindows().isEmpty(),
@@ -477,7 +500,7 @@ static void canvasDisplays() {
 
 static void refusedSessions() {
     using namespace uke::session::control;
-    for (int scenario = 0; scenario < 9; ++scenario) {
+    for (int scenario = -1; scenario < 9; ++scenario) {
         int fds[2];
         require(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds) == 0, "socketpair");
         Fd remote(fds[1]);
@@ -486,6 +509,7 @@ static void refusedSessions() {
         auto send = [&](Action kind, uint32_t request = 0) {
             require(sendPacket(remote.value, message(kind, 0, request)), "bad session send");
         };
+        if (scenario == -1) send(Action::mappedOutputs);
         if (scenario == 0) send(Action::outputs);
         if (scenario == 1) send(Action::open, 1);
         if (scenario >= 2) {

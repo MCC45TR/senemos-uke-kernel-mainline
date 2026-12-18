@@ -22,6 +22,10 @@ public final class CanvasPeer {
         if (!ok) throw new AssertionError();
     }
 
+    private static int display(HostedOutputs.Output output) {
+        return output.primary ? 0 : 40 + (int) output.view;
+    }
+
     private static final class Contacts implements HostedOutputs.ContactTarget {
         int step;
         long down;
@@ -29,7 +33,7 @@ public final class CanvasPeer {
         boolean repaint;
 
         @Override public boolean deliver(HostedOutputs.Output output, int displayId, MotionEvent e) {
-            check(displayId == 40 + output.view && e.toString().contains("displayId=" + displayId + ","));
+            check(displayId == display(output) && e.toString().contains("displayId=" + displayId + ","));
             int action = e.getActionMasked();
             if (e.isFromSource(InputDevice.SOURCE_STYLUS)) {
                 check(e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS);
@@ -150,23 +154,27 @@ public final class CanvasPeer {
                             if (current.size() > 1) {
                                 for (long view : current.keySet()) if (view != out.view) {
                                     try {
-                                        session.attach(out, 40 + (int) view, contacts);
+                                        session.attach(out, display(current.get(view)), contacts);
                                         throw new AssertionError("display reused");
                                     } catch (IllegalArgumentException expected) { }
                                 }
                             }
-                            session.attach(out, 40 + (int) out.view, contacts);
+                            try {
+                                session.attach(out, out.primary ? 99 : 0, contacts);
+                                throw new AssertionError("wrong display role");
+                            } catch (IllegalArgumentException expected) { }
+                            session.attach(out, display(out), contacts);
                             check(!session.ready(out));
                             try {
                                 session.attach(out);
                                 throw new AssertionError("duplicate attach");
                             } catch (IllegalStateException expected) { }
-                        } else check(!session.ready(old));
+                        } else check(out.primary == old.primary && !session.ready(old));
                         break;
                     case READY:
                         check(current.get(out.view) == out && session.ready(out));
                         if (sent.get(out.view) == out) {
-                            System.out.println("PAINTED " + out.view);
+                            System.out.println((out.primary ? "HOME " : "PAINTED ") + out.view);
                             // The raw host probe withdraws this socket between
                             // the ready notification and the next publication.
                             if (out.view == 21) {

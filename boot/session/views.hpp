@@ -27,6 +27,7 @@ struct View {
     QSize pixels;
     qreal scale;
     int milliHz;
+    bool primary = false;
     bool operator==(const View&) const = default;
 };
 
@@ -69,7 +70,8 @@ class Views final : public QObject {
     public:
         View view;
         Surface(Views& parent, ViewId id, std::optional<TaskId> task, QScreen* output = nullptr)
-            : owner(parent), expected(output), view{id, 0, task, {}, {}, 0, 0} {}
+            : owner(parent), expected(output), view{id, 0, task, {}, {}, 0, 0,
+                output && output == QGuiApplication::primaryScreen()} {}
 
         void cancel() {
             for (auto tool : active) owner.input(view, {QEvent::TouchCancel, tool, 0, {}});
@@ -107,7 +109,7 @@ class Views final : public QObject {
             }
             const auto scale = devicePixelRatio();
             const View next{view.id, view.revision, view.task, screen()->name(), size() * scale,
-                            scale, qRound(screen()->refreshRate() * 1000)};
+                            scale, qRound(screen()->refreshRate() * 1000), view.primary};
             if (next == view) return;
             cancel();
             frame = {};
@@ -201,12 +203,30 @@ class Views final : public QObject {
         surface->showFullScreen();
     }
 
+    // Screen roles belong to a view lifetime. Withdraw both affected routes
+    // before offering a replacement so no two displays own the Android home.
+    void reconcile() {
+        if (!full) return;
+        const auto screens = QGuiApplication::screens();
+        for (auto it = outputs.begin(); it != outputs.end();) {
+            if (screens.contains(it->first) &&
+                live.at(it->second)->view.primary == (it->first == QGuiApplication::primaryScreen())) {
+                ++it;
+                continue;
+            }
+            auto id = it->second;
+            it = outputs.erase(it);
+            retire(id);
+        }
+        for (auto* screen : screens) attach(screen);
+    }
+
     void watch(QScreen* screen) {
         connect(screen, &QScreen::refreshRateChanged, this, [this, screen] {
             for (auto& [id, surface] : live)
                 if (surface->screen() == screen) surface->refresh();
         });
-        attach(screen);
+        reconcile();
     }
 
 public:
@@ -218,6 +238,8 @@ public:
             throw std::runtime_error("expected Wayland and a view listener");
         for (auto* screen : QGuiApplication::screens()) watch(screen);
         connect(qGuiApp, &QGuiApplication::screenAdded, this, &Views::watch);
+        connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, &Views::reconcile,
+                Qt::QueuedConnection);
         connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this](QScreen* screen) {
             auto node = outputs.extract(screen);
             if (!node.empty()) retire(node.mapped());
@@ -237,7 +259,7 @@ public:
         if (full) return;
         clear();
         full = true;
-        for (auto* screen : QGuiApplication::screens()) attach(screen);
+        reconcile();
     }
 
     ViewId showTask(TaskId task, const QString& title, QSize logicalSize) {

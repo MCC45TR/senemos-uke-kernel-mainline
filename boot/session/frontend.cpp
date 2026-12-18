@@ -9,7 +9,7 @@ int main(int argc, char** argv) try {
     if (argc != 2) return 64;
     std::string_view arg(argv[1]);
     if (arg == "--version") {
-        std::puts("uke-android-session 0.1.0");
+        std::puts("uke-android-session 0.2.0");
         return 0;
     }
     if (arg != "--windows" && arg != "--outputs") return 64;

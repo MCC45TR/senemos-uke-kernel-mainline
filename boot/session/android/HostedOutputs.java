@@ -18,10 +18,12 @@ import java.util.ArrayList;
 public final class HostedOutputs implements AutoCloseable {
     public static final class Output {
         public final long view;
+        public final boolean primary;
         public final int width, height, dpi;
         public final float refresh;
 
-        private Output(long view, FrameStream stream) {
+        private Output(long view, boolean primary, FrameStream stream) {
+            this.primary = primary;
             this.view = view;
             width = stream.width();
             height = stream.height();
@@ -53,6 +55,7 @@ public final class HostedOutputs implements AutoCloseable {
 
     private static final class Route {
         final long view;
+        final boolean primary;
         final ParcelFileDescriptor fd;
         final StructPollfd poll;
         final FrameStream stream;
@@ -62,6 +65,7 @@ public final class HostedOutputs implements AutoCloseable {
         ContactRoute contacts;
 
         Route(SessionLink.Event offer) {
+            primary = offer.primary;
             view = offer.view;
             fd = ParcelFileDescriptor.adoptFd(offer.detach());
             poll = watch(fd.getFileDescriptor());
@@ -102,7 +106,7 @@ public final class HostedOutputs implements AutoCloseable {
         if (!localWake.valid() || localWake == session.fd)
             throw new IllegalArgumentException("expected independent compositor wake source");
         wake = watch(localWake);
-        link = new SessionLink(control.getFd(), false);
+        link = new SessionLink(control.getFd(), false, true);
     }
 
     private void checkThread() {
@@ -126,6 +130,8 @@ public final class HostedOutputs implements AutoCloseable {
         if (r == null || r.current != output || r.bound)
             throw new IllegalStateException("stale or attached output");
         if (target != null) {
+            if (displayId < 0 || output.primary != (displayId == android.view.Display.DEFAULT_DISPLAY))
+                throw new IllegalArgumentException("wrong Android display role");
             for (Route active : routes) {
                 if (active.displayId == displayId)
                     throw new IllegalArgumentException("display already assigned");
@@ -240,7 +246,7 @@ public final class HostedOutputs implements AutoCloseable {
                     }
                     if (kind == FrameStream.CONFIGURE) {
                         if (r.contacts != null) r.contacts.cancel();
-                        r.current = new Output(r.view, r.stream);
+                        r.current = new Output(r.view, r.primary, r.stream);
                         return new Event(Change.CONFIGURE, r.current);
                     }
                     return new Event(Change.READY, r.current);

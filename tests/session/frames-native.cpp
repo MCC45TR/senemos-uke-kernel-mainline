@@ -2,6 +2,7 @@
 // Run as a standalone test on the host and with the Android ARM64 C library.
 #include "../../boot/session/frames.hpp"
 #include "../../boot/session/contacts.hpp"
+#include "../../boot/session/control.hpp"
 #include <stdio.h>
 #include <stdlib.h>
 #include <poll.h>
@@ -46,6 +47,15 @@ static int peer(int fd, int rounds) {
 int main(int argc, char** argv) {
     if (argc == 3) return peer(atoi(argv[1]), atoi(argv[2]));
     CHECK(argc == 1);
+    using namespace uke::session::control;
+    CHECK(message(Action::windows).valid() && message(Action::outputs).valid());
+    CHECK(message(Action::mappedOutputs).valid() && !message(Action::mappedOutputs, 1).valid());
+    const Action roles[] = {Action::primaryOffer, Action::secondaryOffer};
+    for (auto role : roles) {
+        CHECK(message(role, 1).valid() && message(role, 1).descriptor());
+        CHECK(!message(role).valid() && !message(role, 1, 2).valid());
+        CHECK(!message(role, 1, 0, 3).valid());
+    }
     int pair[2];
     CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) == 0);
     Fd host(pair[0]), guest(pair[1]), pixels;

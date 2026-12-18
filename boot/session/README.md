@@ -100,6 +100,12 @@ session manager for authentication, namespace setup and endpoint delivery.
   The object takes ownership of the endpoint on success. Keep the
   wake descriptor open until the session closes. This mode rejects
   application window requests and binds each output with task zero.
+  With frontend 0.2.0 or later, HostedOutputs requests explicit roles.
+  Route Android's default display to the output marked `primary` and
+  assign independent displays to other outputs. Arrival order and view
+  numbers are unrelated to Android display IDs. A primary change retires
+  affected views before their replacements. Older clients using the
+  original outputs handshake keep receiving unlabelled offers.
 
 Call `next()` on that same thread. It sleeps until a socket or the
 local wake source changes. The ROM must provide its own compositor

@@ -13,7 +13,8 @@ Java_org_senemos_session_SessionLink_send(JNIEnv*, jclass, jint fd, jint action,
                                         jint request, jint task) {
     const auto kind = static_cast<ctl::Action>(action);
     if (!endpoint(fd) || (kind != ctl::Action::windows && kind != ctl::Action::outputs &&
-        kind != ctl::Action::open && kind != ctl::Action::bound && kind != ctl::Action::finished))
+        kind != ctl::Action::mappedOutputs && kind != ctl::Action::open &&
+        kind != ctl::Action::bound && kind != ctl::Action::finished))
         return JNI_FALSE;
     return sendPacket(fd, ctl::message(kind, view, request, task));
 }
@@ -23,7 +24,7 @@ Java_org_senemos_session_SessionLink_recv(JNIEnv* env, jclass, jint fd, jlongArr
     ctl::Command p;
     Fd guest;
     if (!fields || env->GetArrayLength(fields) != 4 || !endpoint(fd) ||
-        !receive(fd, p, guest) || (p.action != ctl::Action::offer &&
+        !receive(fd, p, guest) || (!p.descriptor() &&
         p.action != ctl::Action::closeRequest && p.action != ctl::Action::retired &&
         p.action != ctl::Action::start) ||
         (p.descriptor() && !endpoint(guest.value))) return JNI_FALSE;

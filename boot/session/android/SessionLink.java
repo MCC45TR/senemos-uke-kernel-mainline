@@ -15,14 +15,18 @@ final class SessionLink {
     private static native boolean recv(int fd, long[] data);
     private static native void discard(int fd);
     private static final int WINDOWS = 1, OUTPUTS = 2, OPEN = 3, BOUND = 5, FINISHED = 7;
+    private static final int MAPPED_OUTPUTS = 10, PRIMARY = 11, SECONDARY = 12;
     static final int OFFER = 4, CLOSE = 6, RETIRED = 8, START = 9;
 
     static final class Event implements AutoCloseable {
         final int action, request;
         final long view;
+        final boolean primary, mapped;
         private int guest;
         private Event(long[] data) {
-            action = (int) data[0];
+            primary = data[0] == PRIMARY;
+            mapped = primary || data[0] == SECONDARY;
+            action = mapped ? OFFER : (int) data[0];
             view = data[1];
             request = (int) data[2];
             guest = (int) data[3];
@@ -51,16 +55,23 @@ final class SessionLink {
     }
 
     private final int fd;
-    private final boolean windows;
+    private final boolean windows, mapped;
+    private long home;
     private final Set<Integer> pending = new HashSet<>();
     private final Map<Long, Binding> live = new HashMap<>();
     private int next;
     private long newest;
 
     SessionLink(int control, boolean windowed) throws IOException {
+        this(control, windowed, false);
+    }
+
+    SessionLink(int control, boolean windowed, boolean mappedOutputs) throws IOException {
+        if (windowed && mappedOutputs) throw new IllegalArgumentException("unexpected display mode");
+        mapped = mappedOutputs;
         fd = control;
         windows = windowed;
-        write(windows ? WINDOWS : OUTPUTS, 0, 0, 0);
+        write(windows ? WINDOWS : mapped ? MAPPED_OUTPUTS : OUTPUTS, 0, 0, 0);
     }
 
     private void write(int kind, long view, int request, int task) throws IOException {
@@ -81,11 +92,13 @@ final class SessionLink {
         if (!recv(fd, data)) throw new IOException("invalid session command or disconnect");
         Event event = new Event(data);
         if (event.action == OFFER) {
-            if (event.view <= newest || live.size() >= 16 ||
+            if (event.mapped != mapped || (event.primary && home != 0) ||
+                    event.view <= newest || live.size() >= 16 ||
                     (windows ? !pending.remove(event.request) : event.request != 0)) {
                 event.close();
                 throw new IOException("unrequested display");
             }
+            if (event.primary) home = event.view;
             newest = event.view;
             live.put(event.view, new Binding(event.request));
         } else {
@@ -97,7 +110,10 @@ final class SessionLink {
                     throw new IOException("unexpected display activation");
                 binding.started = true;
             }
-            if (event.action == RETIRED) live.remove(event.view);
+            if (event.action == RETIRED) {
+                if (event.view == home) home = 0;
+                live.remove(event.view);
+            }
         }
         return event;
     }

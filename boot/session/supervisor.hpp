@@ -27,7 +27,7 @@ private:
     TaskId sequence = 0;
     ViewId highest = 0;
     bool started = false, stopping = false, stopped = false;
-    bool contacts = false;
+    bool contacts = false, mapped = false;
     QSocketNotifier notifier;
     Presentation ui;
 
@@ -55,7 +55,9 @@ private:
         }
         highest = view.id;
         routes.emplace(view.id, Route{request});
-        if (!send(Action::offer, view.id, request, fd)) return false;
+        auto kind = Action::offer;
+        if (mapped) kind = view.primary ? Action::primaryOffer : Action::secondaryOffer;
+        if (!send(kind, view.id, request, fd)) return false;
         QTimer::singleShot(15000, this, [this, id = view.id] {
             auto it = routes.find(id);
             if (it != routes.end() && !it->second.bound) withdraw(id);
@@ -85,7 +87,8 @@ private:
         frames::Fd unexpected;
         if (stopping || !frames::receive(controlFd.value, cmd, unexpected)) return scheduleStop();
         if (!started) {
-            if (cmd.action != (mode == Mode::windows ? Action::windows : Action::outputs))
+            mapped = mode == Mode::outputs && cmd.action == Action::mappedOutputs;
+            if (!mapped && cmd.action != (mode == Mode::windows ? Action::windows : Action::outputs))
                 return scheduleStop();
             started = true;
             if (mode == Mode::outputs) ui.showDisplays();
