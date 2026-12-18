@@ -716,6 +716,51 @@ vendor and ODM images, signed boot chain, verification of encrypted
 data, rollback checks and hardware qualification. Never flash these
 files or point Android userdata at the Fedora root.
 
+### Replace the framework from a Uke target files archive
+
+Use a trusted PenguinOS Android 17 Uke build, with or without GMS.
+Keep its original archive digest and the six original Senemos product
+manifest files from the build record. The base product must already
+contain the Senemos vendor, ODM, graphics runtime and QTEE inputs.
+Use new output directories on the same reflink-capable filesystem as
+the inputs. Allow 40 GiB of free space for these two steps on the PC.
+
+Use the matching Android host secilc and static libsepol build, including
+its headers. The PC also needs avbtool, fec, e2fsprogs, unzip, readelf,
+g++ and the tools used by `verify-storage.sh`. Run as an ordinary user.
+
+```bash
+pg=boot/android17/penguin
+"$pg/import-framework.sh" "$TARGET_FILES_ZIP" "$ARCHIVE_SHA256" "$FRAMEWORK"
+(cd "$FRAMEWORK" && sha256sum SHA256SUMS)
+(cd "$BASE_PRODUCT" && cat framework.sha256 init.sha256 policy.sha256 \
+    vendor.sha256 graphics.sha256 graphics-runtime.sha256 | sha256sum)
+export SECILC ANDROID_LIBSEPOL_DIR
+"$pg/pair-framework.sh" "$BASE_PRODUCT" "$BASE_PIN" "$FRAMEWORK" "$FRAMEWORK_PIN" "$NEW_PRODUCT"
+```
+
+Use the reviewed digest of `SHA256SUMS` for `FRAMEWORK_PIN` and the
+recorded digest of the concatenated manifests in that order for
+`BASE_PIN`. The importer checks the archive, AVB metadata, FEC and raw
+ext4 filesystems. It preserves the filesystem bytes of system, system_ext
+and product, rebuilds SHA-256 verity trees and takes both init binaries
+from the archive. The original ROM kernel and vendor stay in the archive.
+
+Pairing must reproduce the original binary policy byte for byte before
+compiling the new combination. It updates the precompiled policy and
+three mapping digests in a private ODM copy, preserves their file labels
+and regenerates the ODM footer. It requires the 202604 policy mapping.
+Check the new product's manifests and use its init, framework and ODM
+together. Regenerate the child signature, boot inputs, logical partition
+map and root signature before testing. Check both slot capacities
+independently. A single populated Virtual A/B slot provides no evidence
+of space for a second copy or for an OTA snapshot.
+
+Run `tests/boot-dispatch/android17-penguin-framework.sh` with `TMPDIR`
+on the same type of filesystem to test invalid inputs without a ROM.
+These tools only prepare private PC inputs. They do not provision data
+partitions or qualify device boot, Google services or certification.
+
 ## Local first-stage archive
 
 Use the matching development output and module tree from the kernel
