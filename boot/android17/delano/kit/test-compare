@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+kit=$(dirname "$(realpath -e "$0")")
+work=$(mktemp -d)
+trap 'find "$work" -depth -delete' EXIT
+cd "$work"
+mkdir raw images
+for p in boot init_boot dtbo vendor_boot recovery vbmeta vbmeta_system system system_ext system_dlkm product vendor vendor_dlkm odm;do
+    printf '%s' "$p" >"raw/$p.img"
+    truncate -s 8192 "raw/$p.img"
+    case $p in system*|product|vendor|odm) img2simg "raw/$p.img" "images/$p.img";; *) cp "raw/$p.img" images/;;esac
+done
+(cd images;zip -q ../fast.zip *.img)
+compare(){ bash "$kit/compare-payload" fast.zip raw "$(command -v simg2img)" >sums 2>error; }
+reject(){
+    if compare;then echo "Unexpected pass $1";exit 1;fi
+    echo "PASS rejected $1"
+}
+compare || { cat error;exit 1; }
+(cd raw;sha256sum --quiet --strict -c ../sums)
+[[ $(wc -l <sums) == 14 ]]
+echo 'PASS byte-identical raw and expanded sparse partitions'
+for img in system boot;do
+    cp "raw/$img.img" original
+    printf DIFFERENT |dd of="raw/$img.img" bs=1 conv=notrunc status=none
+    reject "changed $img"
+    grep -Fq "Mismatched Fastboot and recovery partition $img" error
+    mv original "raw/$img.img"
+done
+mv raw/vendor.img saved
+reject 'missing vendor'
+ln -s ../saved raw/vendor.img
+reject 'symlink'
+unlink raw/vendor.img;mv saved raw/vendor.img
+cp raw/system.img raw/userdata.img
+reject 'unexpected userdata in recovery payload'
+unlink raw/userdata.img
+cp raw/system.img images/persist.img
+(cd images;zip -q ../fast.zip persist.img)
+reject 'unexpected persist in Fastboot'

@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C
+kit=$(dirname "$(realpath -e "$0")")
+base=$(realpath -e "$1")
+cd "$base"
+sha256sum -c --strict --quiet "$kit/donors.sha256"
+cd "$2"
+[[ $(git rev-parse HEAD) == ffba8f113e3c952bca82072b740d65efd4b87f6d ]]
+[[ -z $(git status --porcelain) ]]
+sha256sum -c --strict --quiet "$kit/delano.sha256"
+sha256sum --strict --quiet -c "$kit/all-kernel.sha256"
+grep -aFq 'Linux version 6.1.138-android14-11-g0c3d559bcd85-ab14529422 ' kernel
+for path in modules/{ramdisk,vendor,system/flatten};do
+    (
+        cd "$path"
+        for list in modules.load*;do
+            count=0
+            while read -r module || [[ -n $module ]];do
+                [[ $module =~ ^[0-9A-Za-z._+-]+\.ko$ && -f $module && ! -L $module ]] || { echo "$path wrong module $module";exit 1; }
+                ((++count))
+            done <"$list"
+            echo "$path/$list $count files present"
+        done
+        printf '%s\0' *.ko |xargs -0 -n 80 readelf -h |awk '/Machine:/{if ($NF!="AArch64")exit 1; n++} END{if(n<1)exit 1;print n,"AArch64 objects"}'
+        for mod in *.ko;do
+            case $path in
+                modules/system/flatten) grep -aFq "vermagic=6.1.138-android14-11-g0c3d559bcd85-ab14529422 SMP preempt mod_unload modversions aarch64" "$mod";;
+                *) grep -aEq "vermagic=6[.]1[.]68-android14-11-(g57741a5144df-dirty|maybe-dirty) SMP preempt mod_unload modversions aarch64" "$mod";;
+            esac
+        done
+    )
+done
+for name in dp_display_usbpd_configure_cb dp_display_connect_work dp_display_bind;do grep -aFq "$name" modules/vendor/msm_drm.ko;done
+for x in "$kit/product"/*.mk;do if grep -qE '(senemos|[.]img:boot|--flags 3|TARGET_DISABLES_GMS := true)' "$x";then exit 1;fi;done
+grep -Fxq 'BOARD_SUPER_PARTITION_SIZE := 11274289152' "$kit/product/board-common.mk"
+grep -Fxq 'TARGET_IS_TABLET := true' "$kit/product/aospa_uke.mk"
+grep -Fxq 'TARGET_DISABLES_GMS := false' "$kit/product/aospa_uke.mk"
+grep -Fq 'ro,noload,noatime,nosuid,nodev,noexec' "$kit/product/fstab.qcom"
+echo 'PASS Delano kernel and module inputs for the Uke tablet build'

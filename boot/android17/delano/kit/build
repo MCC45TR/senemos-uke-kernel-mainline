@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+kit=$(dirname "$(realpath -e "$0")")
+cd "$HOME/uke-android"
+export PATH="$PWD/bin:/usr/sbin:$PATH" GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0="Uke Builder" GIT_CONFIG_KEY_1=user.email GIT_CONFIG_VALUE_1=builder@localhost.invalid
+dir=$PWD/delano1218
+[[ $kit == "$dir"/try[0-9][0-9] && ! -e $kit/exit && $(uname -m) == x86_64 ]]
+exec 9>logs/penguin-build.lock
+flock -n 9
+stage(){ printf '%s\n' "$1" >"$HOME/uke-android/logs/stage";date -u "+%FT%TZ $1"; }
+finish(){
+    rc=$?
+    trap - EXIT
+    if [[ -n ${watcher:-} ]];then kill "$watcher" 2>/dev/null || :;fi
+    if (( rc ));then stage "failed-delano-$rc";else stage delano-built;fi
+    bash "$kit/metrics" || :
+    echo "$rc" >"$kit/exit"
+    sync
+    exit "$rc"
+}
+trap finish EXIT
+stage delano-preflight
+(cd "$kit";sha256sum --strict --quiet -c SHA256SUMS)
+bash "$kit/metrics"
+deadline=$(( $(cat "$dir/start.epoch")+86400-1800 ))
+(( $(date +%s)+600 < deadline && $(df -B1 --output=avail .|tail -1)>270000000000 ))
+cd penguin
+if [[ ! -e device/xiaomi/uke-kernel && ! -L device/xiaomi/uke-kernel ]];then
+    git clone --depth 1 --single-branch -b sixteen https://github.com/Xiaomi-Pad-7-Development/android_device_xiaomi_uke-kernel.git "$dir/kernel-tmp"
+    [[ $(git -C "$dir/kernel-tmp" rev-parse HEAD) == ffba8f113e3c952bca82072b740d65efd4b87f6d ]]
+    mv -Tn "$dir/kernel-tmp" device/xiaomi/uke-kernel
+fi
+git -C vendor/gms rev-parse HEAD >"$kit/gms.commit"
+grep -q 'Phonesky' vendor/gms/common/common-vendor.mk
+grep -q 'PrebuiltGmsCore' vendor/gms/common/common-vendor.mk
+grep -q 'GoogleServicesFramework' vendor/gms/common/common-vendor.mk
+stage delano-soong
+timeout -k 65 "$((deadline-$(date +%s)))" bash "$kit/host" build &
+job=$!
+(
+  while sleep 300;do
+      kill -0 "$job" 2>/dev/null || exit 0
+      bash "$kit/metrics"
+      if (( $(df -B1 --output=avail .|tail -1)<110000000000 || $(df --output=iavail .|tail -1)<3000000 || $(awk '$1~/^ens4:/{print $10}' /proc/net/dev)>130000000000 || $(stat -c%s "$kit/build.log")>268435456 ));then
+          echo 'Resource reserve reached'
+          kill -TERM "$job" || :
+          exit 1
+      fi
+  done
+) &
+watcher=$!
+wait "$job"
+stage delano-verify
+bash "$kit/verify" "$PWD/out/uke-delano" "$kit"

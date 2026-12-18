@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Compare every raw partition from AOSP ota_extractor to the fastboot update.
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+[[ $# == 3 && $EUID != 0 ]] || exit 2
+fast=$(realpath -e "$1")
+raw=$(realpath -e "$2")
+simg=$(realpath -e "$3")
+[[ -f $fast && -d $raw && -x $simg ]]
+tmp=$(mktemp -d)
+trap 'find "$tmp" -depth -delete' EXIT
+cd "$tmp"
+parts=(boot init_boot dtbo vendor_boot recovery vbmeta vbmeta_system system system_ext system_dlkm product vendor vendor_dlkm odm)
+printf '%s.img\n' "${parts[@]}" |sort >expected
+total=0
+find "$raw" -mindepth 1 -maxdepth 1 -printf '%f\n' |sort |cmp - expected
+unzip -Z1 "$fast" >names
+[[ -z $(sort names |uniq -d) ]]
+awk '/\.img$/ && $0!="super_empty.img"' names |sort |cmp - expected
+for p in "${parts[@]}";do
+    name=$p.img
+    ref=$raw/$name
+    [[ -f $ref && ! -L $ref && -s $ref ]]
+    size=$(stat -c%s "$ref")
+    case $p in
+        boot|vendor_boot) max=100663296;;
+        recovery) max=104857600;;
+        dtbo) max=25165824;;
+        init_boot) max=8388608;;
+        vbmeta|vbmeta_system) max=131072;;
+        *) max=8317304832; total=$((total+size)); (( total<=max ));;
+    esac
+    (( size<=max && size%4096==0 ))
+    (ulimit -f $((max/1024+65536));unzip -p "$fast" "$name" >fast.img)
+    file=fast.img
+    if [[ $(od -An -N4 -tx1 fast.img |tr -d ' ') == 3aff26ed ]];then
+        file=expanded.img
+        (ulimit -f $((size/1024));"$simg" fast.img "$file")
+    fi
+    cmp "$ref" "$file" || { echo "Mismatched Fastboot and recovery partition $p" >&2;exit 1; }
+    printf '%s  %s\n' "$(sha256sum <"$ref"|cut -c1-64)" "$name"
+    rm -f -- fast.img expanded.img
+done

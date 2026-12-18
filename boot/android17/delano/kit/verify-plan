@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+package=$(realpath -e "$1")
+source_dir=$(dirname "$(realpath -e "$0")")/product
+work=$(mktemp -d)
+trap 'find "$work" -depth -delete' EXIT
+cd "$work"
+unzip -Z1 "$package" >names
+[[ -z $(sort names |uniq -d) ]]
+for f in android-info.txt fastboot-info.txt super_empty.img;do
+    grep -Fxq "$f" names
+done
+for f in android-info.txt fastboot-info.txt;do
+    (ulimit -f 16;unzip -p "$package" "$f" >"$f")
+    cmp "$source_dir/$f" "$f"
+done
+grep -Fxq 'require product=uke' android-info.txt
+grep -Fxq 'require unlocked=yes' android-info.txt
+grep -Fxq 'require slot-count=2' android-info.txt
+[[ $(grep -c '^require partition-size:' android-info.txt) == 15 ]]
+awk 'NR==1 && $0=="version 1" {next}
+NR==7 && $0=="flash --apply-vbmeta vbmeta" {print $3;next}
+NR==9 && $0=="reboot fastboot" {next}
+NR==10 && $0=="update-super" {next}
+$1=="flash" && NF==2 && NR!=7 && NR!=9 && NR!=10 {print $2; next}
+{exit 1} END{if(NR!=17)exit 1}' fastboot-info.txt >targets
+printf '%s\n' boot init_boot dtbo recovery vendor_boot vbmeta vbmeta_system odm product system system_dlkm system_ext vendor vendor_dlkm |cmp - targets
+echo 'PASS Uke standalone Fastboot requirements, order, 14 image targets and no wipe directives'

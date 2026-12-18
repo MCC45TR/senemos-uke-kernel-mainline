@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C
+src=$(realpath -e "$1")
+config=$(realpath -e "$2")
+grep -Fxq CONFIG_MODVERSIONS=y "$config"
+scratch=$(mktemp -d)
+trap 'find "$scratch" -depth -delete' EXIT
+cd "$scratch"
+for d in ramdisk vendor system/flatten;do
+    for m in "$src/modules/$d"/*.ko;do
+        modprobe --show-modversions "$m" >symbols
+        grep -Eq '^0x[[:xdigit:]]{8}[[:space:]]+module_layout$' symbols
+        cat symbols
+    done |sort -u >"${d%%/*}.versions"
+done
+awk '($2 in sym)&&sym[$2]!=$1{print "different CRC",$2;bad++}
+     {sym[$2]=$1} END{print length(sym),"distinct symbols",bad+0,"disagree";exit (bad!=0||length(sym)!=5415)}' *.versions
+sort -u ramdisk.versions vendor.versions >vendor-combined
+comm -12 vendor-combined system.versions >matched
+[[ $(wc -l < matched) == 636 ]]
+echo "636 symbols shared between system and vendor agree"

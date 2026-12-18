@@ -1,0 +1,17 @@
+version 1
+flash boot
+flash init_boot
+flash dtbo
+flash recovery
+flash vendor_boot
+flash --apply-vbmeta vbmeta
+flash vbmeta_system
+reboot fastboot
+update-super
+flash odm
+flash product
+flash system
+flash system_dlkm
+flash system_ext
+flash vendor
+flash vendor_dlkm

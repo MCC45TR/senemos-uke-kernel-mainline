@@ -1,0 +1,18 @@
+#!/bin/bash
+set -eu
+umask 077
+cd "$HOME/uke-android"
+start=$(cat delano1218/start.epoch)
+now=$(date +%s)
+elapsed=$((now-start))
+read -r total idle < <(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9,$5+$6; exit}' /proc/stat)
+read -r pt pi 2>/dev/null <delano1218/previous || { pt=0;pi=0; }
+printf '%s %s\n' "$total" "$idle" >delano1218/previous
+read -r ram free < <(awk '/MemTotal:/{m=$2}/MemAvailable:/{print m,$2}' /proc/meminfo)
+read -r disk avail < <(df -B1 --output=used,avail . |tail -1)
+ino=$(df --output=iavail .|tail -1)
+read -r rx tx < <(awk '$1~/^ens4:/{print $2,$10}' /proc/net/dev)
+stage=$(cat logs/stage 2>/dev/null || echo preflight)
+awk -v start="$start" -v t="$elapsed" -v tot="$((total-pt))" -v idle="$((idle-pi))" -v m="$((ram-free))" -v d="$disk" -v f="$avail" -v rx="$rx" -v tx="$tx" -v stage="$stage" -v ino="$ino" 'BEGIN{
+printf "%s stage=%s elapsed_s=%d left_s=%d estimate_TRY=%.2f cpu=%.1f%% ram_used_GiB=%.2f disk_used_GiB=%.2f free_GiB=%.2f free_inodes=%d rx_GB=%.3f tx_GB=%.3f\n",strftime("%Y-%m-%dT%H:%M:%SZ",systime(),1),stage,t,start+86400-systime(),t*122.05/3600,(tot>0?100*(tot-idle)/tot:0),m/1048576,d/1073741824,f/1073741824,ino,rx/1e9,tx/1e9
+}'|tee -a delano1218/resources

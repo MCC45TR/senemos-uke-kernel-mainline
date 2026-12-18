@@ -1,0 +1,47 @@
+#
+# Copyright (C) 2025 The LineageOS Project
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+
+# Include the common OEM chipset BoardConfig.
+include device/uke/delano/board-common.mk
+
+# Bootloader
+TARGET_BOOTLOADER_BOARD_NAME := uke
+
+# DTB / DTBO
+BOARD_PREBUILT_DTBIMAGE_DIR := $(KERNEL_PATH)/dtbs/
+BOARD_PREBUILT_DTBOIMAGE := $(KERNEL_PATH)/dtbo.img
+
+# Kernel
+TARGET_NO_KERNEL_OVERRIDE := true
+LOCAL_KERNEL := $(KERNEL_PATH)/kernel
+PRODUCT_COPY_FILES += \
+	$(LOCAL_KERNEL):kernel
+
+# Kernel modules
+DLKM_MODULES_PATH := $(KERNEL_PATH)/modules/vendor
+RAMDISK_MODULES_PATH := $(KERNEL_PATH)/modules/ramdisk
+
+BOARD_VENDOR_KERNEL_MODULES := $(wildcard $(DLKM_MODULES_PATH)/*.ko)
+BOARD_VENDOR_KERNEL_MODULES_LOAD := $(patsubst %,$(DLKM_MODULES_PATH)/%,$(shell cat $(DLKM_MODULES_PATH)/modules.load))
+BOARD_VENDOR_KERNEL_MODULES_BLOCKLIST_FILE := $(DLKM_MODULES_PATH)/modules.blocklist
+
+BOARD_VENDOR_RAMDISK_KERNEL_MODULES := $(wildcard $(RAMDISK_MODULES_PATH)/*.ko)
+BOARD_VENDOR_RAMDISK_KERNEL_MODULES_LOAD := $(patsubst %,$(RAMDISK_MODULES_PATH)/%,$(shell cat $(RAMDISK_MODULES_PATH)/modules.load))
+BOARD_VENDOR_RAMDISK_RECOVERY_KERNEL_MODULES_LOAD  := $(patsubst %,$(RAMDISK_MODULES_PATH)/%,$(shell cat $(RAMDISK_MODULES_PATH)/modules.load.recovery))
+BOARD_VENDOR_RAMDISK_KERNEL_MODULES_BLOCKLIST_FILE := $(RAMDISK_MODULES_PATH)/modules.blocklist
+
+# Properties
+TARGET_ODM_PROP += device/uke/delano/odm.prop
+
+TARGET_KERNEL_SOURCE := $(KERNEL_PATH)/kernel-headers
+
+# Inherit the proprietary files
+include vendor/xiaomi/uke/BoardConfigVendor.mk
+
+# Standalone Uke only. Do not add wipe actions to this device plan.
+TARGET_BOARD_INFO_FILE := device/uke/delano/android-info.txt
+TARGET_BOARD_FASTBOOT_INFO_FILE := device/uke/delano/fastboot-info.txt
+BOARD_SUPER_IMAGE_IN_UPDATE_PACKAGE := false

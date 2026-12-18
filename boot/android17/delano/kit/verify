@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C
+out=$(realpath -e "$1")
+kit=$(realpath -e "$2")
+dist=$out/dist
+product=$out/target/product/uke
+host=$out/host/linux-x86/bin
+[[ -d $product && -x $host/aapt2 ]]
+work=$(mktemp -d "$kit/verify.XXXXXXXX")
+trap 'find "$work" -depth -delete' EXIT
+for img in boot init_boot dtbo vendor_boot vbmeta vbmeta_system recovery system system_ext system_dlkm product vendor vendor_dlkm odm;do
+    [[ -s $product/$img.img ]]
+done
+"$host/unpack_bootimg" --boot_img "$product/boot.img" --out "$work/boot" >"$kit/header.txt"
+cmp "$work/boot/kernel" device/xiaomi/uke-kernel/kernel
+cmp -n "$(stat -c%s device/xiaomi/uke-kernel/dtbo.img)" "$product/dtbo.img" device/xiaomi/uke-kernel/dtbo.img
+"$host/avbtool" info_image --image "$product/vbmeta.img" >"$kit/avb.txt"
+grep -Eq '^Flags:[[:space:]]+0$' "$kit/avb.txt"
+for name in Phonesky PrebuiltGmsCore GoogleServicesFramework PenguinDex PenguinSystemUI;do
+    find "$product"/{system,system_ext,product} -type f -name "$name*.apk" -size +1k -print >"$work/$name"
+    [[ -s $work/$name ]] || { echo "Absent $name";exit 1; }
+done
+for app in com.android.vending com.google.android.gms com.google.android.gsf;do
+    found=0
+    while read -r apk;do
+        "$host/aapt2" dump packagename "$apk" >"$work/pkg"
+        if grep -Fxq "$app" "$work/pkg";then found=1;break;fi
+    done < <(cat "$work"/{Phonesky,PrebuiltGmsCore,GoogleServicesFramework})
+    ((found)) || { echo "Missing package $app";exit 1; }
+done
+source_root=$PWD
+cd "$dist"
+shopt -s nullglob
+ota=(*-ota*.zip)
+fast=(*-img*.zip)
+[[ ${#ota[@]} == 1 && ${#fast[@]} == 1 && ${ota[0]} != "${fast[0]}" ]]
+for zip in "${ota[0]}" "${fast[0]}";do
+    unzip -tq "$zip"
+    unzip -Z1 "$zip" >"$work/$zip.list"
+    [[ -z $(sort "$work/$zip.list"|uniq -d) ]]
+    if grep -Eq '(^/|(^|/)\.\.(/|$)|(^|/)(userdata|persist|metadata|misc|gpt|frp)\.img$)' "$work/$zip.list";then exit 1;fi
+done
+for name in payload.bin payload_properties.txt META-INF/com/android/metadata;do grep -Fxq "$name" "$work/${ota[0]}.list";done
+unzip -p "${ota[0]}" META-INF/com/android/metadata >"$kit/ota-metadata"
+grep -Fxq 'ota-type=AB' "$kit/ota-metadata"
+grep -Fxq 'pre-device=uke' "$kit/ota-metadata"
+grep -Fxq 'post-sdk-level=37' "$kit/ota-metadata"
+grep -Fxq android-info.txt "$work/${fast[0]}.list"
+bash "$kit/verify-plan" "${fast[0]}"
+unzip -p "${fast[0]}" super_empty.img |cmp - "$product/super_empty.img"
+for img in boot init_boot dtbo vendor_boot recovery vbmeta vbmeta_system system system_ext system_dlkm product vendor vendor_dlkm odm;do
+    grep -Fxq "$img.img" "$work/${fast[0]}.list"
+    unzip -p "${fast[0]}" "$img.img" |cmp - "$product/$img.img"
+done
+bash "$kit/verify-ota" "${ota[0]}" "${fast[0]}" "$host" "$source_root/build/make/target/product/security/testkey.x509.pem" "$kit"
+sha256sum "${ota[0]}" "${fast[0]}" >"$kit/packages.sha256"
+echo 'PASS build inputs, boot kernel, package identities and OTA/Fastboot archive layouts on host'

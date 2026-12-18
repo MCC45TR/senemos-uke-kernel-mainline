@@ -1,0 +1,5 @@
+# Bluetooth
+bluetooth.device.default_name=POCO Pad X1
+
+# USB
+vendor.usb.product_string=POCO Pad X1

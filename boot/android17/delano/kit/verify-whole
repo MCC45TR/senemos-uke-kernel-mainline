@@ -1,0 +1,23 @@
+#!/usr/bin/bash
+# AOSP recovery otautil/verifier.cpp, whole-file detached signature envelope.
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+[[ $# == 2 && $EUID != 0 && -f $1 && -f $2 ]] || exit 2
+work=$(mktemp -d)
+trap 'find "$work" -depth -delete' EXIT
+size=$(stat -c%s "$1")
+(( size>=28 ))
+read -r a b c d e f < <(tail -c6 "$1"|od -An -tu1)
+start=$((a+256*b))
+comment=$((e+256*f))
+(( c==255 && d==255 && start>6 && start<=comment && comment+22<=size ))
+tail -c "$((22+comment))" "$1" >"$work/end"
+[[ $(od -An -tx1 -N4 "$work/end" |tr -d ' ') == 504b0506 ]]
+cmp <(tail -c2 "$1") <(dd if="$work/end" bs=1 skip=20 count=2 status=none)
+if tail -c +5 "$work/end" |grep -aF $'PK\005\006' >/dev/null;then echo "Repeated end record" >&2;exit 1;fi
+tail -c "$start" "$work/end"|head -c -6 >"$work/sig"
+# Only the explicitly supplied certificate can be used as a signer.
+head -c "$((size-comment-2))" "$1" | openssl cms -verify -binary -inform DER -in "$work/sig" \
+    -nointern -certfile "$2" -noverify -content /dev/stdin -out /dev/null
+echo 'PASS recovery ZIP whole-file signature against the selected build certificate'

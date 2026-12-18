@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+[[ $# == 5 && $EUID != 0 ]] || exit 2
+ota=$(realpath -e "$1")
+fast=$(realpath -e "$2")
+host=$(realpath -e "$3")
+cert=$(realpath -e "$4")
+kit=$(realpath -e "$5")
+tmp=$(mktemp -d "$kit/payload.XXXXXXXX")
+trap 'find "$tmp" -depth -delete' EXIT
+cd "$tmp"
+bash "$kit/verify-whole" "$ota" "$cert"
+(( $(df -B1 --output=avail .|tail -1)>50000000000 ))
+unzip -p "$ota" payload_properties.txt >props
+field(){
+    local value
+    value=$(sed -n "s/^$1=//p" props)
+    [[ -n $value && $value != *$'\n'* ]]
+    printf '%s' "$value"
+}
+payload_size=$(field FILE_SIZE)
+metadata_size=$(field METADATA_SIZE)
+[[ $payload_size =~ ^[1-9][0-9]{1,10}$ && $metadata_size =~ ^[1-9][0-9]{1,8}$ ]]
+(( payload_size<=12000000000 && metadata_size<payload_size ))
+(ulimit -f $(((payload_size+1023)/1024));unzip -p "$ota" payload.bin >payload.bin)
+[[ $(stat -c%s payload.bin) == "$payload_size" && $(head -c4 payload.bin) == CrAU ]]
+[[ $(openssl dgst -sha256 -binary payload.bin |openssl base64 -A) == "$(field FILE_HASH)" ]]
+[[ $(head -c "$metadata_size" payload.bin |openssl dgst -sha256 -binary |openssl base64 -A) == "$(field METADATA_HASH)" ]]
+unzip -p "$ota" META-INF/com/android/otacert |openssl x509 -outform DER >enclosed.der
+openssl x509 -in "$cert" -outform DER >expected.der
+cmp expected.der enclosed.der
+openssl x509 -in "$cert" -pubkey -noout >public.pem
+"$host/delta_generator" --in_file=payload.bin --public_key=public.pem
+mkdir raw
+"$host/ota_extractor" --payload=payload.bin --output_dir=raw --single_thread
+TMPDIR="$tmp" bash "$kit/compare-payload" "$fast" raw "$host/simg2img" >compared
+[[ $(wc -l <compared) == 14 ]]
+cp compared "$kit/partitions.sha256"
+sha256sum expected.der payload.bin >"$kit/recovery.sha256"
+echo 'PASS OTA payload signature, property hashes and all fourteen Fastboot partitions'

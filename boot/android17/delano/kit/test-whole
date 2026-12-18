@@ -1,0 +1,28 @@
+#!/usr/bin/bash
+set -Eeuo pipefail
+umask 077
+kit=$(dirname "$(realpath -e "$0")")
+work=$(mktemp -d /dev/shm/uke-ota-test.XXXXXXXX)
+trap 'find "$work" -depth -delete' EXIT
+cd "$work"
+for f in one two;do
+  openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=OfflineTest -days 1 -keyout "$f.key" -out "$f.pem" 2>/dev/null
+done
+printf 'test message\n' >payload.bin
+zip -q test.zip payload.bin
+head -c -2 test.zip >prefix
+openssl cms -sign -binary -in prefix -outform DER -out sig -noattr -md sha256 -signer one.pem -inkey one.key
+n=$(( $(stat -c%s sig)+6 ))
+little(){ printf '%b' "$(printf '\\%03o\\%03o' "$(($1%256))" "$(($1/256))")"; }
+{ cat prefix; little "$n";cat sig;little "$n";printf '\377\377';little "$n"; } >signed.zip
+unzip -tq signed.zip
+bash "$kit/verify-whole" signed.zip one.pem
+reject(){ if bash "$kit/verify-whole" "$1" "$2" >/dev/null 2>&1;then echo 'Unexpected signature acceptance';exit 1;fi; }
+reject signed.zip two.pem
+reject test.zip one.pem
+head -c -1 signed.zip >short.zip
+reject short.zip one.pem
+cp signed.zip changed.zip
+printf X |dd of=changed.zip bs=1 seek=43 conv=notrunc status=none
+reject changed.zip one.pem
+echo 'PASS wrong certificate, unsigned ZIP, truncated footer and changed content rejected'

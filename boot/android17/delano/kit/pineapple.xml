@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: 2025 Paranoid Android
+     SPDX-License-Identifier: Apache-2.0
+-->
+<manifest>
+  <project path="hardware/qcom/display" name="AOSPA/android_hardware_qcom_display" remote="aospa" revision="9b5994527eb0f643cfced43c764ea1ad028a3f45" upstream="refs/heads/calcite-8650" />
+  <project path="hardware/qcom/gps" name="AOSPA/android_hardware_qcom_gps" remote="aospa" revision="cbbae6138f869f056d925af2e6008eeb948e98a7" upstream="refs/heads/calcite-8650" />
+  <project path="vendor/qcom/opensource/agm" name="AOSPA/android_vendor_qcom_opensource_agm" remote="aospa" revision="df9b052a1e9854cd84dd462c6e10438f60740c11" upstream="refs/heads/calcite-8650" />
+  <project path="vendor/qcom/opensource/audio-hal/primary-hal" name="AOSPA/android_hardware_qcom_audio" remote="aospa" revision="2c64beed90b600e03b3bade7e91ccb8d7dbb2755" upstream="refs/heads/calcite-8650">
+    <linkfile dest="vendor/qcom/defs/product-defs/vendor/audio_vendor_product.mk" src="configs/audio_vendor_product.mk" />
+  </project>
+  <project path="vendor/qcom/opensource/audioreach-graphservices" name="AOSPA/android_vendor_qcom_opensource_audioreach-graphservices" remote="aospa" revision="8b30b7b02b6e0aa77b0a2795e5ba876ef7c17dce" upstream="refs/heads/calcite-8650" />
+  <project path="vendor/qcom/opensource/pal" name="AOSPA/android_vendor_qcom_opensource_arpal-lx" remote="aospa" revision="802a35fc02ee7a0fa8023cbf14edadf077438e5b" upstream="refs/heads/calcite-8650" />
+  <project path="vendor/qcom/opensource/audio-hal/st-hal-ar" name="AOSPA/android_vendor_qcom_opensource_audio-hal_st-hal-ar" remote="aospa" revision="1e5357da99c4080a9369ee55a4641a460b45b077" upstream="refs/heads/calcite-8650" />
+  <!-- Userspace UAPI definitions only. No kernel platform or device modules. -->
+  <project path="kernel/qcom-headers" name="AOSPA/android_kernel_qcom-headers" remote="aospa" revision="d29c9ef00225941d555fa1c30df96991d7d7cd10" upstream="refs/heads/calcite" />
+</manifest>

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+export LC_ALL=C
+umask 077
+kit=$(dirname "$(realpath -e "$0")")
+tmp=$(mktemp -d)
+trap 'find "$tmp" -depth -delete' EXIT
+cd "$tmp"
+cp "$kit"/product/*-info.txt .
+printf fixture >super_empty.img
+pack(){
+    rm -f update.zip
+    zip -q update.zip ./*.txt ./*.img
+}
+reject(){
+    pack
+    if bash "$kit/verify-plan" update.zip >log 2>&1;then echo "Unexpected pass $1";exit 1;fi
+    echo "PASS refusal $1"
+    cp "$kit"/product/*-info.txt .
+}
+pack
+bash "$kit/verify-plan" update.zip
+sed -i 's/product=uke/product=other/' android-info.txt
+reject model
+sed -i '/partition-size:super=/d' android-info.txt
+reject super-size
+sed -i '/^reboot fastboot/d' fastboot-info.txt
+reject fastbootd
+sed -i 's/^flash boot$/flash boot_a/' fastboot-info.txt
+reject slot
+echo 'if-wipe erase userdata' >>fastboot-info.txt
+reject wipe
+echo 'erase metadata' >>fastboot-info.txt
+reject metadata
+sed -i 's/^flash vendor$/flash persist/' fastboot-info.txt
+reject persist
+mv super_empty.img wrong.img
+reject missing-super
