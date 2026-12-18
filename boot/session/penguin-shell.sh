@@ -35,6 +35,7 @@ extract frameworks/base "$startup" 412c480358054a185e293910184727794bfc8329f845d
 extract frameworks/base "$zygote" 898a5d23b60a7dbcaea24c2230b9588cc85ec561fe9b760ad9b5b15ebf60f4b8
 extract system/core "$first" db85be4b80e5e39a4b9df67ba602c1f93ab7ffbc85f1428433994bf59a7c7813
 extract system/core init/init.cpp 83ed96014cf0fa5824cd9464fad106b78b682fb6eb33e6ae0dc83085a9bde093
+extract system/core init/selinux.cpp fe0c79ed657ff7cffbde0026cebd0f741b2b5703dbd092d2e19b2df52b5a139e
 extract system/core init/mount_namespace.cpp aca16a8acd8b49776714f6e40ffcd5ef4879a2bfeb68e3e681fea5af3ea35f7f
 extract system/core init/mount_handler.cpp a4a23a2395a2d1964f211e4943acb176343d60385aabf5f1637469e7dea5fd17
 extract frameworks/base services/core/java/com/android/server/SystemService.java 727df5d1e18c683aeb9fa75f9e8d4e06b1c4ea45d2bce7c0f196905a985e13d2
@@ -53,14 +54,45 @@ done
     cd system/core
     cp "$src/android/hosted-dev.hpp" init/uke-hosted-dev.hpp
     cp "$src/android/hosted-apex.hpp" init/uke-hosted-apex.hpp
+    cp "$src/android/hosted-first.hpp" init/uke-hosted-first.hpp
+    cp "$src/android/hosted-policy.hpp" init/uke-hosted-policy.hpp
     cp "$src/../../LICENSE" init/uke-hosted-dev.LICENSE
-    git add -N -f init/uke-hosted-dev.{hpp,LICENSE} init/uke-hosted-apex.hpp
+    git add -N -f init/uke-hosted-dev.{hpp,LICENSE} init/uke-hosted-{apex,first,policy}.hpp
     # A PID-only procfs still exposes the caller's own mount table.
     sed -i 's|/proc/mounts|/proc/self/mounts|g' init/mount_handler.cpp
-    # Mounting earlier would hide the four endpoints behind the new tmpfs.
-    sed -i '/^#include "first_stage_init.h"$/a\#include "uke-hosted-dev.hpp"\n#include "uke-hosted-apex.hpp"
-        /CHECKCALL(mount("tmpfs", "\/dev", "tmpfs", MS_NOSUID, "mode=0755"));$/a\    if (argc > 1 && std::string(argv[1]) == "--uke-hosted" &&\n        (argc != 2 || !errors.empty() || !::uke::session::hosted::attachBootFiles() ||\n         !::uke::session::hosted::Bootstrap::publish())) {\n        _exit(125);\n    }
+    # The broker has mounted the verified root and a private /dev. Do
+    # not replace those mounts or enter hardware discovery in this mode.
+    cat >"$tmp/first.inc" <<'EOF'
+    if (argc > 1 && std::string(argv[1]) == "--uke-hosted") {
+        if (argc != 2 || !errors.empty() || !::uke::session::hosted::FirstStage::prepare() ||
+            !::uke::session::hosted::attachBootFiles() ||
+            !::uke::session::hosted::Bootstrap::publish()) _exit(125);
+        if (setenv(kEnvFirstStageStartedAt,
+                   std::to_string(start_time.time_since_epoch().count()).c_str(), 1)) _exit(125);
+        const char* binary = "/system/bin/init";
+        execl(binary, binary, "selinux_setup", "--uke-hosted", nullptr);
+        _exit(126);
+    }
+EOF
+    sed -i '/^#include "first_stage_init.h"$/a\#include "uke-hosted-dev.hpp"\n#include "uke-hosted-apex.hpp"\n#include "uke-hosted-first.hpp"
+        /CHECKCALL(setenv("PATH", _PATH_DEFPATH, 1));$/r '"$tmp/first.inc"'
     ' "$first"
+    cat >"$tmp/policy.inc" <<'EOF'
+    if ((argv[2] && !strcmp(argv[2], "--uke-hosted")) || getenv("UKE_BOOTSTRAP_APEX") ||
+        !access("/dev/uke-host", F_OK)) {
+        if (!argv[2] || strcmp(argv[2], "--uke-hosted") || argv[3] ||
+            !::uke::session::hosted::Bootstrap().matchesPublished() ||
+            !::uke::session::hosted::FirstStage::isolated() ||
+            !::uke::session::hosted::FirstStage::binder() ||
+            !::uke::session::hosted::Policy::ready()) _exit(125);
+        const char* binary = "/system/bin/init";
+        execl(binary, binary, "second_stage", nullptr);
+        _exit(126);
+    }
+EOF
+    sed -i '/^#include "selinux.h"$/a\#include "uke-hosted-apex.hpp"\n#include "uke-hosted-first.hpp"\n#include "uke-hosted-policy.hpp"
+        /^int SetupSelinux(char\*\* argv) {$/r '"$tmp/policy.inc"'
+    ' init/selinux.cpp
     # Preserve the verified factory tree. Android still creates and
     # separates its own default mount namespace and linker configuration.
     sed -i '/^#include "init.h"$/a\#include "uke-hosted-apex.hpp"
@@ -138,8 +170,9 @@ EOF
     git diff --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ >"$tmp/penguin-systemui.patch"
 )
 grep -Fqx '+#include "uke-hosted-dev.hpp"' system-core.patch
-grep -Fqx '+        (argc != 2 || !errors.empty() || !::uke::session::hosted::attachBootFiles() ||' system-core.patch
-grep -Fqx '+         !::uke::session::hosted::Bootstrap::publish())) {' system-core.patch
+grep -Fqx '+            !::uke::session::hosted::attachBootFiles() ||' system-core.patch
+grep -Fqx '+            !::uke::session::hosted::Bootstrap::publish()) _exit(125);' system-core.patch
+grep -Fqx '+            !::uke::session::hosted::Policy::ready()) _exit(125);' system-core.patch
 grep -Fqx '+    if (!preserve_bootstrap && NeedsTwoMountNamespaces()) {' system-core.patch
 grep -Fqx '+    if (!uke_bootstrap.select(NeedsTwoMountNamespaces())) _exit(125);' system-core.patch
 grep -Fqx '+    if (!uke_bootstrap.attached()) _exit(125);' system-core.patch

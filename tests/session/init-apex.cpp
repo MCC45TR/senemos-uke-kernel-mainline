@@ -3,6 +3,8 @@
 // hooks and mount functions. Supply only their framework dependencies.
 #include "uke-hosted-dev.hpp"
 #include "uke-hosted-apex.hpp"
+#include "uke-hosted-first.hpp"
+#include "uke-hosted-policy.hpp"
 #include <sched.h>
 #include <sys/wait.h>
 #include <ios>
@@ -48,6 +50,7 @@ static bool mkdir_recursive(const char* path, mode_t mode) {
 #include "init-mounts.inc"
 
 using uke::session::hosted::Bootstrap;
+using uke::session::hosted::FirstStage;
 static constexpr int executable = 47;
 static constexpr auto marker = "UKE_BOOTSTRAP_APEX";
 static constexpr auto inventory = "/apex/apex-info-list.xml";
@@ -101,23 +104,65 @@ static void standalone() {
     dprintf(2, "PASS native init mount functions created empty APEX views\n");
 }
 
+static void devices(bool first) {
+    require(FirstStage::isolated() && FirstStage::binder(), "private Binder ABI");
+    struct stat dev{}, proc{}, binder{};
+    require(!stat("/dev", &dev) && !stat("/proc", &proc) && !stat("/dev/binder", &binder),
+            "record device identities");
+    char token[128];
+    snprintf(token, sizeof(token), "%llu:%llu:%llu:%llu",
+             static_cast<unsigned long long>(dev.st_dev), static_cast<unsigned long long>(proc.st_dev),
+             static_cast<unsigned long long>(binder.st_dev), static_cast<unsigned long long>(binder.st_rdev));
+    if (first) {
+        require(!setenv("TEST_MOUNTS", token, 1), "record initial mounts");
+        require(!mkdir("/dev/unexpected", 0700) && !FirstStage::cleanDev() &&
+                !rmdir("/dev/unexpected"), "unknown device rejected");
+        require(!unlink("/dev/binder") && !symlink("binderfs/hwbinder", "/dev/binder") &&
+                !FirstStage::binder() && !unlink("/dev/binder") &&
+                !symlink("binderfs/binder", "/dev/binder") && FirstStage::cleanDev(),
+                "wrong Binder alias rejected");
+    } else {
+        require(getenv("TEST_MOUNTS") && !strcmp(token, getenv("TEST_MOUNTS")),
+                "private mounts survived");
+        int master = open("/dev/ptmx", O_RDWR | O_NOCTTY | O_CLOEXEC);
+        unsigned int index;
+        require(master >= 0 && !ioctl(master, TIOCGPTN, &index) && !close(master),
+                "private PTY");
+        dprintf(2, "PASS private dev, proc, Binder and PTY across exec\n");
+    }
+}
+
 int main(int argc, char** argv) {
-    require(uke::session::hosted::sessionInit() && !getppid() && argc == 2 &&
+    require(uke::session::hosted::sessionInit() && !getppid() && (argc == 2 || argc == 3) &&
             prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1, "isolated PID 1");
+    if (!strcmp(argv[1], "selinux_setup")) {
+        require(argc == 3 && !strcmp(argv[2], "--uke-hosted") && getenv(marker),
+                "policy handoff");
+        devices(false);
+        require(Bootstrap().matchesPublished() && !uke::session::hosted::Policy::ready(),
+                "expected valid mounts but no Android policy in VM");
+        dprintf(2, "OBSERVED missing SELinux policy at hosted entry\n");
+        PolicyHook(argv);
+        return 122;
+    }
     if (!strcmp(argv[1], "--uke-hosted")) {
+        const bool policy = argc == 3 && !strcmp(argv[2], "policy");
         require(!getenv(marker) && !Bootstrap::publish(), "no endpoints");
-        standalone();
-        FirstHook(argc, argv);
+        if (!policy) standalone();
+        devices(true);
+        umask(0);
+        FirstHook(2, argv);
         require(getenv(marker) && !Bootstrap::publish(), "publish once");
         for (int i = 48; i <= 51; ++i)
             require(fcntl(i, F_GETFD) < 0 && errno == EBADF, "endpoint closed");
-        char next[] = "second_stage";
-        char* args[] = {argv[0], next, nullptr};
+        char next[] = "second_stage", gate[] = "selinux_setup";
+        char* args[] = {argv[0], policy ? gate : next, policy ? argv[1] : nullptr, nullptr};
         syscall(__NR_execveat, executable, "", args, environ, AT_EMPTY_PATH);
         require(false, "second exec");
     }
     require(!strcmp(argv[1], "second_stage") && !close(executable) && getenv(marker),
             "second stage");
+    devices(false);
     std::string token(getenv(marker));
     require(!Bootstrap().select(false), "single namespace refused");
     require(!unsetenv(marker) && !Bootstrap().select(true), "lost handoff refused");

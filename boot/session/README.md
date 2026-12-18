@@ -127,15 +127,18 @@ The ROM's `linker64 --list` must resolve the Binder and Bionic libraries
 for servicemanager. It also rejects a changed runtime APEX on a disposable
 copy before the guest starts. This mode does not launch Android init.
 
-To exercise the mount functions from the patched PenguinOS tree in the
-same diskless VM, build the Bionic test for ARM64 with the bootstrap
-interpreter. Use a new output directory. Keep the generated sources local.
+To exercise the first-stage checks and mount functions from the patched
+PenguinOS tree in the same diskless VM, build the Bionic test for ARM64
+with the bootstrap interpreter. Set `ANDROID_SELINUX_SO` to the matching
+ARM64 system libselinux.so. Use a new output directory and keep generated
+sources local.
 
 ```sh
 bash tests/session/init-apex.sh "$ANDROID_BUILD_TOP/.repo/projects" "$WORK/mount-source"
 "$ANDROID_CXX" -std=c++20 -O2 -fno-exceptions -fno-rtti -static-libstdc++ \
   -Wl,--dynamic-linker=/system/bin/bootstrap/linker64 \
-  -I"$WORK/mount-source/core/init" tests/session/init-apex.cpp -o "$WORK/init-apex"
+  -I"$WORK/mount-source/core/init" tests/session/init-apex.cpp \
+  "$ANDROID_SELINUX_SO" -o "$WORK/init-apex"
 bash tests/session/rom-vm.sh --init-mounts "$WORK/init-apex" --bootstrap \
   "$ID" "$PAIR" "$WORK/layout" "$APPROVED_LAYOUT_SHA256" \
   "$SENEMOS_OUTPUT" "$GEN_INIT_CPIO" "$WORK/rom-vm" "$ARM64_SYSROOT"
@@ -144,8 +147,10 @@ bash tests/session/rom-vm.sh --init-mounts "$WORK/init-apex" --bootstrap \
 This test runs the extracted mount functions and hooks as PID 1 with
 test implementations of logging, Android properties and utility wrappers.
 It selects the two-namespace configuration and uses the ROM's linkerconfig.
-It does not exercise the rest of first-stage init, SELinux policy loading,
-the apexd service or a complete Android boot.
+The mount test checks Binder aliases, device isolation and PTY allocation.
+A separate PID 1 must reject the policy-free VM before launching services.
+This cannot establish a successful enforcing transition, apexd startup or
+a complete Android boot.
 
 ## Binder devices
 
@@ -334,7 +339,7 @@ git -C "$ANDROID_BUILD_TOP/packages/apps/PenguinSystemUI" apply --check "$NEW_PA
 ```
 
 Use absolute paths. Repeat the three Git commands without `--check` to
-apply. The generator verifies fourteen input file digests and refuses to
+apply. The generator verifies fifteen input file digests and refuses to
 replace an existing destination. Recheck the platform APIs and affected
 build targets before updating the digests. The Shell patch adds the
 adapter to the production source group and tracks registration of the
@@ -350,12 +355,14 @@ and optimizer rules to PenguinSystemUI.
 
 ### Preserving the boot sockets across first-stage init
 
-The hosted system/core patch installs four individual read-only mounts
-immediately after first-stage init creates its new `/dev` tmpfs. Mounts
-made on the previous `/dev` would be hidden. This hook requires an
-isolated runtime with its own root and private mount propagation. It
-does not implement Android storage, device or SELinux setup. Never
-execute the physical device's init against Fedora's live devices.
+The hosted system/core patch selects the private path before mounting
+any physical filesystems or loading modules. The broker supplies the
+verified root, private Binder devices, four standard character devices,
+PID-only procfs and mount staging. The hosted first stage checks the
+user and group maps, isolation flags, device inventory and Binder ABI.
+It creates a private devpts instance and the socket directory under the
+existing `/dev`. Never execute the physical device's init against
+Fedora's live devices.
 
 1. After `signal.prepareZygote()`, take the private directory containing
    `signal.path()`. In the owning login, call
@@ -389,6 +396,29 @@ namespaces. After Android switches back to the bootstrap namespace,
 both paths must still identify the original mounts. A missing or
 inconsistent handoff terminates the hosted path. The marker does not
 authorize a ROM or replace the platform policy.
+
+The hosted SELinux stage rechecks the published view and Binder devices.
+It requires an existing enforcing policy with distinct executable
+transitions and entrypoint permissions for apexd and servicemanager.
+The checks include the restrictions imposed by no-new-privileges and
+nosuid. The hosted branch never loads policy or changes enforcement.
+Missing policy query support or a refused transition stops startup with
+status 125. The isolated broker alone provides no such policy interface.
+Keep the runtime disabled until an enforcing host integration is available.
+
+Use the offline policy checker on the development PC. Supply the binary
+policy, the init process context and the executable file contexts from
+the same candidate. The check computes the destination domains with
+libsepol and reports each required permission. It returns 0 for allowed
+transitions, 1 for an incompatible policy and 2 for an evaluation error.
+It never installs policy and cannot verify a live domain switch.
+
+```sh
+c++ -std=c++20 -O2 -I"$LIBSEPOL/include" tests/session/hosted-policy.cpp \
+  -Wl,--gc-sections "$LIBSEPOL/src/libsepol.a" -o "$WORK/hosted-policy"
+"$WORK/hosted-policy" "$POLICY" "$INIT_CONTEXT" "$APEXD_FILE_CONTEXT" \
+  "$SERVICEMANAGER_FILE_CONTEXT"
+```
 
 ### Passing a window endpoint into a running guest
 

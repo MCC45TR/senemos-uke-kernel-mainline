@@ -23,6 +23,7 @@ mkdir -p core/init
 git --git-dir="$projects/system/core.git" show "HEAD:$first" >"core/$first"
 git --git-dir="$projects/system/core.git" show HEAD:init/mount_handler.cpp >core/init/mount_handler.cpp
 git --git-dir="$projects/system/core.git" show HEAD:init/init.cpp >core/init/init.cpp
+git --git-dir="$projects/system/core.git" show HEAD:init/selinux.cpp >core/init/selinux.cpp
 mkdir -p base/core/jni
 git --git-dir="$projects/frameworks/base.git" show "HEAD:$zygote" >"base/$zygote"
 mkdir -p "base/$(dirname "$startup")"
@@ -47,15 +48,28 @@ apply() {
 apply
 cmp core/init/uke-hosted-dev.hpp "$src/android/hosted-dev.hpp"
 cmp core/init/uke-hosted-apex.hpp "$src/android/hosted-apex.hpp"
+cmp core/init/uke-hosted-first.hpp "$src/android/hosted-first.hpp"
+cmp core/init/uke-hosted-policy.hpp "$src/android/hosted-policy.hpp"
 cmp core/init/uke-hosted-dev.LICENSE "$src/../../LICENSE"
 grep -Fq 'fp_(fopen("/proc/self/mounts", "re"), fclose)' core/init/mount_handler.cpp
 if grep -Fq '/proc/mounts' core/init/mount_handler.cpp; then exit 1; fi
 [[ $(grep -Fc '::uke::session::hosted::attachBootFiles()' "core/$first") == 1 ]]
-sed -n '/CHECKCALL(mount("tmpfs", "\/dev",/,/CHECKCALL(mkdir("\/dev\/pts",/p' "core/$first" >stage
-grep -Fqx '    if (argc > 1 && std::string(argv[1]) == "--uke-hosted" &&' stage
-grep -Fqx '        (argc != 2 || !errors.empty() || !::uke::session::hosted::attachBootFiles() ||' stage
-grep -Fqx '         !::uke::session::hosted::Bootstrap::publish())) {' stage
-grep -Fqx '        _exit(125);' stage
+sed -n '/CHECKCALL(setenv("PATH",/,/CHECKCALL(mount("tmpfs", "\/dev",/p' "core/$first" >stage
+grep -Fqx '    if (argc > 1 && std::string(argv[1]) == "--uke-hosted") {' stage
+grep -Fqx '        if (argc != 2 || !errors.empty() || !::uke::session::hosted::FirstStage::prepare() ||' stage
+grep -Fqx '            !::uke::session::hosted::attachBootFiles() ||' stage
+grep -Fqx '            !::uke::session::hosted::Bootstrap::publish()) _exit(125);' stage
+grep -Fqx '        execl(binary, binary, "selinux_setup", "--uke-hosted", nullptr);' stage
+grep -Fqx '        _exit(126);' stage
+sed -n '/^int SetupSelinux(char\*\* argv) {$/,/SetStdioToDevNull(argv);/p' core/init/selinux.cpp >policy
+grep -Fqx '            !::uke::session::hosted::Policy::ready()) _exit(125);' policy
+grep -Fqx '        execl(binary, binary, "second_stage", nullptr);' policy
+grep -Fqx '        _exit(126);' policy
+for part in "$first" init/selinux.cpp; do
+    # Removing the hosted dispatch and includes must recover the native source exactly.
+    sed '/^#include "uke-hosted-/d; /^    if (.*--uke-hosted/,/^    }$/d' "core/$part" >native
+    git --git-dir="$projects/system/core.git" show "HEAD:$part" | cmp - native
+done
 grep -Fqx '    if (!preserve_bootstrap && NeedsTwoMountNamespaces()) {' core/init/init.cpp
 grep -Fqx '    if (!uke_bootstrap.select(NeedsTwoMountNamespaces())) _exit(125);' core/init/init.cpp
 grep -Fqx '    MountExtraFilesystems(uke_bootstrap.hosted());' core/init/init.cpp
@@ -148,10 +162,12 @@ if [[ $# == 3 ]]; then
 fi
 apply -R
 [[ ! -e core/init/uke-hosted-dev.hpp && ! -e core/init/uke-hosted-dev.LICENSE &&
-   ! -e core/init/uke-hosted-apex.hpp ]]
+   ! -e core/init/uke-hosted-apex.hpp && ! -e core/init/uke-hosted-first.hpp &&
+   ! -e core/init/uke-hosted-policy.hpp ]]
 git --git-dir="$projects/system/core.git" show "HEAD:$first" | cmp - "core/$first"
 git --git-dir="$projects/system/core.git" show HEAD:init/mount_handler.cpp | cmp - core/init/mount_handler.cpp
 git --git-dir="$projects/system/core.git" show HEAD:init/init.cpp | cmp - core/init/init.cpp
-echo 'PASS hosted first stage after /dev creation and exact source restoration'
+git --git-dir="$projects/system/core.git" show HEAD:init/selinux.cpp | cmp - core/init/selinux.cpp
+echo 'PASS isolated first stage and SELinux dispatch before hardware setup, native source unchanged'
 apply --check
 echo "PASS reproducible, reversible PenguinSystemUI and WM Shell integration patches"

@@ -184,7 +184,8 @@ static void linkerConfig() {
     dprintf(2, "PASS Android linkerconfig from verified factory APEX\n");
 }
 
-static void isolate(frames::Fd tree, bool diagnostic, bool bootstrap, bool probe = false) {
+enum class Probe { None, Mounts, Policy };
+static void isolate(frames::Fd tree, bool diagnostic, bool bootstrap, Probe probe = Probe::None) {
     rom::Guest guest;
     const rom::IdRange mapping{1000, 100000, 65535};
     for (auto bad : {rom::IdRange{0, 100000, 65535}, {65534, 100000, 65535},
@@ -202,15 +203,16 @@ static void isolate(frames::Fd tree, bool diagnostic, bool bootstrap, bool probe
         receiver.reset();
         umask(0022);
         if (!diagnostic) bootFixture();
-        if (probe) {
+        if (probe != Probe::None) {
             frames::Fd input(open("/init-apex", O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
             check(input.value >= 0 && fcntl(input.value, F_DUPFD, 47) == 47, "mount probe");
         }
         rom::enterRoot(root, "/android");
-        if (probe) {
+        if (probe != Probe::None) {
             check(!close_range(3, 46, 0) && !close_range(52, ~0U, 0), "close probe descriptors");
             char program[] = "/init-apex", mode[] = "--uke-hosted";
-            char* args[] = {program, mode, nullptr};
+            char policy[] = "policy";
+            char* args[] = {program, mode, probe == Probe::Policy ? policy : nullptr, nullptr};
             char* env[] = {nullptr};
             execveat(47, "", args, env, AT_EMPTY_PATH);
             _exit(126);
@@ -256,9 +258,11 @@ static void isolate(frames::Fd tree, bool diagnostic, bool bootstrap, bool probe
     if (diagnostic) return observe(guest, receiver.value);
     siginfo_t status{};
     check(!waitid(P_PIDFD, guest.pidfd(), &status, WEXITED | WNOWAIT) &&
-          status.si_code == CLD_EXITED && !status.si_status, "guest status");
+          status.si_code == CLD_EXITED && status.si_status == (probe == Probe::Policy ? 125 : 0),
+          "guest status");
     guest.stop();
-    if (!probe) dprintf(2, "PASS four private boot mounts survived namespace switch, descriptors closed\n");
+    if (probe == Probe::Policy) dprintf(2, "PASS missing policy refused before Android services\n");
+    if (probe == Probe::None) dprintf(2, "PASS four private boot mounts survived namespace switch, descriptors closed\n");
 }
 
 static void exercise(const std::string& record, const std::string& id) {
@@ -303,16 +307,21 @@ static void exercise(const std::string& record, const std::string& id) {
             readPackage("system_ext", name);
         for (const char* name : {"Phonesky", "PrebuiltGmsCoreVic"}) readPackage("product", name);
     }
-    frames::Fd probe;
+    frames::Fd probe, policy;
     if (bootstrap && !access("/init-apex", X_OK)) {
         probe.reset(open_tree(AT_FDCWD, "/android", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
                               AT_RECURSIVE));
-        check(probe.value >= 0, "clone mount probe tree");
+        policy.reset(open_tree(AT_FDCWD, "/android", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
+                               AT_RECURSIVE));
+        check(probe.value >= 0 && policy.value >= 0, "clone mount probe tree");
     }
     frames::Fd childRoot(open_tree(AT_FDCWD, "/android", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC |
                                    AT_RECURSIVE));
     check(childRoot.value >= 0 && !umount2("/android", UMOUNT_NOFOLLOW | MNT_DETACH), "teardown");
-    if (probe.value >= 0) isolate(std::move(probe), false, false, true);
+    if (probe.value >= 0) {
+        isolate(std::move(probe), false, false, Probe::Mounts);
+        isolate(std::move(policy), false, false, Probe::Policy);
+    }
     isolate(std::move(childRoot), readFile("/proc/cmdline").find(" uke.second=1 ") != std::string::npos,
             bootstrap);
     for (auto dev : mounted) {

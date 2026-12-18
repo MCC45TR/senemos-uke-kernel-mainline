@@ -102,6 +102,11 @@ public:
         char token[160];
         return !getenv(key) && view.identify(token) && !setenv(key, token, 1);
     }
+    bool matchesPublished() {
+        const char* value = getenv(key);
+        char token[160];
+        return value && identify(token) && !strcmp(token, value);
+    }
     bool select(bool twoNamespaces) {
         if (selected) return false;
         const char* value = getenv(key);
@@ -109,8 +114,7 @@ public:
             struct stat st{};
             return lstat("/dev/uke-host", &st) && errno == ENOENT;
         }
-        char token[160];
-        selected = twoNamespaces && identify(token) && !strcmp(token, value) && !unsetenv(key);
+        selected = twoNamespaces && matchesPublished() && !unsetenv(key);
         return selected;
     }
     bool hosted() const { return selected; }

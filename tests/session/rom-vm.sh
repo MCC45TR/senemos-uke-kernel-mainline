@@ -93,6 +93,9 @@ else
             grep -qF 'PASS native init mount functions created empty APEX views' good
             grep -qF 'PASS distinct linker configurations, bootstrap' good
             grep -qF 'PASS hosted init across exec, separate APEX views and invalid handoffs refused' good
+            [[ $(grep -c '^PASS private dev, proc, Binder and PTY across exec' good) == 2 ]]
+            grep -qF 'OBSERVED missing SELinux policy at hosted entry' good
+            grep -qF 'PASS missing policy refused before Android services' good
         fi
         [[ $(grep -c '^PASS bootstrap APEX ' good) == 5 ]]
         grep -qF 'PASS Android linkerconfig from verified factory APEX' good
