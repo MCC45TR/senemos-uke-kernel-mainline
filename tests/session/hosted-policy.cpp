@@ -48,6 +48,8 @@ static bool service(Sid init, Sid binary, const char* name) {
     ok &= allowed(init, next, "process", "transition");
     ok &= allowed(init, next, "process2", "nnp_transition");
     ok &= allowed(init, next, "process2", "nosuid_transition");
+    ok &= allowed(next, init, "fd", "use");
+    ok &= allowed(init, binary, "file", "execute");
     ok &= allowed(next, binary, "file", "entrypoint");
     return ok;
 }

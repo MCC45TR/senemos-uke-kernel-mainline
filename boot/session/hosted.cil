@@ -1,0 +1,35 @@
+; SPDX-License-Identifier: MIT
+; Offline transition fragment for a Fedora targeted host. No launcher,
+; file labelling, filesystem access or policy installation is provided.
+(type uke_android_init_t)
+(type uke_android_apexd_t)
+(type uke_android_apexd_exec_t)
+(type uke_android_servicemanager_t)
+(type uke_android_servicemanager_exec_t)
+(roletype system_r uke_android_init_t)
+(roletype system_r uke_android_apexd_t)
+(roletype system_r uke_android_servicemanager_t)
+(roletype object_r uke_android_apexd_exec_t)
+(roletype object_r uke_android_servicemanager_exec_t)
+
+(typetransition uke_android_init_t uke_android_apexd_exec_t process uke_android_apexd_t)
+(allow uke_android_init_t uke_android_apexd_exec_t (file (getattr open read map execute)))
+(allow uke_android_init_t uke_android_apexd_t (process (transition)))
+(allow uke_android_init_t uke_android_apexd_t (process2 (nnp_transition nosuid_transition)))
+(allow uke_android_apexd_t uke_android_init_t (fd (use)))
+(allow uke_android_apexd_t uke_android_apexd_exec_t (file (getattr open read map execute entrypoint)))
+
+(typetransition uke_android_init_t uke_android_servicemanager_exec_t process uke_android_servicemanager_t)
+(allow uke_android_init_t uke_android_servicemanager_exec_t (file (getattr open read map execute)))
+(allow uke_android_init_t uke_android_servicemanager_t (process (transition)))
+(allow uke_android_init_t uke_android_servicemanager_t (process2 (nnp_transition nosuid_transition)))
+(allow uke_android_servicemanager_t uke_android_init_t (fd (use)))
+(allow uke_android_servicemanager_t uke_android_servicemanager_exec_t (file (getattr open read map execute entrypoint)))
+
+(typeattribute uke_android_bootstrap)
+(typeattributeset uke_android_bootstrap (uke_android_init_t uke_android_apexd_t uke_android_servicemanager_t))
+(neverallow uke_android_bootstrap security_t (security (load_policy setenforce setbool setsecparam setcheckreqprot read_policy)))
+(neverallow uke_android_bootstrap security_t (file (write append)))
+(neverallow uke_android_bootstrap fixed_disk_device_t (blk_file (read write)))
+(neverallow uke_android_bootstrap init_t (process (transition ptrace)))
+(neverallow uke_android_bootstrap kernel_t (process (transition ptrace)))

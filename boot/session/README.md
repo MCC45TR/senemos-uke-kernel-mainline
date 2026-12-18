@@ -406,6 +406,30 @@ Missing policy query support or a refused transition stops startup with
 status 125. The isolated broker alone provides no such policy interface.
 Keep the runtime disabled until an enforcing host integration is available.
 
+The single-session Fedora profile pins init to
+`system_u:system_r:uke_android_init_t:s0` and requires the dedicated
+executable and service labels in `hosted.cil`. Each service needs access
+to the file descriptor used to map its executable across the transition.
+Close unrelated descriptors before exec. The fragment covers only the
+two transitions. It provides no launcher, executable labelling, device
+access or SELinux query transport. Do not install the fragment or
+relabel the original Android filesystem.
+
+On a development PC, supply a private copy of a Fedora targeted version
+35 binary policy. The test uses checkpolicy and secilc with MLS enabled.
+The optional diskless ARM64 VM loads a separate fixture policy into the
+test kernel and runs static probes under the expected process labels.
+It also checks that an unlabelled executable is refused. The fixture
+rules in `tests/session/hosted-vm.cil` apply only to that VM. The probes
+check kernel transitions without starting Android services.
+
+```sh
+bash tests/session/hosted-fedora.sh "$FEDORA_POLICY"
+aarch64-linux-gnu-g++ -std=c++20 -O2 -static tests/session/hosted-vm.cpp -o "$WORK/probe"
+bash tests/session/hosted-fedora.sh "$FEDORA_POLICY" --vm \
+  "$KERNEL/Image" "$GEN_INIT_CPIO" "$WORK/probe"
+```
+
 Use the offline policy checker on the development PC. Supply the binary
 policy, the init process context and the executable file contexts from
 the same candidate. The check computes the destination domains with
