@@ -24,6 +24,7 @@ static void fail(const char *operation) {
 static pid_t launch(char mode, uid_t uid, int ready);
 
 static int host = -1, endpoint = -1, listener = -1;
+static int decisions = -1;
 static const char request[] = "/dev/uke-host/request";
 
 static void setup_channel(void) {
@@ -37,13 +38,13 @@ static void setup_channel(void) {
     host = pair[0];
     endpoint = pair[1];
     int file = open(request, O_CREAT | O_EXCL | O_WRONLY, 0644);
-    uint32_t old[4] = {0x32574b55, 0, 16, 0};
+    uint32_t old[4] = {0x33574b55, 0, 16, 0};
     if (file < 0 || fchmod(file, 0644) || write(file, old, sizeof old) != sizeof old ||
             close(file)) fail("window request");
 }
 
 static void signal_client(void) {
-    uint32_t ticket[4] = {0x32574b55, 0, 17, 0};
+    uint32_t ticket[4] = {0x33574b55, 0, 17, 0};
     int file = open(request, O_WRONLY | O_TRUNC);
     if (file < 0 || write(file, ticket, sizeof ticket) != sizeof ticket || close(file))
         fail("window signal");
@@ -56,7 +57,7 @@ static void transfer(pid_t client) {
     socklen_t size = sizeof peer;
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
             peer.uid != 1000 || peer.pid != client) fail("wrong window recipient");
-    uint32_t ticket[4] = {0x32574b55, 0, 17, 0};
+    uint32_t ticket[4] = {0x33574b55, 0, 17, 0};
     struct iovec data = {ticket, sizeof ticket};
     union { struct cmsghdr header; char bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
     struct msghdr message = {.msg_iov = &data, .msg_iovlen = 1,
@@ -67,10 +68,33 @@ static void transfer(pid_t client) {
     header->cmsg_len = CMSG_LEN(sizeof(int));
     memcpy(CMSG_DATA(header), &endpoint, sizeof endpoint);
     if (sendmsg(fd, &message, MSG_NOSIGNAL) != sizeof ticket) fail("window ticket");
-    close(fd);
+    decisions = fd;
     close(endpoint);
     close(listener);
     listener = -1;
+}
+
+static void respond(void) {
+    static const uint32_t expected[][3] = {{1,1,5}, {2,1,5}, {1,2,1}, {1,3,1}, {1,4,9}, {2,4,9}};
+    static unsigned step;
+    uint32_t data[4];
+    ssize_t n = recv(decisions, data, sizeof data, MSG_DONTWAIT | MSG_TRUNC);
+    if (n < 0) return;
+    if (!n) {
+        if (step != 6) fail("early decision EOF");
+        close(decisions);
+        decisions = -1;
+        return;
+    }
+    if (n != sizeof data || data[0] != 0x31444b55 || step >= 6 ||
+            memcmp(&data[1], expected[step], sizeof expected[0])) fail("unexpected question");
+    if (++step < 3 || step > 4) return;
+    if (step == 3) {
+        uint32_t late[4] = {0x31444b55, 4, 1, 5};
+        if (send(decisions, late, sizeof late, MSG_NOSIGNAL) != sizeof late) fail("late response");
+    }
+    data[1] = step == 3 ? 3 : 4;
+    if (send(decisions, data, sizeof data, MSG_NOSIGNAL) != sizeof data) fail("answer");
 }
 
 int main(void) {
@@ -130,6 +154,7 @@ int main(void) {
             notified = 1;
         }
         if (notified && listener >= 0) transfer(client);
+        if (decisions >= 0) respond();
         pid_t result = waitpid(-1, &status, WNOHANG);
         if (result < 0) fail("waitpid");
         if (result > 0 && (result == server || result == client)) {

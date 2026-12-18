@@ -120,7 +120,7 @@ static void rejectTickets() {
         if (kind == 'F') offered.reset(open("/dev/null", O_RDONLY | O_CLOEXEC));
         if (kind == 'D') offered.reset(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
         require(offered.value >= 0, kind);
-        char ticket[17] = "UKW2";
+        char ticket[17] = "UKW3";
         ticket[8] = 1;
         if (kind == 'M') ticket[0] = '?';
         if (kind == 'U') ticket[4] = 1;
@@ -152,6 +152,80 @@ static void rejectTickets() {
             !guest.exitCode(), 'n');
 }
 
+static void closeDialogs(QApplication& app) {
+    int pair[2], lost = 0;
+    require(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair), 'x');
+    frames::Fd client(pair[0]), server(pair[1]);
+    WindowDecisions owner([&] { ++lost; });
+    require(owner.attach(client.value), 'd');
+    client.reset();
+    using D = WindowDecision;
+    auto send = [&](D::Action action, int seq, int request) {
+        require(frames::sendPacket(server.value, D{0x31444b55, action, seq, request}), 's');
+    };
+    auto show = [&](int seq, int request) {
+        send(D::ask, seq, request);
+        QElapsedTimer time;
+        time.start();
+        while (!app.activeModalWidget() && time.elapsed() < 2000) {
+            app.processEvents();
+            QThread::msleep(2);
+        }
+        auto* box = qobject_cast<QMessageBox*>(app.activeModalWidget());
+        require(box && box->isVisible() && box->informativeText().contains(QString::number(request)) &&
+                box->buttonRole(box->defaultButton()) == QMessageBox::RejectRole &&
+                box->escapeButton() == box->defaultButton(), 'b');
+        return box;
+    };
+    auto reply = [&](D::Action action, int seq, int request) {
+        D answer;
+        frames::Fd extra;
+        require(frames::receive(server.value, answer, extra) && answer.action == action &&
+                answer.sequence == seq && answer.request == request, 'r');
+    };
+    show(1, 17)->defaultButton()->click();
+    reply(D::keep, 1, 17);
+    show(2, 18)->reject();
+    reply(D::keep, 2, 18);
+    show(3, 19);
+    send(D::withdraw, 3, 19);
+    QElapsedTimer time;
+    time.start();
+    while (app.activeModalWidget() && time.elapsed() < 2000) {
+        app.processEvents();
+        QThread::msleep(2);
+    }
+    require(!app.activeModalWidget() && !lost, 'w');
+    auto* box = show(4, 17);
+    for (auto* button : box->buttons()) {
+        if (box->buttonRole(button) == QMessageBox::DestructiveRole) {
+            button->click();
+            break;
+        }
+    }
+    reply(D::confirm, 4, 17);
+    if (qgetenv("UKE_GUEST_ROOT").isEmpty()) {
+        show(5, 21);
+        time.restart();
+        while (app.activeModalWidget() && time.elapsed() < 28000) {
+            app.processEvents();
+            QThread::msleep(20);
+        }
+        require(time.elapsed() >= 24500 && !app.activeModalWidget(), 'T');
+        reply(D::keep, 5, 21);
+        std::cout << "PASS unanswered Qt close prompt kept the Android window" << std::endl;
+        show(6, 22);
+    } else show(5, 21);
+    server.reset();
+    time.restart();
+    while (!lost && time.elapsed() < 2000) {
+        app.processEvents();
+        QThread::msleep(2);
+    }
+    require(lost == 1 && !app.activeModalWidget(), 'l');
+    std::cout << "PASS Qt window close, safe default, cancellation, withdrawal and logout" << std::endl;
+}
+
 int main(int argc, char** argv) {
     if (qgetenv("UKE_SEAT_FIXTURE") != "private" || qgetenv("DBUS_SESSION_BUS_ADDRESS").isEmpty()
             || qEnvironmentVariableIsSet("DBUS_SYSTEM_BUS_ADDRESS")
@@ -161,7 +235,7 @@ int main(int argc, char** argv) {
         return server(QDBusConnection::sessionBus());
     }
     const bool launch = argc == 2 && QString(argv[1]) == "--launch";
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
     app.setQuitOnLastWindowClosed(false);
     // Keep the login service separate from KWin so we can also lose the bus.
     QProcess daemon;
@@ -188,6 +262,7 @@ int main(int argc, char** argv) {
     command('-');
     if (launch) {
         using namespace control;
+        closeDialogs(app);
         command('l');
         try {
             Launcher denied;
@@ -196,10 +271,11 @@ int main(int argc, char** argv) {
         } catch (const std::runtime_error&) {}
         command('g');
         WindowSignal signal;
-        const WindowTicket valid{0x32574b55, 0, 1};
+        const WindowTicket valid{0x33574b55, 0, 1};
         for (char failure : std::string("UPX")) {
             WindowHandoff handoff;
             Launcher launcher;
+            WindowDecisions decisions([] { require(false, 'D'); });
             frames::Fd client(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
             const auto path = QFile::encodeName(handoff.path());
             sockaddr_un address{};
@@ -210,10 +286,10 @@ int main(int argc, char** argv) {
             frames::Fd pid(pidfd_open(failure == 'P' ? owner.processId() : getpid(), 0));
             require(pid.value >= 0, failure);
             require(!handoff.deliver(launcher, failure == 'U' ? getuid() + 1 : getuid(),
-                                     failure == 'X' ? client.value : pid.value, valid), failure);
+                                     failure == 'X' ? client.value : pid.value, valid, decisions), failure);
             char byte;
             require(!launcher.running() && handoff.descriptor() == -1 && !QFile::exists(handoff.path()) &&
-                    !handoff.deliver(launcher, getuid(), pid.value, valid) &&
+                    !handoff.deliver(launcher, getuid(), pid.value, valid, decisions) &&
                     recv(client.value, &byte, 1, MSG_DONTWAIT) == 0, failure);
         }
         std::cout << "PASS window handoff refused wrong UID, unrelated process, invalid pidfd and reuse\n";

@@ -90,7 +90,7 @@ guest privileges and stopping its producers independently.
 
 This executable is one part of the session. It does not select a ROM,
 start a compositor or create a display manager entry. For the isolated
-PC check use `tests/session/seat-live.sh` with Qt 6 Gui and D-Bus
+PC check use `tests/session/seat-live.sh` with Qt 6 Gui, Widgets and D-Bus
 development files, dbus-daemon, dbus-run-session, Bubblewrap and KWin
 Wayland. A private login1 fixture and mount namespace supply the
 system bus and executable paths. The test runs the frontend as a
@@ -200,7 +200,9 @@ and optimizer rules to PenguinSystemUI.
 ### Passing a window endpoint into a running guest
 
 Use `WindowLaunch` from `window-handoff.hpp` only for application
-windows. The trusted supervisor must select and authenticate the ROM,
+windows. Run the owner with a QApplication and Qt 6 Widgets so it can
+show a local confirmation. The separate frontend still uses Qt Gui.
+The trusted supervisor must select and authenticate the ROM,
 obtain local permission for input and bind the active login to one
 foreground Android profile. Use a fresh private PID and user namespace
 with the desktop UID and GID mapped to guest root. The host launcher
@@ -232,7 +234,7 @@ must remain outside the guest PID namespace.
 
 At boot completion the hosted system service watches the guest-root-owned
 request inode for CLOSE_WRITE. It ignores preexisting file contents.
-One worker reads a 16-byte UKW2 record with the Android user number and
+One worker reads a 16-byte UKW3 record with the Android user number and
 a fresh serial. The handler checks the unlocked foreground user and
 subscribes to lock events before connecting. It requires an identical
 record on the private socket and rejects a profile change during setup.
@@ -249,11 +251,30 @@ The grant validates SystemUI's signature, service and UID, then binds
 explicitly to its primary process. No public Binder endpoint is installed.
 The connected callback indicates that the picker request was accepted.
 Wait for the task and its first frame before showing a running application.
-For confirmClose, answer the supplied decision once after local confirmation.
-The automatic handler keeps the task until a local confirmation UI is available.
+With a caller-supplied listener, answer confirmClose once after local
+confirmation. Handle withdrawn requests by dismissing their prompts.
 Removal invalidates any pending decision. Close the grant on logout,
 lock or user switch. Reopening requires a fresh endpoint and authorization.
 The host ROM supervisor and its authorization UI are separate integration work.
+
+#### Closing an application window
+
+Use matching UKW3 revisions on both sides. The login owner retains
+the verified handoff connection for close decisions. Only the separate
+presentation endpoint crosses Binder into SystemUI. Decisions use
+16-byte little-endian UKD1 messages with a verb, a strictly increasing
+question number and the window request number. The Android grant
+retains the task identity. A new question gets its own number even
+when it concerns the same window.
+
+The Fedora owner shows one confirmation at a time. The default button,
+Escape and a 25-second timeout keep the window open. A simultaneous
+request for another window also keeps it open. Only an explicit Close
+answer for the pending question releases the selected presentation.
+Android withdraws a question when the task leaves or after 30 seconds.
+Late answers cannot apply to a later window. Lock or connection loss
+ends the window session and dismisses its prompt. This operation does
+not force-stop an Android package.
 
 Run `bash tests/session/penguin-shell.sh REPO_PROJECTS BPFMT [ANDROID_17_JAR]`
 on the PC for patch application, reversal and Blueprint formatting.
@@ -504,8 +525,10 @@ Both tests run the production manager with simulated system-service
 callbacks and binding, including a user switch during setup. The binding
 fixture stays in the private test DEX.
 The test checks Android sender identity, descriptor transfer, the session
-and frame protocols, sealed pixel contents, close confirmation and Binder
-death. The test supplies the task placement and acts as the compositor.
+and frame protocols, sealed pixel contents, withdrawal, delayed replies,
+confirmation, timeout and Binder death. The test supplies the task
+placement, compositor and host replies. Run `seat-live.sh` without
+arguments to exercise the separate Qt dialog and its full timeout.
 The hosted system server, SystemUI, SELinux policy and physical display
 still require separate validation.
 

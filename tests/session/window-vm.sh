@@ -34,7 +34,7 @@ if [[ $# == 5 ]]; then
     chmod 0755 root/system/bin/canvas-test root/apex/com.android.runtime/bin/linker64
 fi
 (cd root && find . -print0 | cpio --null --quiet -o -H newc --owner=0:0) >>initrd
-timeout -k 3 100 "$qemu" -machine virt,gic-version=3,virtio-mmio-transports=1 -cpu max -smp 2 -m 4096M -accel tcg \
+timeout -k 3 130 "$qemu" -machine virt,gic-version=3,virtio-mmio-transports=1 -cpu max -smp 2 -m 4096M -accel tcg \
     -nodefaults -no-reboot -nic none -display none -monitor none -serial stdio \
     -kernel "$kernel" -initrd initrd -append 'console=ttyAMA0 rdinit=/init quiet panic=-1 uke.window=guest' \
     2>&1 | tee log
@@ -42,6 +42,8 @@ grep -qF 'PASS Android window grant parcel, shutdown and close decisions' log
 grep -qF 'PASS window manager boot, exclusive profile, switch while binding and cutoff' log
 if [[ $# == 5 ]]; then
     grep -qF 'PASS ARM64 system worker received fresh window request and released grant' log
+    grep -qF 'PASS withdrawal, competing request, stale confirmation, keep and close' log
+    grep -qF 'PASS Android kept the window after an unanswered close request' log
     grep -qF 'PASS Binder window offer, sealed frame, confirmation and retirement' log
     grep -qF 'PASS Android Binder UID, descriptor, shutdown and owner death' log
     grep -qF 'PASS Android Binder reply from second process' log

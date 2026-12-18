@@ -134,9 +134,9 @@ public final class WindowLifecycle implements HostedWindowGrant.Listener {
                 ticket[0] = 'U';
                 ticket[1] = 'K';
                 ticket[2] = 'W';
-                ticket[3] = '2';
+                ticket[3] = '3';
                 ticket[8] = 1;
-                HostedWindowSocket.receive(ticket).close();
+                HostedWindowSocket.receive(ticket, null).close();
                 throw new AssertionError("Accepted invalid ticket");
             } catch (IOException expected) {
                 if (!reason.equals(expected.getMessage())) throw expected;
@@ -147,7 +147,7 @@ public final class WindowLifecycle implements HostedWindowGrant.Listener {
 
     private void requireStale(UserHandle user, Handler worker, long epoch) {
         try {
-            manager.openFromHost(null, user, worker, null, this, new byte[16], epoch);
+            manager.openFromHost(null, user, worker, null, this, new byte[16], epoch, null);
             throw new AssertionError("Unexpected window handoff");
         } catch (IOException expected) {
             check("Hosted window session unavailable".equals(expected.getMessage()));
@@ -183,12 +183,14 @@ public final class WindowLifecycle implements HostedWindowGrant.Listener {
             check(notified.await(8, java.util.concurrent.TimeUnit.SECONDS));
             byte[] ticket = java.nio.file.Files.readAllBytes(java.nio.file.Path.of("/dev/uke-host/request"));
             check(ticket.length == 16);
-            AutoCloseable lease = fixture.manager.openFromHost(null, user, worker, null,
-                    fixture, ticket, fixture.manager.generation());
-            try (ParcelFileDescriptor copy = HostedWindowGrant.last.duplicate()) {
-                client.run(copy.getFd());
-            } finally {
-                try { lease.close(); } catch (Exception e) { throw new IOException(e); }
+            try (HostedWindowDecisions decisions = new HostedWindowDecisions(worker, () -> check(false))) {
+                AutoCloseable lease = fixture.manager.openFromHost(null, user, worker, null,
+                        fixture, ticket, fixture.manager.generation(), decisions);
+                try (ParcelFileDescriptor copy = HostedWindowGrant.last.duplicate()) {
+                    client.run(copy.getFd());
+                } finally {
+                    try { lease.close(); } catch (Exception e) { throw new IOException(e); }
+                }
             }
         } catch (InterruptedException e) { throw new IOException(e); }
         finally { observer.stopWatching(); }
@@ -213,6 +215,29 @@ public final class WindowLifecycle implements HostedWindowGrant.Listener {
         }
         check(HostedWindowGrant.opened.await(15, java.util.concurrent.TimeUnit.SECONDS));
         return HostedWindowGrant.last.duplicate();
+    }
+
+    public static boolean confirm(int id, int task) throws Exception {
+        var answers = new java.util.concurrent.ArrayBlockingQueue<Boolean>(4);
+        var listener = HostedWindowGrant.last.listener;
+        Handler handler = HostedWindowGrant.handler;
+        check(handler.post(() -> {
+            listener.confirmClose(5, 95, answers::add);
+            listener.confirmClose(7, 97, answers::add);
+            listener.withdrawn(5);
+            listener.confirmClose(id, task, answers::add);
+        }));
+        for (int i = 0; i < 3; i++)
+            check(Boolean.FALSE.equals(answers.poll(5, java.util.concurrent.TimeUnit.SECONDS)));
+        check(handler.post(() -> listener.confirmClose(id, task, answers::add)));
+        check(Boolean.TRUE.equals(answers.poll(5, java.util.concurrent.TimeUnit.SECONDS)));
+        System.err.println("PASS withdrawal, competing request, stale confirmation, keep and close");
+        long start = android.os.SystemClock.uptimeMillis();
+        check(handler.post(() -> listener.confirmClose(9, 99, answers::add)));
+        check(Boolean.FALSE.equals(answers.poll(36, java.util.concurrent.TimeUnit.SECONDS)));
+        check(android.os.SystemClock.uptimeMillis() - start >= 30000);
+        System.err.println("PASS Android kept the window after an unanswered close request");
+        return true;
     }
 
     public static void endRequest() throws Exception {

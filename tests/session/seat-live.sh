@@ -17,7 +17,7 @@ here=$(dirname "$0")
 src="$here/../../boot/session"
 "$(pkg-config --variable=libexecdir Qt6Core)/moc" "$src/seat.hpp" -o "$tmp/seat.cpp"
 flags=(-fPIC -Wall -Wextra -Werror -std=c++20 -O2)
-qt_flags=$(pkg-config --cflags --libs Qt6DBus Qt6Gui)
+qt_flags=$(pkg-config --cflags --libs Qt6DBus Qt6Widgets)
 read -ra qt <<<"$qt_flags"
 c++ "${flags[@]}" "$src/frontend.cpp" "$tmp/seat.cpp" \
     -o "$tmp/frontend" "${qt[@]}"
@@ -53,6 +53,7 @@ timeout -k 2 55 env -i PATH=/usr/bin:/bin HOME="$tmp" XDG_RUNTIME_DIR="$tmp" UKE
     --virtual --no-lockscreen --width 960 --height 600 --output-count 2 --no-kactivities \
     --no-global-shortcuts --socket uke-seat --exit-with-session "$tmp/launch" 2>&1 | tee "$tmp/launch.log"
 grep -qF 'PASS launched Wayland frontend' "$tmp/launch.log"
+grep -qF 'PASS Qt window close, safe default, cancellation, withdrawal and logout' "$tmp/launch.log"
 if [[ -n $canvas ]]; then
     grep -qF 'PASS standalone frontend and ARM64 Canvas on both outputs' "$tmp/launch.log"
     [[ $(grep -cF 'Task channel HUP and EOF' "$tmp/launch.log") == 4 ]]
@@ -62,4 +63,6 @@ if [[ -n $canvas ]]; then
     grep -qF 'PASS absent Android worker timed out and released the socket' "$tmp/launch.log"
     grep -qF 'PASS private mount and pinned Android process' "$tmp/launch.log"
     grep -qF 'PASS standalone frontend and ARM64 task pair locked together' "$tmp/launch.log"
+else
+    grep -qF 'PASS unanswered Qt close prompt kept the Android window' "$tmp/launch.log"
 fi

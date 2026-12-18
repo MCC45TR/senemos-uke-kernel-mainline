@@ -18,7 +18,7 @@ import java.util.Arrays;
 final class HostedWindowSocket {
     private HostedWindowSocket() { }
 
-    static ParcelFileDescriptor receive(byte[] request) throws IOException {
+    static ParcelFileDescriptor receive(byte[] request, HostedWindowDecisions decisions) throws IOException {
         FileDescriptor[] rights = null;
         try {
             try (LocalSocket channel = new LocalSocket(LocalSocket.SOCKET_SEQPACKET)) {
@@ -36,10 +36,11 @@ final class HostedWindowSocket {
                 if (length != 16 || !Arrays.equals(request, Arrays.copyOf(packet, 16)) || rights == null ||
                         rights.length != 1 || !rights[0].valid())
                     throw new IOException("Invalid window handoff");
+                if (!OsConstants.S_ISSOCK(Os.fstat(rights[0]).st_mode))
+                    throw new IOException("Expected a window socket");
+                Os.getpeername(rights[0]);
+                decisions.attach(channel.getFileDescriptor());
             }
-            if (!OsConstants.S_ISSOCK(Os.fstat(rights[0]).st_mode))
-                throw new IOException("Expected a window socket");
-            Os.getpeername(rights[0]);
             return ParcelFileDescriptor.dup(rights[0]);
         } catch (ErrnoException e) {
             throw new IOException("Disconnected window endpoint", e);

@@ -53,6 +53,7 @@ public final class HostedWindowGrant implements AutoCloseable, ServiceConnection
     public interface Listener {
         void connected();
         void confirmClose(int request, int task, Decision decision);
+        default void withdrawn(int request) { }
         void ended();
     }
     public interface Decision { void answer(boolean confirmed); }
@@ -153,7 +154,9 @@ public final class HostedWindowGrant implements AutoCloseable, ServiceConnection
                 worker.removeCallbacks(timeout);
                 ready = true;
                 listener.connected();
-            } else if (ready && message.what == WindowWire.REMOVED) pending.remove(request);
+            } else if (ready && message.what == WindowWire.REMOVED) {
+                if (pending.remove(request) != null) listener.withdrawn(request);
+            }
             else if (ready && message.what == WindowWire.CLOSE_REQUEST &&
                     request > 0 && task > 0 && pending.size() < 16) {
                 Decision decision = new Decision() {

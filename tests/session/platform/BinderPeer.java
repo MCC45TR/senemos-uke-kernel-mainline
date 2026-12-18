@@ -42,7 +42,7 @@ final class BinderPeer {
     }
 
     private Message receive(int what, int uid) throws InterruptedException {
-        Message result = inbox.poll(30, TimeUnit.SECONDS);
+        Message result = inbox.poll(what == WindowWire.CONFIRM_CLOSE ? 50 : 30, TimeUnit.SECONDS);
         check(result != null && result.what == what && result.sendingUid == uid);
         return result;
     }
@@ -148,6 +148,7 @@ final class BinderPeer {
                 check(exchange(control.getFd(), false));
                 Message request = receive(WindowWire.CLOSE_REQUEST, UI);
                 check(request.arg1 == 1 && request.arg2 == 91);
+                check(WindowLifecycle.confirm(request.arg1, request.arg2));
                 Message answer = Message.obtain(null, WindowWire.CONFIRM_CLOSE, request.arg1, request.arg2);
                 answer.replyTo = endpoint;
                 service.send(answer);

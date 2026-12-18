@@ -2,6 +2,7 @@
 #pragma once
 
 #include "launcher.hpp"
+#include "window-decisions.hpp"
 #include <QFile>
 #include <QRandomGenerator>
 #include <QSocketNotifier>
@@ -15,10 +16,10 @@
 namespace uke::session {
 
 struct WindowTicket {
-    uint32_t magic = 0x32574b55; // UKW2
+    uint32_t magic = 0x33574b55; // UKW3
     int32_t androidUser = -1;
     uint64_t serial = 0;
-    bool valid() const { return magic == 0x32574b55 && androidUser >= 0 && serial; }
+    bool valid() const { return magic == 0x33574b55 && androidUser >= 0 && serial; }
     bool descriptor() const { return true; }
 };
 static_assert(sizeof(WindowTicket) == 16);
@@ -108,14 +109,17 @@ public:
 
     // Call once on readability, after authorization. Failure burns the
     // rendezvous as well. Never retry a transfer to a different process.
-    bool deliver(Launcher& launcher, uid_t systemUid, int serverPidfd, const WindowTicket& ticket) {
+    bool deliver(Launcher& launcher, uid_t systemUid, int serverPidfd, const WindowTicket& ticket,
+                 WindowDecisions& decisions) {
         if (listener.value < 0) return false;
         frames::Fd connection(accept4(listener.value, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
         listener.reset();
         if (!QFile::remove(path()) || connection.value < 0 || !ticket.valid() ||
                 !matches(connection.value, systemUid, serverPidfd)) return false;
         auto endpoint = launcher.start(Launcher::Mode::windows);
-        if (frames::sendPacket(connection.value, ticket, endpoint.value)) return true;
+        if (decisions.attach(connection.value) && frames::sendPacket(connection.value, ticket, endpoint.value))
+            return true;
+        decisions.stop();
         launcher.stop();
         return false;
     }
@@ -127,6 +131,7 @@ class WindowLaunch final : public QObject {
     Seat seat{QDBusConnection::connectToBus(
             "unix:path=/run/dbus/system_bus_socket", "uke-session-handoff")};
     Launcher launcher;
+    WindowDecisions decisions{[this] { stop(); }};
     std::optional<WindowHandoff> handoff{std::in_place};
     frames::Fd pinned;
     WindowTicket ticket;
@@ -140,10 +145,13 @@ class WindowLaunch final : public QObject {
         deadline.stop();
         bool sent = false;
         if (readable && handoff && completed) {
-            try { sent = handoff->deliver(launcher, uid, pinned.value, ticket); }
+            try { sent = handoff->deliver(launcher, uid, pinned.value, ticket, decisions); }
             catch (const std::exception&) { sent = false; }
         }
-        if (!sent) launcher.stop();
+        if (!sent) {
+            decisions.stop();
+            launcher.stop();
+        }
         pinned.reset();
         handoff.reset();
         auto notify = std::exchange(completed, {});

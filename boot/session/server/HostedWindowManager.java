@@ -83,14 +83,15 @@ public final class HostedWindowManager extends SystemService {
     // Invoke only from a dedicated worker after ROM, user and input consent.
     // The one-shot mount must already belong to the selected host login.
     AutoCloseable openFromHost(Context profile, UserHandle user, Handler worker,
-            IBinder lifetime, HostedWindowGrant.Listener listener, byte[] ticket, long epoch) throws IOException {
+            IBinder lifetime, HostedWindowGrant.Listener listener, byte[] ticket, long epoch,
+            HostedWindowDecisions decisions) throws IOException {
         if (worker == null || worker.getLooper() != Looper.myLooper() ||
                 Looper.myLooper() == Looper.getMainLooper())
             throw new IOException("Window handoff requires a dedicated worker");
         synchronized (this) { checkAvailable(user, listener, epoch); }
         // Do not hold the manager lock across I/O. Recheck admission after
         // receiving the endpoint in case the foreground user changed.
-        return open(profile, user, worker, lifetime, HostedWindowSocket.receive(ticket), listener, epoch);
+        return open(profile, user, worker, lifetime, HostedWindowSocket.receive(ticket, decisions), listener, epoch);
     }
 
     private void checkAvailable(UserHandle user, HostedWindowGrant.Listener listener, long epoch)
@@ -166,6 +167,10 @@ public final class HostedWindowManager extends SystemService {
 
         @Override public void confirmClose(int request, int task, HostedWindowGrant.Decision answer) {
             if (live()) listener.confirmClose(request, task, answer);
+        }
+
+        @Override public void withdrawn(int request) {
+            if (live()) listener.withdrawn(request);
         }
 
         @Override public void close() {

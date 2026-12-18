@@ -42,6 +42,7 @@ owner=base/$shell/uke
 test ! -s format.log
 [[ $(find "$owner" -type f | wc -l) == 18 ]]
 cmp base/services/core/java/com/android/server/uke/HostedWindowGrant.java "$src/server/HostedWindowGrant.java"
+cmp base/services/core/java/com/android/server/uke/HostedWindowDecisions.java "$src/server/HostedWindowDecisions.java"
 cmp base/services/core/java/com/android/server/uke/HostedWindowManager.java "$src/server/HostedWindowManager.java"
 cmp base/services/core/java/com/android/server/uke/HostedWindowSocket.java "$src/server/HostedWindowSocket.java"
 cmp base/services/core/java/com/android/server/uke/HostedWindowRequest.java "$src/server/HostedWindowRequest.java"

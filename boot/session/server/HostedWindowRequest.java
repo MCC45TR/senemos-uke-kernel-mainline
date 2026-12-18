@@ -89,11 +89,13 @@ final class HostedWindowRequest extends FileObserver {
         private volatile boolean revoked;
         private boolean finished;
         private AutoCloseable lease, lock;
+        private final HostedWindowDecisions decisions;
 
         Attempt(HandlerThread thread, Handler handler, long epoch) {
             this.thread = thread;
             this.handler = handler;
             this.epoch = epoch;
+            this.decisions = new HostedWindowDecisions(handler, this::revoke);
         }
 
         @Override public void run() {
@@ -102,14 +104,14 @@ final class HostedWindowRequest extends FileObserver {
                 ByteBuffer data = ByteBuffer.wrap(ticket).order(ByteOrder.LITTLE_ENDIAN);
                 int magic = data.getInt(), id = data.getInt();
                 long serial = data.getLong();
-                if (magic != 0x32574b55 || id < 0 || serial == 0 || serial == previous)
+                if (magic != 0x33574b55 || id < 0 || serial == 0 || serial == previous)
                     throw new IOException("Unexpected window request");
                 previous = serial;
                 UserHandle user = UserHandle.of(id);
                 Context profile = profiles.apply(user);
                 lock = HostedWindowGrant.watch(profile, this::revoke);
                 if (revoked) throw new IOException("Window request revoked");
-                lease = manager.openFromHost(profile, user, handler, new Binder(), this, ticket, epoch);
+                lease = manager.openFromHost(profile, user, handler, new Binder(), this, ticket, epoch, decisions);
                 if (revoked) closeLease();
             } catch (ErrnoException | IOException | RuntimeException | LinkageError failure) {
                 ended();
@@ -133,13 +135,18 @@ final class HostedWindowRequest extends FileObserver {
         }
 
         @Override public void confirmClose(int request, int task, HostedWindowGrant.Decision answer) {
-            // Do not infer local confirmation from a remote close request.
-            answer.answer(false);
+            if (revoked || finished || manager.generation() != epoch) answer.answer(false);
+            else decisions.ask(request, answer);
+        }
+
+        @Override public void withdrawn(int request) {
+            decisions.withdrawn(request);
         }
 
         @Override public void ended() {
             if (finished) return;
             finished = true;
+            decisions.close();
             lease = null;
             if (lock != null) {
                 try { lock.close(); } catch (Exception | LinkageError ignored) { }

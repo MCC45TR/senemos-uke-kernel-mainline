@@ -20,6 +20,7 @@ final class HostedWindowGrant implements AutoCloseable {
     interface Listener {
         void connected();
         void confirmClose(int request, int task, Decision answer);
+        default void withdrawn(int request) { }
         void ended();
     }
     interface Decision { void answer(boolean confirmed); }
