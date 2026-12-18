@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <ios>
 #include <string>
+#include "observer/BinderObserverConfig.h"
 
 static void require(bool ok, const char* operation) {
     if (ok) return;
@@ -104,6 +105,50 @@ static void standalone() {
     dprintf(2, "PASS native init mount functions created empty APEX views\n");
 }
 
+namespace android {
+class BinderObserverConfigTest {
+public:
+    static void verify(const std::string& id) {
+        BinderObserverConfig::Environment env;
+        auto [process, aidl, cpu] = BinderObserverConfig::getBootStableTokens(env);
+        require(process == env.hashString8(id.substr(0, 18)) &&
+                aidl == env.hashString8(id.substr(18)) &&
+                cpu == env.hashString8(id.substr(9, 27)) &&
+                BinderObserverConfig::createConfig() != nullptr, "Binder observer tokens");
+    }
+};
+}
+
+static void bootIdentity(bool first) {
+    constexpr auto path = FirstStage::bootIdPath;
+    char line[38]{};
+    struct stat st{};
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    require(fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) &&
+            (st.st_mode & 07777) == 0444 && !st.st_uid && !st.st_gid && st.st_nlink == 1 &&
+            read(fd, line, sizeof(line)) == 37 && line[36] == '\n' && !close(fd),
+            "private boot ID metadata");
+    for (int pos = 0; pos < 36; ++pos) {
+        bool dash = pos == 8 || pos == 13 || pos == 18 || pos == 23;
+        require(line[pos] && (dash ? line[pos] == '-' :
+                strchr("0123456789abcdef", line[pos]) != nullptr), "boot ID encoding");
+    }
+    require(line[14] == '4' && strchr("89ab", line[19]) &&
+            open(path, O_WRONLY | O_CLOEXEC) < 0 && errno == EROFS &&
+            !FirstStage::publishBootId() && errno == EEXIST &&
+            access("/proc/sys/kernel/random/boot_id", F_OK) && errno == ENOENT,
+            "boot ID is sealed and host ID is absent");
+    line[36] = 0;
+    android::BinderObserverConfigTest::verify(line);
+    if (first) {
+        require(!setenv("TEST_BOOT_ID", line, 1), "save guest ID");
+    } else {
+        require(getenv("TEST_BOOT_ID") && !strcmp(line, getenv("TEST_BOOT_ID")),
+                "boot ID changed across exec");
+        dprintf(2, "PASS Binder observer guest ID across exec %s\n", line);
+    }
+}
+
 static void devices(bool first) {
     require(FirstStage::isolated() && FirstStage::binder(), "private Binder ABI");
     struct stat dev{}, proc{}, binder{};
@@ -115,6 +160,9 @@ static void devices(bool first) {
              static_cast<unsigned long long>(binder.st_dev), static_cast<unsigned long long>(binder.st_rdev));
     if (first) {
         require(!setenv("TEST_MOUNTS", token, 1), "record initial mounts");
+        require(!symlink("/dev/null", FirstStage::bootIdPath) && !FirstStage::cleanDev() &&
+                !FirstStage::publishBootId() && errno == EEXIST && !unlink(FirstStage::bootIdPath),
+                "pre-existing boot ID alias refused");
         require(!mkdir("/dev/unexpected", 0700) && !FirstStage::cleanDev() &&
                 !rmdir("/dev/unexpected"), "unknown device rejected");
         require(!unlink("/dev/binder") && !symlink("binderfs/hwbinder", "/dev/binder") &&
@@ -122,6 +170,7 @@ static void devices(bool first) {
                 !symlink("binderfs/binder", "/dev/binder") && FirstStage::cleanDev(),
                 "wrong Binder alias rejected");
     } else {
+        bootIdentity(false);
         require(getenv("TEST_MOUNTS") && !strcmp(token, getenv("TEST_MOUNTS")),
                 "private mounts survived");
         int master = open("/dev/ptmx", O_RDWR | O_NOCTTY | O_CLOEXEC);
@@ -152,6 +201,7 @@ int main(int argc, char** argv) {
         devices(true);
         umask(0);
         FirstHook(2, argv);
+        bootIdentity(true);
         require(getenv(marker) && !Bootstrap::publish(), "publish once");
         for (int i = 48; i <= 51; ++i)
             require(fcntl(i, F_GETFD) < 0 && errno == EBADF, "endpoint closed");

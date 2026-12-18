@@ -20,6 +20,9 @@ startup=services/java/com/android/server/SystemServer.java
 zygote=core/jni/com_android_internal_os_Zygote.cpp
 first=init/first_stage_init.cpp
 mkdir -p core/init
+observer=libs/binder/observer/BinderObserverConfig.cpp
+mkdir -p "binder-tree/$(dirname "$observer")"
+git --git-dir="$projects/frameworks/native.git" show "HEAD:$observer" >"binder-tree/$observer"
 mkdir -p selinux/libselinux/src
 for file in init checkAccess; do
     git --git-dir="$projects/external/selinux.git" show "HEAD:libselinux/src/$file.c" >"selinux/libselinux/src/$file.c"
@@ -46,12 +49,14 @@ done
 cmp one/SHA256SUMS two/SHA256SUMS
 if bash "$src/penguin-shell.sh" "$projects" "$tmp/one"; then exit 1; fi
 apply() {
+    git -C binder-tree apply "$@" --whitespace=error-all "$tmp/one/frameworks-native.patch" || return 1
     git -C selinux apply "$@" --whitespace=error-all "$tmp/one/external-selinux.patch" || return 1
     git -C core apply "$@" --whitespace=error-all "$tmp/one/system-core.patch" || return 1
     git -C base apply "$@" --whitespace=error-all "$tmp/one/frameworks-base.patch" || return 1
     git -C app apply "$@" --whitespace=error-all "$tmp/one/penguin-systemui.patch"
 }
 apply
+grep -Fq 'constexpr const char* guestId = "/dev/uke-boot-id";' "binder-tree/$observer"
 grep -Fq 'if (uke_status_view()) return;' selinux/libselinux/src/init.c
 grep -Fq 'if (uke_hosted_service &&' selinux/libselinux/src/checkAccess.c
 cmp core/init/uke-hosted-dev.hpp "$src/android/hosted-dev.hpp"
@@ -176,6 +181,7 @@ if [[ $# == 3 ]]; then
     echo 'PASS compiled window service manifest and five refused variants'
 fi
 apply -R
+git --git-dir="$projects/frameworks/native.git" show "HEAD:$observer" | cmp - "binder-tree/$observer"
 for file in init checkAccess; do
     git --git-dir="$projects/external/selinux.git" show "HEAD:libselinux/src/$file.c" | cmp - "selinux/libselinux/src/$file.c"
 done

@@ -94,6 +94,8 @@ else
             grep -qF 'PASS distinct linker configurations, bootstrap' good
             grep -qF 'PASS hosted init across exec, separate APEX views and invalid handoffs refused' good
             [[ $(grep -c '^PASS private dev, proc, Binder and PTY across exec' good) == 2 ]]
+            [[ $(grep -c '^PASS Binder observer guest ID across exec ' good) == 2 ]]
+            [[ $(grep '^PASS Binder observer guest ID across exec ' good | sort -u | wc -l) == 2 ]]
             grep -qF 'OBSERVED missing SELinux policy at hosted entry' good
             grep -qF 'PASS missing policy refused before Android services' good
         fi

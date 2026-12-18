@@ -12,6 +12,7 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
@@ -119,8 +120,38 @@ struct FirstStage {
         return true;
     }
 
+    // Binder observer sampling must be stable within this guest. Keep the
+    // host boot ID hidden and pin the fresh UUID before any service exec.
+    static constexpr const char* bootIdPath = "/dev/uke-boot-id";
+    static bool publishBootId() {
+        unsigned char random[16];
+        ssize_t n;
+        do {
+            n = getrandom(random, sizeof(random), 0);
+        } while (n < 0 && errno == EINTR);
+        if (n != sizeof(random)) return false;
+        random[6] = (random[6] & 0x0f) | 0x40;
+        random[8] = (random[8] & 0x3f) | 0x80;
+        constexpr char hex[] = "0123456789abcdef";
+        char id[37];
+        size_t pos = 0;
+        for (size_t i = 0; i < sizeof(random); ++i) {
+            if (i == 4 || i == 6 || i == 8 || i == 10) id[pos++] = '-';
+            id[pos++] = hex[random[i] >> 4];
+            id[pos++] = hex[random[i] & 15];
+        }
+        id[pos++] = '\n';
+        int fd = open(bootIdPath, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd < 0) return false;
+        const bool written = pos == sizeof(id) && write(fd, id, sizeof(id)) == sizeof(id) &&
+                             !fchmod(fd, 0444);
+        constexpr auto flags = MS_RDONLY | MS_NOSUID | MS_NOEXEC | MS_NODEV;
+        return !close(fd) && written && !mount(bootIdPath, bootIdPath, nullptr, MS_BIND, nullptr) &&
+               !mount(nullptr, bootIdPath, nullptr, MS_BIND | MS_REMOUNT | flags, nullptr);
+    }
+
     static bool prepare() {
-        return isolated() && cleanDev() &&
+        return isolated() && cleanDev() && publishBootId() &&
                !mkdir("/dev/socket", 0755) && !mkdir("/dev/pts", 0755) &&
                !mount("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC,
                       "newinstance,ptmxmode=0666,mode=0600") &&

@@ -12,6 +12,33 @@ projects=$(realpath -e "$1")
 mkdir -- "$2"
 cd "$2"
 bash "$src/penguin-shell.sh" "$projects" "$PWD/patches"
+pulltree() {
+    local name=$1
+    shift
+    mkdir -p "$name"
+    git --git-dir="$projects/$name.git" archive HEAD "$@" | tar -C "$name" -xf -
+}
+pulltree frameworks/native libs/binder/{observer,include,BuildFlags.h,OS.h}
+pulltree system/core libcutils/include libutils/include libutils/binder/include libsystem/include
+pulltree system/logging liblog/include
+pulltree system/libbase include
+clang='clang-r584948'
+[[ $(git --git-dir="$projects/prebuilts/clang/host/linux-x86.git" rev-parse HEAD) == 1f6ff1fcdbe4d387047042aee71680f21b4b7916 ]]
+pulltree prebuilts/clang/host/linux-x86 "$clang"/{android_libc++/platform/aarch64/include/c++/v1,include/c++/v1}
+platform=$PWD/prebuilts/clang/host/linux-x86/$clang
+git -C frameworks/native apply --whitespace=error-all "$PWD/patches/frameworks-native.patch"
+(
+    # Binder links against the platform libc++ ABI.
+    echo '-nostdinc++'
+    printf '%s "%s"\n' -isystem "$platform/android_libc++/platform/aarch64/include/c++/v1" \
+        -isystem "$platform/include/c++/v1"
+    echo '-DBINDER_WITH_KERNEL_IPC -DLIBBINDER_BINDER_OBSERVER_V2'
+    for dir in frameworks/native/libs/binder{,/include} system/core/{libcutils,libutils,libutils/binder,libsystem}/include \
+               system/logging/liblog/include system/libbase/include; do
+        printf '"-I%s/%s"\n' "$PWD" "$dir"
+    done
+    printf '"%s/frameworks/native/libs/binder/observer/BinderObserverConfig.cpp"\n' "$PWD"
+) >observer.rsp
 mkdir -p core/init
 for f in first_stage_init init mount_namespace mount_handler selinux service; do
     git --git-dir="$projects/system/core.git" show "HEAD:init/$f.cpp" >"core/init/$f.cpp"

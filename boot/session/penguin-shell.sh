@@ -25,10 +25,13 @@ mkdir -p "frameworks/base/$(dirname "$organizer")" frameworks/base/services/core
 mkdir -p "frameworks/base/$(dirname "$startup")" frameworks/base/services/core/java/com/android/server
 mkdir -p frameworks/base/core/jni system/core/init
 mkdir -p external/selinux/libselinux/src
+observer=libs/binder/observer/BinderObserverConfig.cpp
+mkdir -p "frameworks/native/$(dirname "$observer")"
 extract() {
     git --git-dir="$projects/$1.git" show "HEAD:$2" >"$1/$2"
     printf '%s  %s\n' "$3" "$1/$2" | sha256sum --check -
 }
+extract frameworks/native "$observer" 70cbc8089cf4dbe7f5fc1ce68c80fae52686879496da29659cebdafbe0cc38e1
 extract external/selinux libselinux/src/init.c 23041c9d811ec971301214292505d104058253a9c58d2d619aabcb57e56d2c3a
 extract external/selinux libselinux/src/checkAccess.c 32c555877b6ff1e801a5f2c826f87028f06d5f16fdd08476ac12ed9319c7758e
 extract frameworks/base "$shell/Android.bp" 7d99e5e8e783833de204d392917176eed141322d39a805a5c1a63ca9628bb392
@@ -50,10 +53,20 @@ extract "$ui" AndroidManifest.xml 21dda14cb5099f16b071e0ed54a60fc0b71cb1052fb4af
 extract "$ui" proguard.flags 07eda4f6428c79d15acbe3b940ffa9a1a2a5a219d5ae90cbaf0b32d8a7408873
 
 # Use a temporary index per component so each patch applies at the project root.
-for tree in external/selinux system/core frameworks/base "$ui"; do
+for tree in frameworks/native external/selinux system/core frameworks/base "$ui"; do
     git -C "$tree" init -q --template=
     git -C "$tree" add -f .
 done
+(
+    cd frameworks/native
+    sed -i '/^    std::string bootToken = environment.readFileLine(kBootIdPath);$/c\
+    // Hosted init publishes a guest UUID before starting Binder services.\
+    constexpr const char* guestId = "/dev/uke-boot-id";\
+    std::string bootToken = environment.readFileLine(\
+            environment.fileExists(guestId) ? guestId : kBootIdPath);' "$observer"
+    grep -Fqx '            environment.fileExists(guestId) ? guestId : kBootIdPath);' "$observer"
+    git diff --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ >"$tmp/frameworks-native.patch"
+)
 (
     cd external/selinux/libselinux
 cat >"$tmp/selinux-hook" <<'EOF'
@@ -258,5 +271,5 @@ grep -Fqx '+        mSystemServiceManager.startService(new com.android.server.uk
 grep -Fqx '+        "libuke_frames",' penguin-systemui.patch
 grep -Fqx '+            android:name="org.senemos.session.AppPicker"' penguin-systemui.patch
 mkdir -- "$out"
-cp external-selinux.patch system-core.patch frameworks-base.patch penguin-systemui.patch "$out/"
+cp frameworks-native.patch external-selinux.patch system-core.patch frameworks-base.patch penguin-systemui.patch "$out/"
 (cd "$out" && sha256sum *.patch >SHA256SUMS)

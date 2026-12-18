@@ -139,9 +139,10 @@ sources local.
 
 ```sh
 bash tests/session/init-apex.sh "$ANDROID_BUILD_TOP/.repo/projects" "$WORK/mount-source"
-"$ANDROID_CXX" -std=c++20 -O2 -fno-exceptions -fno-rtti -static-libstdc++ \
+"$ANDROID_CXX" -std=c++20 -O2 -fno-exceptions -fno-rtti -nostdlib++ \
   -Wl,--dynamic-linker=/system/bin/bootstrap/linker64 \
   -I"$WORK/mount-source/core/init" tests/session/init-apex.cpp \
+  "@$WORK/mount-source/observer.rsp" "$ANDROID_LIB64/libc++.so" "$ANDROID_LIB64/liblog.so" \
   "$ANDROID_SELINUX_SO" -o "$WORK/init-apex"
 bash tests/session/rom-vm.sh --init-mounts "$WORK/init-apex" --bootstrap \
   "$ID" "$PAIR" "$WORK/layout" "$APPROVED_LAYOUT_SHA256" \
@@ -152,6 +153,14 @@ This test runs the extracted mount functions and hooks as PID 1 with
 test implementations of logging, Android properties and utility wrappers.
 It selects the two-namespace configuration and uses the ROM's linkerconfig.
 The mount test checks Binder aliases, device isolation and PTY allocation.
+Set ANDROID_LIB64 to the matching system/lib64 directory. The response
+file selects the pinned platform headers and the patched PenguinOS
+BinderObserverConfig translation unit. Each guest gets a new random
+UUID in a read-only bind mount at `/dev/uke-boot-id`. The test verifies
+the observer's three sampling tokens before and after exec and rejects
+pre-existing entries. The guest cannot see the host's procfs boot ID.
+This test links the observer directly and does not replace libbinder.so
+in the supplied system image.
 A separate PID 1 must reject the policy-free VM before launching services.
 This cannot establish a successful enforcing transition, apexd startup or
 a complete Android boot.
@@ -329,7 +338,7 @@ Keep the native method names on `org.senemos.session.FrameStream` and
 APIs and check its Shell listener signatures. The standalone public SDK
 build excludes this adapter. Never include the PC test source tree.
 
-For PenguinOS, generate the four patches from the synchronized Git projects
+For PenguinOS, generate the five patches from the synchronized Git projects
 on the PC. Use a separate hosted checkout with clean component trees.
 Check and apply each patch in its own repository. Keep the standalone
 product unchanged.
@@ -338,13 +347,14 @@ product unchanged.
 bash boot/session/penguin-shell.sh "$ANDROID_BUILD_TOP/.repo/projects" "$NEW_PATCH_DIR"
 (cd "$NEW_PATCH_DIR" && sha256sum -c SHA256SUMS)
 git -C "$ANDROID_BUILD_TOP/external/selinux" apply --check "$NEW_PATCH_DIR/external-selinux.patch"
+git -C "$ANDROID_BUILD_TOP/frameworks/native" apply --check "$NEW_PATCH_DIR/frameworks-native.patch"
 git -C "$ANDROID_BUILD_TOP/system/core" apply --check "$NEW_PATCH_DIR/system-core.patch"
 git -C "$ANDROID_BUILD_TOP/frameworks/base" apply --check "$NEW_PATCH_DIR/frameworks-base.patch"
 git -C "$ANDROID_BUILD_TOP/packages/apps/PenguinSystemUI" apply --check "$NEW_PATCH_DIR/penguin-systemui.patch"
 ```
 
-Use absolute paths. Repeat the four Git commands without `--check` to
-apply. The generator verifies eighteen input file digests and refuses to
+Use absolute paths. Repeat the five Git commands without `--check` to
+apply. The generator verifies nineteen input file digests and refuses to
 replace an existing destination. Recheck the platform APIs and affected
 build targets before updating the digests. The Shell patch adds the
 adapter to the production source group and tracks registration of the
