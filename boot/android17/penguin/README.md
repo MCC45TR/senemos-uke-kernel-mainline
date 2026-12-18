@@ -1037,6 +1037,23 @@ TMPDIR="$PRIVATE_WORK" tests/boot-dispatch/android17-penguin-shared-sign.sh \
     "$MEASURED_RECOVERY" "$MEASUREMENT_PIN" "$DISPATCHER"
 ```
 
+To exercise Fedora fallback with the populated A/B super, append
+`--guest "$FEDORA_FIXTURE" "$LINUX_SHA" "$NEW_LOGS"` to this test.
+Use the read-only 20 GiB synthetic Fedora disk from the return test,
+its 7 GiB root digest, a private reflink-capable workspace with at
+least 64 GiB free, and the isolated ARM64 xHCI emulator. Export
+`QEMU_SYSTEM_AARCH64` and its independently verified `QEMU_SHA256`.
+The guest uses a snapshot of a temporary disk. It must reject the
+missing OEM bootloader handoff, select Fedora and finish startup.
+This test cannot establish encrypted Android startup on the tablet.
+
+For a separate PC check in the same run, export `UKE_PREPARED_LINUX`
+and `UKE_FIXTURE_DISPATCHER`. Use the matching prepared Linux tree and
+the x86_64 dispatcher built with `UKE_BOOT_DISPATCH_VM_FIXTURE`.
+The check runs the ARM64 selector logic on the PC with the command
+line from the shared Image and the test AVB chain. Its output stays
+outside the guest.
+
 The shared offline profile uses one vbmeta_system chain at location 1.
 Verify the actual bootloader chain, key trust and rollback policy
 independently for each device. The result remains an offline artifact

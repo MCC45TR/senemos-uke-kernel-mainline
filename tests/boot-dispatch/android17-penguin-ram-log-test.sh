@@ -31,9 +31,8 @@ for invalid in stale unknown trailing incomplete order duplicate mixed oversized
 echo 'PASS all six outcomes and eight invalid RAM console cases'
 
 # Replay only the route parser. No QEMU, devices or journal access.
-sed -n '/^check_route(){/,/^}/p' "${reader%/*}/android17-penguin-return.sh" >route-check
 # shellcheck disable=SC1091
-source ./route-check
+source "${reader%/*}/android17-penguin-guest-lib.sh"
 cat >route <<'ROUTE'
 uke-shared-boot
 uke-boot-selector
