@@ -419,5 +419,63 @@ with openat2, O_TMPFILE, hard-link publication and directory fsync.
 Keep all handles on the broker side. Revoke the grant on lock, unmount,
 user change or withdrawal. This closes active descriptors and abandons
 unpublished writes. Bytes already delivered cannot be recalled.
-Run `bash tests/session/documents.sh` for the PC contract. Android's
-DocumentsProvider, MediaStore and key management remain separate.
+Run `bash tests/session/documents.sh` for the PC contract.
+
+### Selected documents in the Android picker
+
+Use a private connected AF_UNIX stream for each approved selection.
+Create `DocumentChannel` in the owning Linux user process with its
+socket end, an open directory FD and up to 128 selected UTF-8 leaf
+names. Close the owner's original socket after construction. The
+channel opens the selected files immediately. Android reads by index
+and byte offset. It cannot request directory listings or open other
+Linux paths. To authorize Save a Copy in that directory, also pass
+the number of new files and a cumulative byte limit. Abandoned writes
+count against the byte limit. An existing name remains unchanged.
+
+Drive `watch()` and `advance(revents)` in one serialized poll loop on
+a worker thread. Handle authorization changes before socket readiness.
+Call `revoke()` on any loss of access, including host lock, user change,
+unmount or shutdown. Once revoked, discard the channel. Previously
+delivered content and files already published remain available.
+
+Build the optional picker provider into the existing hosted
+ExternalStorageProvider. Run on the development PC with the synchronized
+PenguinOS frameworks/base project and a clean hosted checkout.
+
+```sh
+bash boot/session/penguin-documents.sh "$PROJECTS" "$PATCH_DIR"
+(cd "$PATCH_DIR" && sha256sum -c SHA256SUMS)
+git -C "$ANDROID_BUILD_TOP/frameworks/base" apply --check "$PATCH_DIR/documents.patch"
+git -C "$ANDROID_BUILD_TOP/frameworks/base" apply "$PATCH_DIR/documents.patch"
+```
+
+Use an absolute patch directory. The patch is independent of the WM
+Shell integration. The provider initially has no roots. A trusted
+Android system owner must supply an authorized channel. Use
+`ContentResolver.call` for authority `org.senemos.storage.documents`
+in the intended user context. Only the system UID can call the
+following methods. Include the matching `UserHandle` as `user` in each
+extras bundle. The result field `ok` indicates success.
+
+* `org.senemos.storage.attach` takes the other socket end as a
+  `ParcelFileDescriptor` named `socket`. Keep the returned `grant` ID.
+  Close the caller's local copy after the call. Each attachment has
+  fresh document IDs. Applications use the Android picker and scoped
+  read URIs. The root displays as Fedora when the selection has files.
+* `org.senemos.storage.save` takes the grant ID as the argument,
+  a confirmed new leaf `name`, a readable `source` parcel descriptor
+  and the exact `length` as a long. Use a worker thread. The input
+  must reach EOF at the declared length. Verify the destination after
+  an ambiguous disconnect before retrying.
+* `org.senemos.storage.revoke` takes the current grant ID. Revoke on
+  both sides before switching users or locking the session. The
+  provider also withdraws its root on screen off or user background.
+  After a process restart or disconnect, establish a fresh grant.
+
+Run `bash tests/session/document-channel.sh` with a host JDK and C++20.
+With aapt2 and dexdump on PATH, use
+`bash tests/session/penguin-documents.sh PROJECTS BPFMT ANDROID_JAR D8_JAR`
+to check patch application, compilation and manifest linking.
+The host owner, Android system caller, encrypted media mount, MediaStore
+indexing and native dual-boot key grants require separate integration.

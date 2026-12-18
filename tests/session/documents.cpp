@@ -27,6 +27,7 @@ int main() try {
     verify(fs::create_directory("media"));
     const int fd = open("media", O_DIRECTORY | O_CLOEXEC | O_RDONLY);
     verify(fd >= 0);
+    denied([] { Documents invalid(AT_FDCWD, Documents::Access::read); }, EINVAL);
     Documents rw(fd, Documents::Access::create);
     Documents ro(fd, Documents::Access::read);
     close(fd);
@@ -43,6 +44,7 @@ int main() try {
     denied([&] { one.append(data); }, EACCES);
     denied([&] { ro.create("denied"); }, EACCES);
     auto reader = ro.openDocument(leaf);
+    verify(reader.size() == 5);
     verify(reader.read(0, buffer) == data.size() && buffer == data);
     verify(reader.read(4, buffer) == 1 && buffer[0] == 255);
     denied([&] { reader.read(-1, buffer); }, EINVAL);
@@ -82,6 +84,7 @@ int main() try {
     verify(!fs::exists("media/pending") && current.read(0, buffer) == 3);
     ro.revoke();
     denied([&] { current.read(0, buffer); }, EACCES);
+    denied([&] { current.size(); }, EACCES);
     denied([&] { ro.openDocument(leaf); }, EACCES);
     for (const auto& entry : fs::directory_iterator("/proc/self/fd")) {
         auto target = fs::read_symlink(entry);

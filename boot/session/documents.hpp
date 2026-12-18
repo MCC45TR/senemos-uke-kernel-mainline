@@ -50,6 +50,7 @@ private:
         std::set<Handle*> streams;
         Grant(int parent, Access mode)
             : dir(openat(parent, ".", O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC)), access(mode) {
+            check(parent >= 0, "expected explicit directory descriptor", EINVAL);
             const auto s = dir.info();
             check(s.st_uid == geteuid() && !(s.st_mode & 0022), "expected owned directory", EACCES);
         }
@@ -100,6 +101,11 @@ public:
         Reader(const std::shared_ptr<Grant>& g, const std::string& name)
             : file(g, openRead(g->dir.fd, name)), initial(file.info()) { unchanged(); }
     public:
+        off_t size() const {
+            check(!file.owner.expired(), "grant revoked", EACCES);
+            unchanged();
+            return initial.st_size;
+        }
         std::size_t read(off_t offset, std::span<unsigned char> buffer) const {
             check(!file.owner.expired(), "grant revoked", EACCES);
             check(offset >= 0 && buffer.size() <= chunkLimit, "invalid read", EINVAL);
