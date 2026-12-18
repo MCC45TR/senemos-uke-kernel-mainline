@@ -6,6 +6,8 @@
 #include <errno.h>
 #include <linux/magic.h>
 #include <selinux/selinux.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -93,6 +95,27 @@ public:
         return true;
     }
     static bool hosted() { return approved.avSequence != 0; }
+
+    // Forked init child, immediately before exec. A one-use socket binds
+    // the two preflight permissions to this process and policy generation.
+    static bool prepareExec(const char* path) {
+        if (!hosted()) return true;
+        if (!path || getppid() != 1 || getenv("UKE_MANAGER_STATUS_FD")) return false;
+        if (!strcmp(path, "/system/bin/apexd")) return true;
+        decision::Status now{};
+        if (strcmp(path, "/system/bin/servicemanager") || !decision::snapshot(now) ||
+            now != approved.request.status) return false;
+        int pair[2];
+        if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return false;
+        char fd[24];
+        snprintf(fd, sizeof(fd), "%d", pair[1]);
+        bool ok = pair[1] >= 3 &&
+                  send(pair[0], &now, sizeof(now), MSG_NOSIGNAL | MSG_DONTWAIT) == sizeof(now) &&
+                  !fcntl(pair[1], F_SETFD, 0) && !setenv("UKE_MANAGER_STATUS_FD", fd, 1);
+        close(pair[0]);
+        if (!ok) close(pair[1]);
+        return ok;
+    }
 
     // Used only by the resumed init process. The kernel still checks
     // the actual transition on exec. A policy change requires a new boot.

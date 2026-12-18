@@ -12,6 +12,17 @@
 (roletype object_r uke_android_apexd_exec_t)
 (roletype object_r uke_android_servicemanager_exec_t)
 
+; Append the Android userspace object class to the combined test policy.
+; The helper checks the exact AVs for the one pinned service label.
+(class service_manager (add find list))
+(classorder (unordered service_manager))
+(type uke_android_manager_service_t)
+(roletype object_r uke_android_manager_service_t)
+(allow uke_android_servicemanager_t uke_android_manager_service_t (service_manager (add)))
+(allow uke_android_init_t uke_android_manager_service_t (service_manager (find)))
+(allow uke_android_init_t self (unix_stream_socket (create read write getopt)))
+(allow uke_android_servicemanager_t uke_android_init_t (unix_stream_socket (read write getopt)))
+
 (typetransition uke_android_init_t uke_android_apexd_exec_t process uke_android_apexd_t)
 (allow uke_android_init_t uke_android_apexd_exec_t (file (getattr open read map execute)))
 (allow uke_android_init_t uke_android_apexd_t (process (transition)))

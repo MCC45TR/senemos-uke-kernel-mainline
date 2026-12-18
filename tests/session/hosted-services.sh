@@ -35,6 +35,7 @@ while read -r hash file; do
     echo "file $src $file 0644 0 0" >>manifest
 done <"$tests/hosted-services.sha256"
 sha256sum --strict -c "$tests/hosted-services.sha256"
+[[ $(awk '$2=="u:object_r:service_manager_service:s0" {print $1}' plat_service_contexts) == manager ]]
 mkdir "$seldir"
 cd "$seldir"
 pulltree() {

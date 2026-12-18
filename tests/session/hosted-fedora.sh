@@ -18,6 +18,8 @@ grep -Fxq '(policycap nnp_nosuid_transition)' "$tmp/base.cil"
 "${SECILC:-secilc}" -M true -c 35 -o "$tmp/combined" -f /dev/null \
     "$tmp/base.cil" "$src/hosted.cil"
 checkpolicy -b -M -C -o "$tmp/result.cil" "$tmp/combined"
+sed -n '/^(classorder /s/))$/ service_manager))/p' "$tmp/base.cil" >"$tmp/order"
+grep '^(classorder ' "$tmp/result.cil" | cmp - "$tmp/order"
 grep -Fxq '(policycap nnp_nosuid_transition)' "$tmp/result.cil"
 if grep -q '^(typepermissive uke_android_' "$tmp/result.cil"; then
     echo "Permissive Android domain" >&2
@@ -42,6 +44,8 @@ printf '2\n%s\n' system_u:object_r:security_t:s0 system_u:object_r:fixed_disk_de
 names+=(query query_exec)
 printf '2\n%s\n' system_u:system_r:uke_android_query_t:s0 \
     system_u:object_r:uke_android_query_exec_t:s0 >>"$tmp/contexts"
+names+=(registry)
+printf '2\n%s\n' system_u:object_r:uke_android_manager_service_t:s0 >>"$tmp/contexts"
 query() {
     { cat "$tmp/contexts" "$@"; echo q; } | checkpolicy -b -M -d "$tmp/combined"
 }
@@ -72,6 +76,9 @@ request 0 apexd servicemanager_exec file 'allowed { }'
 request 0 servicemanager apexd_exec file 'allowed { }'
 request 0 query policy security 'allowed { compute_av compute_create }'
 request 0 query disk blk_file 'allowed { }'
+request 0 servicemanager registry service_manager 'allowed { add }'
+request 0 init registry service_manager 'allowed { find }'
+request 0 apexd registry service_manager 'allowed { }'
 for subject in init apexd servicemanager; do
     request 0 "$subject" query process 'allowed { }'
     request 0 "$subject" query_exec file 'allowed { }'
@@ -173,6 +180,8 @@ grep -qF 'PASS confined query helper' serial
 grep -qF 'PASS hosted enforcing transitions with NNP and nosuid' serial
 if (( $# == 12 )); then
     grep -qF 'PASS real PenguinOS servicemanager replied to Binder PING_TRANSACTION' serial
+    grep -qF 'PASS servicemanager refused missing and stale registration decisions' serial
+    grep -qF 'PASS checkService returned manager handle and null for missing' serial
     grep -qF 'OBSERVED real apexd waiting for absent loop-control' serial
 fi
 if (( $# >= 9 )); then
@@ -192,3 +201,13 @@ run_vm excess.cil
 grep -qF 'REFUSED hosted kernel policy before service exec' serial
 if grep -Fq 'exec /svc/' serial; then exit 1; fi
 echo "PASS unexpected cross-service access refused before either exec"
+sed '/^(allow uke_android_servicemanager_t uke_android_manager_service_t (service_manager (add)))/d' \
+    "$src/hosted.cil" >no-registration.cil
+cp "$src/hosted.cil" extra-registration.cil
+echo '(allow uke_android_init_t uke_android_manager_service_t (service_manager (add)))' >>extra-registration.cil
+for policy in no-registration.cil extra-registration.cil; do
+    run_vm "$policy"
+    grep -qF 'REFUSED hosted kernel policy before service exec' serial
+    if grep -Fq 'exec /svc/' serial; then exit 1; fi
+    echo "PASS refused $policy before service execution"
+done

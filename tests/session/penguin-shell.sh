@@ -58,7 +58,9 @@ apply() {
 apply
 grep -Fq 'constexpr const char* guestId = "/dev/uke-boot-id";' "binder-tree/$observer"
 grep -Fq 'if (uke_status_view()) return;' selinux/libselinux/src/init.c
-grep -Fq 'if (uke_hosted_service &&' selinux/libselinux/src/checkAccess.c
+grep -Fq 'return uke_registry_access(scon, tcon, perm);' selinux/libselinux/src/checkAccess.c
+cmp "$src/android/hosted-manager.h" selinux/libselinux/src/uke-hosted-manager.h
+grep -Fqx '    if (!::uke::session::hosted::Policy::prepareExec(c_strings[0])) return false;' core/init/service.cpp
 cmp core/init/uke-hosted-dev.hpp "$src/android/hosted-dev.hpp"
 cmp core/init/uke-hosted-apex.hpp "$src/android/hosted-apex.hpp"
 cmp core/init/uke-hosted-first.hpp "$src/android/hosted-first.hpp"
@@ -181,6 +183,7 @@ if [[ $# == 3 ]]; then
     echo 'PASS compiled window service manifest and five refused variants'
 fi
 apply -R
+[[ ! -e selinux/libselinux/src/uke-hosted-manager.h ]]
 git --git-dir="$projects/frameworks/native.git" show "HEAD:$observer" | cmp - "binder-tree/$observer"
 for file in init checkAccess; do
     git --git-dir="$projects/external/selinux.git" show "HEAD:libselinux/src/$file.c" | cmp - "selinux/libselinux/src/$file.c"

@@ -459,6 +459,24 @@ requires a matching executable path, label, current init domain and
 unchanged policy. Explicit service context overrides are refused in
 hosted mode. Other Android services still need policy integration.
 
+The offline combined policy appends the Android `service_manager` class
+after the Fedora classes. Preserve their existing order. PolicyQuery checks
+exactly two permissions on `uke_android_manager_service_t`. Only the
+servicemanager domain can add this record and only the Android init domain
+can find it. The service context in the pinned ROM maps `manager` alone to
+`u:object_r:service_manager_service:s0`. Recheck that mapping on ROM changes.
+Extra rights and a missing registration permission must fail admission.
+
+Immediately before executing servicemanager, the init child sends the
+approved status generation over a private seqpacket pair and closes the
+sender. The receiver survives exec. The read and write permissions match
+the socket's open mode during kernel revalidation. The hosted libselinux
+constructor checks the peer SID, PID, parent and status, closes the
+descriptor and removes its environment entry. The two service decisions
+require an exact source, target and operation and the same enforcing
+policy generation on every use. A policy change requires a fresh session.
+No service receives the host query interface.
+
 The fragment supplies no production launcher transition, file labelling,
 device access or general Android SELinux interface. The helper is a development
 input and is absent from the session RPM. Do not install the fragment
@@ -512,10 +530,13 @@ domains can open the read-only policy view. Unknown classes and permissions
 fail closed. The VM has private Binder and proc mounts, a regular RAM log
 file in place of the kernel log device and no disk or network.
 
-The test requires a Binder ping reply from servicemanager and records the
-apexd bootstrap wait with loop-control absent. Neither signal establishes
-service registration, APEX activation, a running Android session or device
-support. Keep the hosted runtime disabled pending end-to-end validation.
+The test requires servicemanager to refuse a missing or stale handoff,
+reply to a Binder ping and return a strong handle for `checkService("manager")`
+and null for an absent name. This early Android 17 Parcel probe operates
+before the property service is available. The standard NDK client still
+requires the `servicemanager.ready` property. The VM records the apexd
+bootstrap wait with loop-control absent. APEX activation, a working login
+and device support need separate validation. Keep the hosted runtime disabled.
 
 Use the offline policy checker on the development PC. Supply the binary
 policy, the init process context and the executable file contexts from

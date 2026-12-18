@@ -73,6 +73,7 @@
 (allow uke_android_servicemanager_t self (binder (set_context_mgr)))
 (allow uke_android_init_t binder_device_t (chr_file (open read write ioctl getattr map)))
 (allow uke_android_init_t uke_android_servicemanager_t (binder (call)))
+(allow uke_android_servicemanager_t uke_android_init_t (binder (transfer)))
 (allow uke_android_bootstrap kernel_t (fd (use)))
 (allow uke_android_bootstrap self (process (getsched fork)))
 ; Only the diskless VM's own boot_id during stock libbinder qualification.

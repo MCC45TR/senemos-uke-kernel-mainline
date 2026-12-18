@@ -20,6 +20,7 @@ class PolicyQuery final {
     static constexpr auto security = "system_u:object_r:security_t:s0";
     static constexpr auto apex = "system_u:object_r:uke_android_apexd_exec_t:s0";
     static constexpr auto manager = "system_u:object_r:uke_android_servicemanager_exec_t:s0";
+    static constexpr auto registry = "system_u:object_r:uke_android_manager_service_t:s0";
     using Status = decision::Status;
     frames::Fd root;
     unsigned sequence = 0;
@@ -116,6 +117,9 @@ class PolicyQuery final {
                confined(init) &&
                service(apex, "system_u:system_r:uke_android_apexd_t:s0", manager, reply.apex) &&
                service(manager, "system_u:system_r:uke_android_servicemanager_t:s0", apex, reply.manager) &&
+               access(reply.manager, registry, "service_manager", {"add"}, true) &&
+               access(init, registry, "service_manager", {"find"}, true) &&
+               access(reply.apex, registry, "service_manager", {}) &&
                snapshot(after) && before == after;
         if (ok) reply.avSequence = sequence;
         return ok;

@@ -69,8 +69,11 @@ done
 )
 (
     cd external/selinux/libselinux
+    cp "$src/android/hosted-manager.h" src/uke-hosted-manager.h
+    git add -N -f src/uke-hosted-manager.h
 cat >"$tmp/selinux-hook" <<'EOF'
 #if defined(ANDROID) && !defined(ANDROID_UNIT_TESTING)
+#include "uke-hosted-manager.h"
 /* Hosted services see only the broker's read-only status and classes. */
 int uke_hosted_service;
 static int uke_status_view(void)
@@ -97,6 +100,8 @@ static int uke_status_view(void)
 	set_selinuxmnt(SELINUXMNT);
 	if (security_getenforce() != 1)
 		_exit(125);
+	if (!strcmp(context, uke_manager_sid) && !uke_accept_registry())
+		_exit(125);
 	uke_hosted_service = 1;
 	return 1;
 }
@@ -106,7 +111,25 @@ sed -i '/^#include <stdint.h>$/a\#include <linux/magic.h>
 /^int has_selinux_config = 0;$/r '"$tmp/selinux-hook"'
 /^\s*init_selinuxmnt();$/i\#ifdef ANDROID\n\tif (uke_status_view()) return;\n#endif
 ' src/init.c
-sed -i '/if (selinux_enabled != 1)/i\#if defined(ANDROID) \&\& !defined(ANDROID_UNIT_TESTING)\n\textern int uke_hosted_service;\n\tif (uke_hosted_service \&\& (selinux_enabled != 1 || security_getenforce() != 1 ||\n\t    !string_to_security_class(class) || !string_to_av_perm(string_to_security_class(class), perm))) {\n\t\terrno = EACCES;\n\t\treturn -1;\n\t}\n#endif
+cat >"$tmp/check-registry" <<'EOF'
+
+#if defined(ANDROID) && !defined(ANDROID_UNIT_TESTING)
+	extern int uke_hosted_service;
+	extern int uke_registry_access(const char *, const char *, const char *);
+	if (uke_hosted_service) {
+		security_class_t id = class ? string_to_security_class(class) : 0;
+		if (selinux_enabled != 1 || security_getenforce() != 1 ||
+		    !id || !perm || !string_to_av_perm(id, perm)) {
+			errno = EACCES;
+			return -1;
+		}
+		if (!strcmp(class, "service_manager"))
+			return uke_registry_access(scon, tcon, perm);
+	}
+#endif
+EOF
+sed -i '/^#include <errno.h>$/a\#include <string.h>
+/^\s*__selinux_once(once, avc_init_once);$/r '"$tmp/check-registry"'
 ' src/checkAccess.c
     git -C .. diff --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ >"$tmp/external-selinux.patch"
 )
@@ -185,6 +208,7 @@ EOF
     }
 EOF
     sed -i '/^#include "service.h"$/a\#include "uke-hosted-policy.hpp"
+        /^    return execv(c_strings\[0\], c_strings.data()) == 0;$/i\    if (!::uke::session::hosted::Policy::prepareExec(c_strings[0])) return false;
         /^        scon = seclabel_;$/i\        if (::uke::session::hosted::Policy::hosted())\n            return Error() << "Explicit SELinux context refused in hosted service";
         /^static Result<std::string> ComputeContextFromExecutable(const std::string\& service_path) {$/r '"$tmp/service.inc"'
     ' init/service.cpp

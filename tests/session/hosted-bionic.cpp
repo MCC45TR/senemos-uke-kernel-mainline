@@ -51,10 +51,27 @@ static int invalidRequest(int code) {
     return code;
 }
 
-static bool ping(int fd) {
-    // Same empty transaction sent by BpBinder::pingBinder to handle 0.
+enum class Request { Ping, Manager, Missing };
+static bool transact(int fd, Request operation, uintptr_t base, size_t bytes) {
+    // Android 17 kernel Parcel header, padded String16 interface and name.
+    // checkService is the third method in this release's IServiceManager.
+    struct Lookup {
+        int32_t strictMode = 0, workSource = -1, header = 0x53595354;
+        uint32_t length = 26;
+        char16_t descriptor[28] = u"android.os.IServiceManager";
+        uint32_t count = 7;
+        char16_t name[8] = u"manager";
+    } query;
+    static_assert(sizeof(query) == 92);
     binder_transaction_data transaction{};
-    transaction.code = 0x5f504e47; // _PNG
+    if (operation == Request::Ping) {
+        transaction.code = 0x5f504e47; // _PNG
+    } else {
+        if (operation == Request::Missing) memcpy(query.name, u"missing", sizeof(query.name));
+        transaction.code = 3;
+        transaction.data_size = sizeof(query);
+        transaction.data.ptr.buffer = reinterpret_cast<uintptr_t>(&query);
+    }
     transaction.flags = TF_ACCEPT_FDS;
     uint32_t command = BC_TRANSACTION;
     uint8_t out[sizeof(command) + sizeof(transaction)]{};
@@ -75,25 +92,71 @@ static bool ping(int fd) {
             if (command == BR_NOOP || command == BR_TRANSACTION_COMPLETE) continue;
             if (command != BR_REPLY || pos + sizeof(transaction) > io.read_consumed) return false;
             memcpy(&transaction, data + pos, sizeof(transaction));
-            return !(transaction.flags & TF_STATUS_CODE) && !transaction.data_size &&
-                   !transaction.offsets_size;
+            if (transaction.flags & TF_STATUS_CODE) return false;
+            if (operation == Request::Ping)
+                return !transaction.data_size && !transaction.offsets_size;
+            auto within = [&](uintptr_t address, size_t length) {
+                return length <= bytes && address >= base && address - base <= bytes - length;
+            };
+            const auto& ptr = transaction.data.ptr;
+            flat_binder_object object{};
+            int32_t exception{}, stability{};
+            if (transaction.data_size != 8 + sizeof(object) ||
+                !within(ptr.buffer, transaction.data_size)) return false;
+            const auto* payload = reinterpret_cast<const uint8_t*>(ptr.buffer);
+            memcpy(&exception, payload, 4);
+            memcpy(&object, payload + 4, sizeof(object));
+            memcpy(&stability, payload + 4 + sizeof(object), 4);
+            if (exception) return false;
+            if (operation == Request::Missing)
+                return !transaction.offsets_size && object.hdr.type == BINDER_TYPE_BINDER &&
+                       !object.binder && !object.cookie && !stability;
+            binder_size_t offset{};
+            if (transaction.offsets_size != sizeof(offset) ||
+                !within(ptr.offsets, sizeof(offset))) return false;
+            memcpy(&offset, reinterpret_cast<const void*>(ptr.offsets), sizeof(offset));
+            return offset == 4 && object.hdr.type == BINDER_TYPE_HANDLE && stability != 0;
         }
         io.write_consumed = io.write_size = io.read_consumed = 0;
     }
     return false;
 }
 
-static bool pingManager() {
+static bool askManager(Request operation) {
     int fd = open("/dev/binder", O_RDWR | O_CLOEXEC);
     if (fd < 0) return false;
     constexpr size_t bytes = 128 * 1024;
     void* map = mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
     alarm(4);
-    bool ok = map != MAP_FAILED && ping(fd);
+    bool ok = map != MAP_FAILED && transact(fd, operation, reinterpret_cast<uintptr_t>(map), bytes);
     alarm(0);
     if (map != MAP_FAILED) munmap(map, bytes);
     close(fd);
     return ok;
+}
+
+static bool refusedManager(bool stale) {
+    constexpr auto path = "/system/bin/servicemanager";
+    pid_t child = fork();
+    if (child < 0) return false;
+    if (!child) {
+        alarm(3);
+        if (stale) {
+            int pair[2];
+            char fd[24];
+            uke::session::hosted::decision::Status status{};
+            if (!uke::session::hosted::decision::snapshot(status) ||
+                socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair)) _exit(111);
+            ++status.policyload;
+            snprintf(fd, sizeof(fd), "%d", pair[1]);
+            if (send(pair[0], &status, sizeof(status), MSG_NOSIGNAL) != sizeof(status) ||
+                close(pair[0]) || setenv("UKE_MANAGER_STATUS_FD", fd, 1)) _exit(112);
+        }
+        execl(path, path, nullptr);
+        _exit(113);
+    }
+    int status{};
+    return waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 125;
 }
 
 static bool probeService(const char* path, bool bootstrap) {
@@ -101,6 +164,7 @@ static bool probeService(const char* path, bool bootstrap) {
     pid_t pid = fork();
     if (pid < 0) return false;
     if (!pid) {
+        if (!uke::session::hosted::Policy::prepareExec(path)) _exit(109);
         if (bootstrap) execl(path, path, "--bootstrap", nullptr);
         else execl(path, path, nullptr);
         _exit(110);
@@ -110,9 +174,10 @@ static bool probeService(const char* path, bool bootstrap) {
     bool reached = false;
     for (int i = 0; i < 100 && !(done = waitpid(pid, &status, WNOHANG)); ++i) {
         usleep(20000);
-        if (!bootstrap && pingManager()) {
+        if (!bootstrap && askManager(Request::Ping)) {
             dprintf(2, "PASS real PenguinOS servicemanager replied to Binder PING_TRANSACTION\n");
-            reached = true;
+            reached = askManager(Request::Manager) && askManager(Request::Missing);
+            if (reached) dprintf(2, "PASS checkService returned manager handle and null for missing\n");
             break;
         }
     }
@@ -121,6 +186,7 @@ static bool probeService(const char* path, bool bootstrap) {
     if (log >= 0) {
         if (read(log, buffer, sizeof(buffer)-1) > 0) {
             dprintf(2, "service log %s\n", buffer);
+            if (!bootstrap && strstr(buffer, "Could not self register")) reached = false;
             if (bootstrap && strstr(buffer, "apexd: Started. subcommand = --bootstrap") &&
                 strstr(buffer, "Need to pre-allocate") && access("/dev/loop-control", F_OK) &&
                 errno == ENOENT) {
@@ -167,6 +233,8 @@ int main(int argc, char** argv) {
             Policy::serviceContext("/system/bin/init") || Policy::serviceContext("/svc/apexd"))
             return 60;
         if (!access("/system/lib64/libbinder.so", F_OK)) {
+            if (!refusedManager(false) || !refusedManager(true)) return 79;
+            dprintf(2, "PASS servicemanager refused missing and stale registration decisions\n");
             bool sm = probeService("/system/bin/servicemanager", false);
             bool apex = probeService("/system/bin/apexd", true);
             if (!sm || !apex) return 78;

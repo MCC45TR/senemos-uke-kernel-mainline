@@ -13,8 +13,9 @@ namespace uke::session::hosted::decision {
 // Same kernel and byte order. One fixed request per init stage.
 // No caller-supplied paths, domains, classes or permissions.
 inline constexpr int slot = 52;
-inline constexpr uint32_t checkBootstrap = 0x31444b55;
-inline constexpr uint32_t checkSecond = 0x32444b55;
+// Require a helper that also authorizes manager registration and lookup.
+inline constexpr uint32_t checkBootstrap = 0x33444b55;
+inline constexpr uint32_t checkSecond = 0x34444b55;
 inline constexpr char issuer[] = "system_u:system_r:uke_android_query_t:s0";
 
 struct Status {
