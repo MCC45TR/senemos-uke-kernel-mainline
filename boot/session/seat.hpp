@@ -110,6 +110,15 @@ public:
                          SLOT(changed(QString,QVariantMap,QStringList))) ||
             !bus.connect({}, "/org/freedesktop/DBus/Local", "org.freedesktop.DBus.Local",
                          "Disconnected", this, SLOT(revoke()))) return false;
+        live = true;
+        live = current();
+        return live;
+    }
+
+    // Check the originally subscribed login again after a user prompt.
+    // Never reacquire a revoked seat or follow a replacement owner.
+    bool current() const {
+        if (!live || !bus.isConnected() || !bus.interface()) return false;
         auto flags = QDBusMessage::createMethodCall(owner, root, properties, "GetAll");
         flags << QString::fromLatin1(manager);
         QDBusReply<QVariantMap> state = bus.call(flags, QDBus::Block, 3000);
@@ -123,8 +132,7 @@ public:
         QDBusReply<QVariantMap> snapshot = bus.call(request, QDBus::Block, 3000);
         if (!snapshot.isValid() || !matches(snapshot.value())) return false;
         auto current = bus.interface()->serviceOwner(service);
-        live = current.isValid() && current.value() == owner;
-        return live;
+        return live && current.isValid() && current.value() == owner;
     }
 };
 } // namespace uke::session

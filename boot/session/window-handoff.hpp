@@ -4,7 +4,9 @@
 #include "launcher.hpp"
 #include "window-decisions.hpp"
 #include <QFile>
+#include <QPointer>
 #include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QSocketNotifier>
 #include <QTemporaryDir>
 #include <functional>
@@ -26,7 +28,7 @@ static_assert(sizeof(WindowTicket) == 16);
 
 // One private notification inode per hosted ROM. Bind only this file
 // read-only into the guest. CLOSE_WRITE wakes an idle system_server.
-class WindowSignal final {
+class WindowSignal final : public QObject {
     QTemporaryDir directory;
     dev_t device{};
     ino_t inode{};
@@ -47,6 +49,8 @@ public:
     }
     QString path() const { return directory.filePath("request"); }
 
+private:
+    friend class WindowLaunch;
     bool publish(const WindowTicket& ticket) const {
         if (!ticket.valid()) return false;
         frames::Fd file(open(QFile::encodeName(path()).constData(),
@@ -137,11 +141,40 @@ class WindowLaunch final : public QObject {
     WindowTicket ticket;
     uid_t uid = 0;
     QSocketNotifier input{QSocketNotifier::Read};
+    QSocketNotifier exited{QSocketNotifier::Read};
+    QMessageBox* prompt = nullptr;
     QTimer deadline;
     std::function<void(bool)> completed;
 
+    void dismiss() {
+        if (!prompt) return;
+        prompt->disconnect(this);
+        prompt->hide();
+        prompt->deleteLater();
+        prompt = nullptr;
+    }
+
+    bool ready() const {
+        if (!handoff || pinned.value < 0) return false;
+        pollfd watch[]{{pinned.value, POLLIN, 0}, {handoff->descriptor(), POLLIN, 0}};
+        return poll(watch, 2, 0) == 0;
+    }
+
+    void approve(QPointer<const WindowSignal> signal) {
+        dismiss();
+        if (!seat.current() || !ready() || !signal || deadline.remainingTime() <= 0)
+            return stop();
+        ticket.serial = QRandomGenerator::system()->generate64();
+        if (!signal->publish(ticket)) return stop();
+        input.setSocket(handoff->descriptor());
+        input.setEnabled(true);
+        deadline.start(15000);
+    }
+
     void finish(bool readable) {
         input.setEnabled(false);
+        exited.setEnabled(false);
+        dismiss();
         deadline.stop();
         bool sent = false;
         if (readable && handoff && completed) {
@@ -161,38 +194,66 @@ class WindowLaunch final : public QObject {
 public:
     WindowLaunch() {
         deadline.setSingleShot(true);
+        deadline.setTimerType(Qt::PreciseTimer);
         connect(&input, &QSocketNotifier::activated, this, [this] {
-            if (completed) finish(true);
+            if (completed && !prompt) finish(deadline.remainingTime() > 0);
         });
+        connect(&exited, &QSocketNotifier::activated, this, &WindowLaunch::stop);
         connect(&deadline, &QTimer::timeout, this, &WindowLaunch::stop);
         connect(&seat, &Seat::revoked, this, &WindowLaunch::stop);
     }
+    ~WindowLaunch() override { dismiss(); }
 
     QString path() const { return handoff ? handoff->path() : QString{}; }
 
     // Call on the login owner's GUI thread. False means no callback was
     // registered. The caller can close its pidfd immediately on return.
-    bool arm(uid_t systemUid, int serverPidfd, const WindowSignal& signal, int32_t androidUser,
-             std::function<void(bool)> result) {
-        if (!handoff || completed || !result || !QCoreApplication::instance() ||
+    bool arm(uid_t systemUid, int serverPidfd, const WindowSignal& signal, const QString& romId,
+             int32_t androidUser, std::function<void(bool)> result) {
+        static const QRegularExpression id(QStringLiteral(R"(\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z)"));
+        if (!handoff || completed || !result || !systemUid || systemUid == uid_t(-1) ||
+                systemUid == 65534 || androidUser < 0 || !id.match(romId).hasMatch() ||
+                !qobject_cast<QApplication*>(QCoreApplication::instance()) ||
                 QThread::currentThread() != QCoreApplication::instance()->thread() ||
-                thread() != QThread::currentThread()) return false;
+                thread() != QThread::currentThread() || signal.thread() != thread() ||
+                QGuiApplication::platformName() != QStringLiteral("wayland")) return false;
         pinned.reset(fcntl(serverPidfd, F_DUPFD_CLOEXEC, 3));
-        if (pinned.value < 0 || !seat.acquire() || !handoff) {
+        if (!ready() || !seat.acquire() || !handoff) {
             stop();
             return false;
         }
         uid = systemUid;
         ticket.androidUser = androidUser;
-        ticket.serial = QRandomGenerator::system()->generate64();
-        if (!signal.publish(ticket)) {
-            stop();
-            return false;
-        }
         completed = std::move(result);
-        input.setSocket(handoff->descriptor());
-        input.setEnabled(true);
-        deadline.start(15000);
+        exited.setSocket(pinned.value);
+        exited.setEnabled(true);
+        connect(&signal, &QObject::destroyed, this, &WindowLaunch::stop);
+        const bool turkish = QLocale().language() == QLocale::Turkish;
+        prompt = new QMessageBox;
+        prompt->setAttribute(Qt::WA_QuitOnClose, false);
+        prompt->setOption(QMessageBox::Option::DontUseNativeDialog);
+        prompt->setTextFormat(Qt::PlainText);
+        prompt->setWindowTitle(turkish ? QStringLiteral("Android pencereleri")
+                                       : QStringLiteral("Android windows"));
+        prompt->setText((turkish ? QStringLiteral("%1 uygulamaları masaüstünde açılsın mı?")
+                                 : QStringLiteral("Allow %1 apps to open on the desktop?")).arg(romId));
+        prompt->setInformativeText((turkish
+            ? QStringLiteral("Android kullanıcısı %1 bu oturumda yalnızca kendi pencerelerindeki dokunma ve işaretçi hareketlerini alabilir.")
+            : QStringLiteral("Android user %1 can receive touch and pointer input in its windows only for this session.")).arg(androidUser));
+        auto* cancel = prompt->addButton(turkish ? QStringLiteral("Vazgeç") : QStringLiteral("Cancel"),
+                                         QMessageBox::RejectRole);
+        auto* allow = prompt->addButton(turkish ? QStringLiteral("İzin ver") : QStringLiteral("Allow"),
+                                        QMessageBox::AcceptRole);
+        prompt->setDefaultButton(cancel);
+        prompt->setEscapeButton(cancel);
+        prompt->setWindowModality(Qt::ApplicationModal);
+        connect(prompt, &QDialog::finished, this,
+                [this, allow, source = QPointer<const WindowSignal>(&signal)](int) {
+            if (prompt && prompt->clickedButton() == allow) approve(source);
+            else stop();
+        });
+        deadline.start(25000);
+        prompt->show();
         return true;
     }
 

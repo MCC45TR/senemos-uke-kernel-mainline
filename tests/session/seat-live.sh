@@ -48,11 +48,12 @@ exec bwrap --die-with-parent --unshare-user --unshare-ipc --unshare-net \
     "${bindings[@]}" --bind "$work" "$work" --chdir "$work" -- "$work/client" --launch
 EOF
 chmod 700 "$tmp/launch"
-timeout -k 2 55 env -i PATH=/usr/bin:/bin HOME="$tmp" XDG_RUNTIME_DIR="$tmp" UKE_GUEST_ROOT="$canvas" \
+timeout -k 2 85 env -i PATH=/usr/bin:/bin HOME="$tmp" XDG_RUNTIME_DIR="$tmp" UKE_GUEST_ROOT="$canvas" \
     XDG_SESSION_TYPE=wayland UKE_SEAT_FIXTURE=private dbus-run-session -- kwin_wayland \
     --virtual --no-lockscreen --width 960 --height 600 --output-count 2 --no-kactivities \
     --no-global-shortcuts --socket uke-seat --exit-with-session "$tmp/launch" 2>&1 | tee "$tmp/launch.log"
 grep -qF 'PASS launched Wayland frontend' "$tmp/launch.log"
+grep -qF 'PASS local consent before guest signal, revocation and fresh seat check' "$tmp/launch.log"
 grep -qF 'PASS Qt window close, safe default, cancellation, withdrawal and logout' "$tmp/launch.log"
 if [[ -n $canvas ]]; then
     grep -qF 'PASS standalone frontend and ARM64 Canvas on both outputs' "$tmp/launch.log"
@@ -65,4 +66,5 @@ if [[ -n $canvas ]]; then
     grep -qF 'PASS standalone frontend and ARM64 task pair locked together' "$tmp/launch.log"
 else
     grep -qF 'PASS unanswered Qt close prompt kept the Android window' "$tmp/launch.log"
+    grep -qF 'PASS unanswered launch prompt left the guest idle' "$tmp/launch.log"
 fi

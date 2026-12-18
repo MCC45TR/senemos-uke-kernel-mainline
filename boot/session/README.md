@@ -202,8 +202,8 @@ and optimizer rules to PenguinSystemUI.
 Use `WindowLaunch` from `window-handoff.hpp` only for application
 windows. Run the owner with a QApplication and Qt 6 Widgets so it can
 show a local confirmation. The separate frontend still uses Qt Gui.
-The trusted supervisor must select and authenticate the ROM,
-obtain local permission for input and bind the active login to one
+The trusted supervisor must select and authenticate the ROM
+and bind the active login to one
 foreground Android profile. Use a fresh private PID and user namespace
 with the desktop UID and GID mapped to guest root. The host launcher
 must remain outside the guest PID namespace.
@@ -218,15 +218,22 @@ must remain outside the guest PID namespace.
 2. Pin the selected system_server with a pidfd from the trusted process
    supervisor. Obtain its host UID from the approved user mapping.
    Never take either identity from the incoming connection.
-3. After Android boot and local approval, call
-   `launch.arm(mappedSystemUid, serverPidfd, signal, androidUser, report)`
-   on the Qt main thread. Use the selected Android user number, independent
-   of the Linux UID. This signals the guest directly. A false return
-   means setup failed. Otherwise the event loop watches the listener
-   for up to 15 seconds. Keep the launch object alive. The owner can
-   close its original pidfd. Delivery requires SO_PEERPIDFD and matching
-   live pidfd identities. The fixed frontend starts after the check.
-4. Unmount the socket after setup failure or when `report(bool sent)`
+3. After Android boot, call
+   `launch.arm(mappedSystemUid, serverPidfd, signal, romId, androidUser, report)`
+   on the Qt Wayland GUI thread. Use a stable ID from the trusted host
+   registry matching `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}` and the selected
+   Android user number, independent of the Linux UID. Never use a label
+   supplied by an app or guest. A false return means setup failed.
+   Otherwise keep the launch object alive. The owner can close its
+   original pidfd.
+4. The local dialog names the ROM and Android user and asks permission
+   for windows and pointer input during this session. Cancel is the default.
+   The prompt expires after 25 seconds. Only explicit approval with the
+   original login still active signals the guest. The listener then waits
+   up to 15 seconds. Delivery requires SO_PEERPIDFD and matching live pidfd
+   identities. The fixed frontend starts after the check. This permission
+   grants no document access.
+5. Unmount the socket after setup failure or when `report(bool sent)`
    runs. A true result means the host sent one anonymous endpoint.
    Wait for the guest grant before announcing application readiness.
    Call `launch.stop()` and discard the grant on failure or revocation.

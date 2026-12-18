@@ -293,6 +293,77 @@ int main(int argc, char** argv) {
                     recv(client.value, &byte, 1, MSG_DONTWAIT) == 0, failure);
         }
         std::cout << "PASS window handoff refused wrong UID, unrelated process, invalid pidfd and reuse\n";
+        const auto rom = QStringLiteral("PenguinOS-17-GApps");
+        auto consent = [&](int user) {
+            auto* box = qobject_cast<QMessageBox*>(app.activeModalWidget());
+            require(box && box->isVisible() && box->textFormat() == Qt::PlainText &&
+                    box->text().contains(rom) && box->informativeText().contains(QString::number(user)) &&
+                    box->buttonRole(box->defaultButton()) == QMessageBox::RejectRole &&
+                    box->escapeButton() == box->defaultButton(), 'c');
+            return box;
+        };
+        auto approve = [&](int user) {
+            auto* box = consent(user);
+            for (auto* button : box->buttons()) {
+                if (box->buttonRole(button) == QMessageBox::AcceptRole) {
+                    button->click();
+                    return;
+                }
+            }
+            require(false, 'y');
+        };
+        for (char event : std::string("CRLSlDXT")) {
+            if (event == 'T' && !qgetenv("UKE_GUEST_ROOT").isEmpty()) continue;
+            WindowLaunch pending;
+            auto path = pending.path();
+            QProcess worker;
+            if (event == 'X') {
+                worker.start("/usr/bin/sleep", {"10"});
+                require(worker.waitForStarted(2000), event);
+            }
+            frames::Fd pin(pidfd_open(event == 'X' ? worker.processId() : getpid(), 0));
+            int refused = 0;
+            auto report = [&](bool sent) { require(!sent, event); ++refused; };
+            std::optional<WindowSignal> temporary;
+            auto& source = event == 'D' ? temporary.emplace() : signal;
+            QFile request(source.path());
+            require(request.open(QIODevice::ReadOnly) && request.size() == 0, event);
+            require(!pending.arm(getuid(), pin.value, source, rom + "\n", 12, report) &&
+                    !pending.arm(getuid(), pin.value, source, QString(65, 'a'), 12, report) &&
+                    !pending.arm(getuid(), pin.value, source, rom, -1, report) &&
+                    !pending.arm(0, pin.value, source, rom, 12, report) &&
+                    !app.activeModalWidget() && !refused, event);
+            require(pending.arm(getuid(), pin.value, source, rom, 12, report), event);
+            pin.reset();
+            auto* box = consent(12);
+            require(!pending.running() && request.size() == 0 && !refused, event);
+            QElapsedTimer timer;
+            timer.start();
+            if (event == 'C') box->defaultButton()->click();
+            else if (event == 'R') box->reject();
+            else if (event == 'D') temporary.reset();
+            else if (event == 'X') {
+                worker.kill();
+                require(worker.waitForFinished(2000), event);
+            } else if (event == 'l') {
+                command('l');
+                approve(12);
+                command('g');
+            } else if (event != 'T') command(event);
+            while (!refused && timer.elapsed() < (event == 'T' ? 28000 : 2000)) {
+                app.processEvents();
+                QThread::msleep(10);
+            }
+            require(refused == 1 && !pending.running() && !QFile::exists(path) &&
+                    !app.activeModalWidget() && request.size() == 0, event);
+            pending.stop();
+            require(refused == 1, event);
+            if (event == 'T') {
+                require(timer.elapsed() >= 25000 && timer.elapsed() < 28000, event);
+                std::cout << "PASS unanswered launch prompt left the guest idle" << std::endl;
+            }
+        }
+        std::cout << "PASS local consent before guest signal, revocation and fresh seat check" << std::endl;
         for (char event : std::string("LST")) {
             if (event == 'T' && qgetenv("UKE_GUEST_ROOT").isEmpty()) continue;
             WindowLaunch waiting;
@@ -300,8 +371,17 @@ int main(int argc, char** argv) {
             frames::Fd pinned(pidfd_open(getpid(), 0));
             int refused = 0;
             auto report = [&](bool sent) { require(!sent, event); ++refused; };
-            require(waiting.arm(getuid(), pinned.value, signal, 0, report) &&
-                    !waiting.arm(getuid(), pinned.value, signal, 0, report), event);
+            QFile request(signal.path());
+            require(request.open(QIODevice::ReadOnly), event);
+            auto before = request.readAll();
+            require(waiting.arm(getuid(), pinned.value, signal, rom, 12, report) &&
+                    !waiting.arm(getuid(), pinned.value, signal, rom, 12, report), event);
+            require(request.seek(0) && request.readAll() == before, event);
+            approve(12);
+            WindowTicket ticket;
+            require(request.seek(0) && request.read(reinterpret_cast<char*>(&ticket), sizeof(ticket)) ==
+                    sizeof(ticket) && ticket.valid() && ticket.androidUser == 12 && request.atEnd() &&
+                    request.seek(0) && request.readAll() != before && !refused, event);
             if (event != 'T') command(event);
             QElapsedTimer elapsed;
             elapsed.start();
@@ -310,7 +390,7 @@ int main(int argc, char** argv) {
                 QThread::msleep(event == 'T' ? 20 : 2);
             }
             require(refused == 1 && !waiting.running() && !QFile::exists(path) &&
-                    !waiting.arm(getuid(), pinned.value, signal, 0, report), event);
+                    !waiting.arm(getuid(), pinned.value, signal, rom, 12, report), event);
             waiting.stop();
             require(refused == 1, event);
             if (event == 'T') {
@@ -410,11 +490,13 @@ int main(int argc, char** argv) {
                 require(guest.write("h", 1) == 1 && guest.waitForBytesWritten(2000), 'h');
                 require(line() == "WATCHING", 'W');
                 int delivered = 0;
-                require(mounted->arm(getuid(), pinned.value, signal, 0, [&](bool sent) {
+                require(mounted->arm(getuid(), pinned.value, signal, rom, 0, [&](bool sent) {
                     require(sent, 'D');
                     ++delivered;
                 }), 'a');
                 pinned.reset();
+                require(!delivered && !running(), 'a');
+                approve(0);
                 QElapsedTimer elapsed;
                 elapsed.start();
                 while (!delivered && elapsed.elapsed() < 16000) {
