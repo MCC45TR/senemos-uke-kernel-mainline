@@ -44,7 +44,9 @@ test ! -s format.log
 cmp base/services/core/java/com/android/server/uke/HostedWindowGrant.java "$src/server/HostedWindowGrant.java"
 cmp base/services/core/java/com/android/server/uke/HostedWindowManager.java "$src/server/HostedWindowManager.java"
 cmp base/services/core/java/com/android/server/uke/HostedWindowSocket.java "$src/server/HostedWindowSocket.java"
-[[ $(grep -Fc 'startService(new com.android.server.uke.HostedWindowManager(context));' "base/$startup") == 1 ]]
+cmp base/services/core/java/com/android/server/uke/HostedWindowRequest.java "$src/server/HostedWindowRequest.java"
+cmp base/services/core/java/org/senemos/session/WindowLock.java "$src/platform/WindowLock.java"
+[[ $(grep -Fc 'startService(new com.android.server.uke.HostedWindowManager(context, user -> context.createContextAsUser(user, 0)));' "base/$startup") == 1 ]]
 cmp base/services/core/java/org/senemos/session/WindowWire.java "$src/platform/WindowWire.java"
 grep -Fqx '            org.senemos.session.WindowService.registered(this);' "base/$organizer"
 grep -Fqx '        org.senemos.session.WindowService.unregistered(this);' "base/$organizer"

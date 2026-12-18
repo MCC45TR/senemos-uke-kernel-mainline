@@ -41,6 +41,7 @@ timeout -k 3 100 "$qemu" -machine virt,gic-version=3,virtio-mmio-transports=1 -c
 grep -qF 'PASS Android window grant parcel, shutdown and close decisions' log
 grep -qF 'PASS window manager boot, exclusive profile, switch while binding and cutoff' log
 if [[ $# == 5 ]]; then
+    grep -qF 'PASS ARM64 system worker received fresh window request and released grant' log
     grep -qF 'PASS Binder window offer, sealed frame, confirmation and retirement' log
     grep -qF 'PASS Android Binder UID, descriptor, shutdown and owner death' log
     grep -qF 'PASS Android Binder reply from second process' log

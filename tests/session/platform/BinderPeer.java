@@ -11,9 +11,8 @@ import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.system.Os;
-import android.system.OsConstants;
+import com.android.server.uke.WindowLifecycle;
 
-import java.io.FileDescriptor;
 import java.nio.ByteBuffer;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -134,20 +133,18 @@ final class BinderPeer {
         }
     }
 
-    private void send() throws Exception {
+    private void send(int ready) throws Exception {
         check(Process.myUid() == Process.SYSTEM_UID);
         Messenger service = connect();
         new Thread(BinderPeer::serve, "TestClient").start();
-        FileDescriptor host = new FileDescriptor(), socket = new FileDescriptor();
-        Os.socketpair(OsConstants.AF_UNIX, OsConstants.SOCK_SEQPACKET, 0, host, socket);
-        try {
-            try (ParcelFileDescriptor copy = ParcelFileDescriptor.dup(socket)) {
+        try (ParcelFileDescriptor host = ParcelFileDescriptor.adoptFd(4)) {
+            try (ParcelFileDescriptor copy = WindowLifecycle.request(ready)) {
                 Message open = WindowWire.open(copy, UI, endpoint);
                 check(open.sendingUid != Process.SYSTEM_UID);
                 service.send(open);
             }
             receive(WindowWire.READY, UI);
-            try (ParcelFileDescriptor control = ParcelFileDescriptor.dup(host)) {
+            try (ParcelFileDescriptor control = host.dup()) {
                 check(exchange(control.getFd(), false));
                 Message request = receive(WindowWire.CLOSE_REQUEST, UI);
                 check(request.arg1 == 1 && request.arg2 == 91);
@@ -157,14 +154,11 @@ final class BinderPeer {
                 check(exchange(control.getFd(), true));
                 check(receive(WindowWire.REMOVED, UI).arg1 == request.arg1);
             }
-            Os.shutdown(socket, OsConstants.SHUT_RDWR);
+            WindowLifecycle.endRequest();
             Message end = Message.obtain(null, WindowWire.END);
             end.replyTo = endpoint;
             service.send(end);
             receive(WindowWire.END, UI);
-        } finally {
-            Os.close(host);
-            Os.close(socket);
         }
         System.err.println("PASS Android Binder reply from second process");
     }
@@ -173,7 +167,7 @@ final class BinderPeer {
         try {
             BinderPeer peer = new BinderPeer();
             if (server) peer.listen(fd);
-            else peer.send();
+            else peer.send(fd);
             finish(0);
         } catch (Throwable t) {
             t.printStackTrace(System.err);

@@ -110,7 +110,7 @@ static void rejectTickets() {
     guest.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     guest.start("/canvas/frames-canvas.sh", {"--handoff", handoff.path()});
     require(guest.waitForStarted(3000) && guest.write("n", 1) == 1 && guest.waitForBytesWritten(2000), 'n');
-    for (char kind : std::string("MSL02FD")) {
+    for (char kind : std::string("MSL02URFD")) {
         pollfd event{handoff.descriptor(), POLLIN, 0};
         require(poll(&event, 1, 12000) == 1 && (event.revents & POLLIN), kind);
         frames::Fd channel(accept4(event.fd, nullptr, nullptr, SOCK_CLOEXEC));
@@ -120,9 +120,12 @@ static void rejectTickets() {
         if (kind == 'F') offered.reset(open("/dev/null", O_RDONLY | O_CLOEXEC));
         if (kind == 'D') offered.reset(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
         require(offered.value >= 0, kind);
-        char ticket[] = "UKW1";
+        char ticket[17] = "UKW2";
+        ticket[8] = 1;
         if (kind == 'M') ticket[0] = '?';
-        const size_t length = kind == 'S' ? 3 : kind == 'L' ? 5 : 4;
+        if (kind == 'U') ticket[4] = 1;
+        if (kind == 'R') ticket[8] = 2;
+        const size_t length = kind == 'S' ? 15 : kind == 'L' ? 17 : 16;
         iovec data{ticket, length};
         msghdr message{};
         message.msg_iov = &data;
@@ -192,6 +195,8 @@ int main(int argc, char** argv) {
             require(false, 'l');
         } catch (const std::runtime_error&) {}
         command('g');
+        WindowSignal signal;
+        const WindowTicket valid{0x32574b55, 0, 1};
         for (char failure : std::string("UPX")) {
             WindowHandoff handoff;
             Launcher launcher;
@@ -205,10 +210,10 @@ int main(int argc, char** argv) {
             frames::Fd pid(pidfd_open(failure == 'P' ? owner.processId() : getpid(), 0));
             require(pid.value >= 0, failure);
             require(!handoff.deliver(launcher, failure == 'U' ? getuid() + 1 : getuid(),
-                                     failure == 'X' ? client.value : pid.value), failure);
+                                     failure == 'X' ? client.value : pid.value, valid), failure);
             char byte;
             require(!launcher.running() && handoff.descriptor() == -1 && !QFile::exists(handoff.path()) &&
-                    !handoff.deliver(launcher, getuid(), pid.value) &&
+                    !handoff.deliver(launcher, getuid(), pid.value, valid) &&
                     recv(client.value, &byte, 1, MSG_DONTWAIT) == 0, failure);
         }
         std::cout << "PASS window handoff refused wrong UID, unrelated process, invalid pidfd and reuse\n";
@@ -219,8 +224,8 @@ int main(int argc, char** argv) {
             frames::Fd pinned(pidfd_open(getpid(), 0));
             int refused = 0;
             auto report = [&](bool sent) { require(!sent, event); ++refused; };
-            require(waiting.arm(getuid(), pinned.value, report) &&
-                    !waiting.arm(getuid(), pinned.value, report), event);
+            require(waiting.arm(getuid(), pinned.value, signal, 0, report) &&
+                    !waiting.arm(getuid(), pinned.value, signal, 0, report), event);
             if (event != 'T') command(event);
             QElapsedTimer elapsed;
             elapsed.start();
@@ -229,7 +234,7 @@ int main(int argc, char** argv) {
                 QThread::msleep(event == 'T' ? 20 : 2);
             }
             require(refused == 1 && !waiting.running() && !QFile::exists(path) &&
-                    !waiting.arm(getuid(), pinned.value, report), event);
+                    !waiting.arm(getuid(), pinned.value, signal, 0, report), event);
             waiting.stop();
             require(refused == 1, event);
             if (event == 'T') {
@@ -313,7 +318,7 @@ int main(int argc, char** argv) {
             };
             if (across) {
                 auto path = mounted.emplace().path();
-                guest.start("/canvas/frames-canvas.sh", {"--handoff", path});
+                guest.start("/canvas/frames-canvas.sh", {"--handoff", path, signal.path()});
                 require(guest.waitForStarted(3000), 'g');
                 QByteArray info;
                 for (int i = 0; i < 32; ++i) {
@@ -326,13 +331,14 @@ int main(int argc, char** argv) {
                 require(pid > 1, 'p');
                 frames::Fd pinned(pidfd_open(pid, 0));
                 require(pinned.value >= 0, 'P');
+                require(guest.write("h", 1) == 1 && guest.waitForBytesWritten(2000), 'h');
+                require(line() == "WATCHING", 'W');
                 int delivered = 0;
-                require(mounted->arm(getuid(), pinned.value, [&](bool sent) {
+                require(mounted->arm(getuid(), pinned.value, signal, 0, [&](bool sent) {
                     require(sent, 'D');
                     ++delivered;
                 }), 'a');
                 pinned.reset();
-                require(guest.write("h", 1) == 1 && guest.waitForBytesWritten(2000), 'h');
                 QElapsedTimer elapsed;
                 elapsed.start();
                 while (!delivered && elapsed.elapsed() < 16000) {

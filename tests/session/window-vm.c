@@ -2,6 +2,8 @@
 // PID 1 in a diskless ARM64 test VM. Never included in a boot product.
 #define _GNU_SOURCE
 #include <fcntl.h>
+#include <sched.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +22,56 @@ static void fail(const char *operation) {
 }
 
 static pid_t launch(char mode, uid_t uid, int ready);
+
+static int host = -1, endpoint = -1, listener = -1;
+static const char request[] = "/dev/uke-host/request";
+
+static void setup_channel(void) {
+    struct sockaddr_un name = { .sun_family = AF_UNIX, .sun_path = "/dev/uke-host/windows" };
+    int pair[2];
+    listener = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (mkdir("/dev/uke-host", 0750) || chown("/dev/uke-host", 0, 1000) ||
+            bind(listener, (struct sockaddr *)&name, sizeof name) || chmod(name.sun_path, 0622) ||
+            listen(listener, 1) || socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair))
+        fail("window mount");
+    host = pair[0];
+    endpoint = pair[1];
+    int file = open(request, O_CREAT | O_EXCL | O_WRONLY, 0644);
+    uint32_t old[4] = {0x32574b55, 0, 16, 0};
+    if (file < 0 || fchmod(file, 0644) || write(file, old, sizeof old) != sizeof old ||
+            close(file)) fail("window request");
+}
+
+static void signal_client(void) {
+    uint32_t ticket[4] = {0x32574b55, 0, 17, 0};
+    int file = open(request, O_WRONLY | O_TRUNC);
+    if (file < 0 || write(file, ticket, sizeof ticket) != sizeof ticket || close(file))
+        fail("window signal");
+}
+
+static void transfer(pid_t client) {
+    int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+    if (fd < 0) return;
+    struct ucred peer;
+    socklen_t size = sizeof peer;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
+            peer.uid != 1000 || peer.pid != client) fail("wrong window recipient");
+    uint32_t ticket[4] = {0x32574b55, 0, 17, 0};
+    struct iovec data = {ticket, sizeof ticket};
+    union { struct cmsghdr header; char bytes[CMSG_SPACE(sizeof(int))]; } control = {0};
+    struct msghdr message = {.msg_iov = &data, .msg_iovlen = 1,
+        .msg_control = control.bytes, .msg_controllen = sizeof control.bytes};
+    struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(header), &endpoint, sizeof endpoint);
+    if (sendmsg(fd, &message, MSG_NOSIGNAL) != sizeof ticket) fail("window ticket");
+    close(fd);
+    close(endpoint);
+    close(listener);
+    listener = -1;
+}
 
 int main(void) {
     if (getpid() != 1) return 2;
@@ -53,7 +105,7 @@ int main(void) {
     pid_t server = launch(pair ? 's' : 'g', pair ? 10002 : 0, ready[1]);
     if (pair) close(ready[1]);
     pid_t client = -1;
-    int seen = 0, status;
+    int seen = 0, status, notified = 0;
     for (;;) {
         ssize_t size;
         while ((size = recv(logger, line, sizeof line - 1, MSG_DONTWAIT)) > 0) {
@@ -65,8 +117,19 @@ int main(void) {
         if (pair && client < 0 && read(ready[0], line, 1) == 1) {
             if (line[0] != 1) fail("readiness");
             close(ready[0]);
-            client = launch('c', 1000, -1);
+            setup_channel();
+            if (pipe2(ready, O_CLOEXEC | O_NONBLOCK) || unshare(CLONE_NEWPID)) fail("client namespace");
+            client = launch('c', 1000, ready[1]);
+            close(ready[1]);
+            close(host);
         }
+        if (client > 0 && !notified && read(ready[0], line, 1) == 1) {
+            if (line[0] != 2) fail("window worker");
+            close(ready[0]);
+            signal_client();
+            notified = 1;
+        }
+        if (notified && listener >= 0) transfer(client);
         pid_t result = waitpid(-1, &status, WNOHANG);
         if (result < 0) fail("waitpid");
         if (result > 0 && (result == server || result == client)) {
@@ -92,6 +155,7 @@ static pid_t launch(char mode, uid_t uid, int ready) {
     if (!child) {
         if (dup2(input[0], STDIN_FILENO) < 0) _exit(126);
         close(input[0]);
+        if (mode == 'c' && dup2(host, 4) < 0) _exit(124);
         if ((ready >= 0 && dup2(ready, 3) < 0) || setgid(uid) || setuid(uid)) _exit(125);
         char *env[] = {
             "ANDROID_ROOT=/system", "ANDROID_ART_ROOT=/apex/com.android.art",

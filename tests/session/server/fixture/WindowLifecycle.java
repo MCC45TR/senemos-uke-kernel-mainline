@@ -16,7 +16,7 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 
 public final class WindowLifecycle implements HostedWindowGrant.Listener {
-    private final HostedWindowManager manager = new HostedWindowManager(null);
+    private final HostedWindowManager manager = new HostedWindowManager(null, null);
     private int connected, ended, asked;
 
     private static void check(boolean ok) { if (!ok) throw new AssertionError(); }
@@ -127,15 +127,31 @@ public final class WindowLifecycle implements HostedWindowGrant.Listener {
     public static void refuseTickets() throws IOException {
         for (String reason : new String[]{"Invalid window handoff", "Invalid window handoff",
                 "Invalid window handoff", "Invalid window handoff", "Invalid window handoff",
+                "Invalid window handoff", "Invalid window handoff",
                 "Expected a window socket", "Disconnected window endpoint"}) {
             try {
-                HostedWindowSocket.receive().close();
+                byte[] ticket = new byte[16];
+                ticket[0] = 'U';
+                ticket[1] = 'K';
+                ticket[2] = 'W';
+                ticket[3] = '2';
+                ticket[8] = 1;
+                HostedWindowSocket.receive(ticket).close();
                 throw new AssertionError("Accepted invalid ticket");
             } catch (IOException expected) {
                 if (!reason.equals(expected.getMessage())) throw expected;
             }
         }
-        System.err.println("PASS Android rejected seven malformed window transfers");
+        System.err.println("PASS Android rejected nine transfers including wrong user and serial");
+    }
+
+    private void requireStale(UserHandle user, Handler worker, long epoch) {
+        try {
+            manager.openFromHost(null, user, worker, null, this, new byte[16], epoch);
+            throw new AssertionError("Unexpected window handoff");
+        } catch (IOException expected) {
+            check("Hosted window session unavailable".equals(expected.getMessage()));
+        }
     }
 
     public static void receive(Client client) throws IOException {
@@ -144,21 +160,65 @@ public final class WindowLifecycle implements HostedWindowGrant.Listener {
         if (Looper.myLooper() == null) Looper.prepare();
         Handler worker = new Handler(Looper.myLooper());
         UserHandle user = UserHandle.getUserHandleForUid(10002);
-        try {
-            fixture.manager.openFromHost(null, user, worker, null, fixture);
-            throw new AssertionError("Window handoff before boot");
-        } catch (IOException expected) {
-            check("Hosted window session unavailable".equals(expected.getMessage()));
-        }
+        fixture.requireStale(user, worker, 0);
         fixture.manager.onBootPhase(SystemService.PHASE_BOOT_COMPLETED);
-        AutoCloseable lease = fixture.manager.openFromHost(null, user, worker, null, fixture);
-        try (ParcelFileDescriptor copy = HostedWindowGrant.last.duplicate()) {
-            client.run(copy.getFd());
-        } finally {
-            try { lease.close(); } catch (Exception e) { throw new IOException(e); }
-        }
+        TargetUser a = new TargetUser(user);
+        TargetUser b = new TargetUser(UserHandle.getUserHandleForUid(110002));
+        long before = fixture.manager.generation();
+        fixture.manager.onUserSwitching(a, b);
+        fixture.manager.onUserSwitching(b, a);
+        fixture.requireStale(user, worker, before);
+        before = fixture.manager.generation();
+        fixture.manager.invalidate(before, fixture);
+        fixture.requireStale(user, worker, before);
+        System.err.println("PASS return to original profile and lock reject stale window grants");
+        android.os.FileObserver observer = new android.os.FileObserver(new java.io.File("/dev/uke-host/request"),
+                android.os.FileObserver.CLOSE_WRITE) {
+            @Override public void onEvent(int event, String path) { notified.countDown(); }
+        };
+        observer.startWatching();
+        try {
+            check(!notified.await(200, java.util.concurrent.TimeUnit.MILLISECONDS));
+            System.out.println("WATCHING");
+            check(notified.await(8, java.util.concurrent.TimeUnit.SECONDS));
+            byte[] ticket = java.nio.file.Files.readAllBytes(java.nio.file.Path.of("/dev/uke-host/request"));
+            check(ticket.length == 16);
+            AutoCloseable lease = fixture.manager.openFromHost(null, user, worker, null,
+                    fixture, ticket, fixture.manager.generation());
+            try (ParcelFileDescriptor copy = HostedWindowGrant.last.duplicate()) {
+                client.run(copy.getFd());
+            } finally {
+                try { lease.close(); } catch (Exception e) { throw new IOException(e); }
+            }
+        } catch (InterruptedException e) { throw new IOException(e); }
+        finally { observer.stopWatching(); }
         check(fixture.ended == 1);
         System.err.println("PASS host endpoint received by Android manager across namespaces");
+    }
+
+    private static final java.util.concurrent.CountDownLatch notified = new java.util.concurrent.CountDownLatch(1);
+    private static HostedWindowManager owner;
+
+    public static ParcelFileDescriptor request(int fd) throws Exception {
+        UserHandle user = UserHandle.getUserHandleForUid(1000);
+        owner = new HostedWindowManager(null, selected -> {
+            check(user.equals(selected));
+            return null;
+        });
+        owner.onStart();
+        owner.onBootPhase(SystemService.PHASE_BOOT_COMPLETED);
+        check(!HostedWindowGrant.opened.await(200, java.util.concurrent.TimeUnit.MILLISECONDS));
+        try (ParcelFileDescriptor ready = ParcelFileDescriptor.adoptFd(fd)) {
+            check(Os.write(ready.getFileDescriptor(), new byte[]{2}, 0, 1) == 1);
+        }
+        check(HostedWindowGrant.opened.await(15, java.util.concurrent.TimeUnit.SECONDS));
+        return HostedWindowGrant.last.duplicate();
+    }
+
+    public static void endRequest() throws Exception {
+        check(HostedWindowGrant.handler.post(HostedWindowGrant.last::close));
+        check(HostedWindowGrant.stopped.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        System.err.println("PASS ARM64 system worker received fresh window request and released grant");
     }
 
     public static void run() throws IOException {

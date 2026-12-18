@@ -11,13 +11,14 @@ import android.system.OsConstants;
 
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.util.Arrays;
 
 // One bind mount from the trusted supervisor, scoped to this hosted ROM.
 // No property, client-selected path, public Binder method or TCP fallback.
 final class HostedWindowSocket {
     private HostedWindowSocket() { }
 
-    static ParcelFileDescriptor receive() throws IOException {
+    static ParcelFileDescriptor receive(byte[] request) throws IOException {
         FileDescriptor[] rights = null;
         try {
             try (LocalSocket channel = new LocalSocket(LocalSocket.SOCKET_SEQPACKET)) {
@@ -29,11 +30,10 @@ final class HostedWindowSocket {
                 if (peer == null || peer.getPid() != 0 || peer.getUid() != 0 || peer.getGid() != 0)
                     throw new IOException("Unexpected window host");
                 channel.setSoTimeout(5000);
-                byte[] packet = new byte[5]; // leave room to detect oversized tickets
+                byte[] packet = new byte[17]; // leave room to detect oversized tickets
                 int length = channel.getInputStream().read(packet);
                 rights = channel.getAncillaryFileDescriptors();
-                if (length != 4 || packet[0] != 'U' || packet[1] != 'K' ||
-                        packet[2] != 'W' || packet[3] != '1' || rights == null ||
+                if (length != 16 || !Arrays.equals(request, Arrays.copyOf(packet, 16)) || rights == null ||
                         rights.length != 1 || !rights[0].valid())
                     throw new IOException("Invalid window handoff");
             }

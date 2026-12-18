@@ -122,6 +122,9 @@ public final class CanvasPeer {
                 TaskPeer.run();
                 TaskWindows.run(channel, true);
             });
+            // FileObserver's shared thread outlives individual watches.
+            // This standalone ART fixture has completed all assertions.
+            System.exit(0);
             return;
         }
         if (mode == 's' || mode == 'c') {

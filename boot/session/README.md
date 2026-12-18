@@ -206,15 +206,20 @@ foreground Android profile. Use a fresh private PID and user namespace
 with the desktop UID and GID mapped to guest root. The host launcher
 must remain outside the guest PID namespace.
 
-1. Construct one launch per authorization. Bind only the socket at
-   `launch.path()` read-only at `/dev/uke-host/windows` in the guest.
+1. Construct a `WindowSignal signal` for the hosted ROM. Bind the
+   regular file at `signal.path()` read-only at `/dev/uke-host/request`
+   before Android boot completes. Keep this object for the ROM lifetime.
+   Construct a fresh `WindowLaunch launch` for each authorization and
+   bind its socket at `launch.path()` read-only at `/dev/uke-host/windows`.
    Limit guest access to system_server using the enclosing directory
    and enforcing policy. Keep the host runtime directory private.
 2. Pin the selected system_server with a pidfd from the trusted process
    supervisor. Obtain its host UID from the approved user mapping.
    Never take either identity from the incoming connection.
-3. Call `launch.arm(mappedSystemUid, serverPidfd, report)` on the Qt
-   main thread just before asking the guest to connect. A false return
+3. After Android boot and local approval, call
+   `launch.arm(mappedSystemUid, serverPidfd, signal, androidUser, report)`
+   on the Qt main thread. Use the selected Android user number, independent
+   of the Linux UID. This signals the guest directly. A false return
    means setup failed. Otherwise the event loop watches the listener
    for up to 15 seconds. Keep the launch object alive. The owner can
    close its original pidfd. Delivery requires SO_PEERPIDFD and matching
@@ -225,19 +230,18 @@ must remain outside the guest PID namespace.
    Call `launch.stop()` and discard the grant on failure or revocation.
    Both a pending transfer and a running session observe login loss.
 
-On a dedicated system server handler after boot completion, obtain the
-local manager and keep its returned lease until logout or revocation.
+At boot completion the hosted system service watches the guest-root-owned
+request inode for CLOSE_WRITE. It ignores preexisting file contents.
+One worker reads a 16-byte UKW2 record with the Android user number and
+a fresh serial. The handler checks the unlocked foreground user and
+subscribes to lock events before connecting. It requires an identical
+record on the private socket and rejects a profile change during setup.
+The serial correlates the two records. Authentication still requires
+the private mounts, the checked peer and the trusted host supervisor.
 
-```java
-HostedWindowManager manager = LocalServices.getService(HostedWindowManager.class);
-AutoCloseable lease = manager.openFromHost(profile, user, worker, lifetime, listener);
-```
-
-Supply the foreground profile context, matching user handle, handler,
-lifetime Binder and HostedWindowGrant.Listener. Keep the handler alive
-through teardown. If an authorized local caller already owns the
-endpoint, use `open(profile, user, worker, lifetime, endpoint, listener)`
-instead. The call consumes the endpoint even if
+An authorized caller already inside system_server with an owned endpoint
+can use `open(profile, user, worker, lifetime, endpoint, listener)`.
+Keep the handler alive through teardown. The call consumes the endpoint even if
 it refuses an overlapping session. Switching users or stopping the
 owning user shuts down the socket, including outstanding copies. Wait for
 the ended callback before opening a replacement after a successful call.
@@ -246,9 +250,10 @@ explicitly to its primary process. No public Binder endpoint is installed.
 The connected callback indicates that the picker request was accepted.
 Wait for the task and its first frame before showing a running application.
 For confirmClose, answer the supplied decision once after local confirmation.
+The automatic handler keeps the task until a local confirmation UI is available.
 Removal invalidates any pending decision. Close the grant on logout,
 lock or user switch. Reopening requires a fresh endpoint and authorization.
-The launcher and its authorization UI are separate integration work.
+The host ROM supervisor and its authorization UI are separate integration work.
 
 Run `bash tests/session/penguin-shell.sh REPO_PROJECTS BPFMT [ANDROID_17_JAR]`
 on the PC for patch application, reversal and Blueprint formatting.
@@ -492,7 +497,9 @@ tests/session/window-vm.sh "$NEW_GRAPHICS_DIR" "$GEN_INIT_CPIO" \
 ```
 
 The second test starts two ART processes with different UIDs on a private
-Binder driver. A test context object supplies the service Messenger.
+Binder driver. The system worker runs in a nested PID namespace and
+receives a matching request and socket from the test init. Its endpoint
+then crosses Binder. A test context object supplies the service Messenger.
 Both tests run the production manager with simulated system-service
 callbacks and binding, including a user switch during setup. The binding
 fixture stays in the private test DEX.

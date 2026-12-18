@@ -15,28 +15,40 @@ import com.android.server.SystemService;
 
 import java.io.IOException;
 import java.util.HashSet;
+import java.util.function.Function;
 
-// Hosted product only. No public service, thread, or socket at boot.
+// Hosted product only. The shared observer holds weak references, so keep
+// the subscription for the system service lifetime. No public service.
 public final class HostedWindowManager extends SystemService {
     private final HashSet<UserHandle> stopping = new HashSet<>();
     private UserHandle target;
     private Lease current;
     private boolean ready;
+    private long generation;
+    private final Function<UserHandle, Context> profiles;
+    private HostedWindowRequest requests;
 
-    public HostedWindowManager(Context context) { super(context); }
+    public HostedWindowManager(Context context, Function<UserHandle, Context> profiles) {
+        super(context);
+        this.profiles = profiles;
+    }
 
     @Override public void onStart() {
         publishLocalService(HostedWindowManager.class, this);
     }
 
     @Override public synchronized void onBootPhase(int phase) {
-        if (phase == PHASE_BOOT_COMPLETED) ready = true;
+        if (phase == PHASE_BOOT_COMPLETED && !ready) {
+            ready = true;
+            if (profiles != null) requests = HostedWindowRequest.watch(this, profiles);
+        }
     }
 
     @Override public void onUserSwitching(TargetUser from, TargetUser to) {
         Lease old;
         synchronized (this) {
             target = to.getUserHandle();
+            generation++;
             old = current;
         }
         if (old != null) old.close();
@@ -47,6 +59,7 @@ public final class HostedWindowManager extends SystemService {
         synchronized (this) {
             UserHandle handle = user.getUserHandle();
             stopping.add(handle);
+            if (target == null || target.equals(handle)) generation++;
             old = current != null && current.user.equals(handle) ? current : null;
         }
         if (old != null) old.close();
@@ -56,21 +69,33 @@ public final class HostedWindowManager extends SystemService {
         stopping.remove(user.getUserHandle());
     }
 
+    synchronized long generation() { return generation; }
+
+    void invalidate(long epoch, HostedWindowGrant.Listener listener) {
+        Lease old;
+        synchronized (this) {
+            if (generation == epoch) generation++;
+            old = current != null && current.listener == listener ? current : null;
+        }
+        if (old != null) old.close();
+    }
+
     // Invoke only from a dedicated worker after ROM, user and input consent.
     // The one-shot mount must already belong to the selected host login.
-    public AutoCloseable openFromHost(Context profile, UserHandle user, Handler worker,
-            IBinder lifetime, HostedWindowGrant.Listener listener) throws IOException {
+    AutoCloseable openFromHost(Context profile, UserHandle user, Handler worker,
+            IBinder lifetime, HostedWindowGrant.Listener listener, byte[] ticket, long epoch) throws IOException {
         if (worker == null || worker.getLooper() != Looper.myLooper() ||
                 Looper.myLooper() == Looper.getMainLooper())
             throw new IOException("Window handoff requires a dedicated worker");
-        synchronized (this) { checkAvailable(user, listener); }
+        synchronized (this) { checkAvailable(user, listener, epoch); }
         // Do not hold the manager lock across I/O. Recheck admission after
         // receiving the endpoint in case the foreground user changed.
-        return open(profile, user, worker, lifetime, HostedWindowSocket.receive(), listener);
+        return open(profile, user, worker, lifetime, HostedWindowSocket.receive(ticket), listener, epoch);
     }
 
-    private void checkAvailable(UserHandle user, HostedWindowGrant.Listener listener) throws IOException {
-        if (!ready || user == null || listener == null || current != null ||
+    private void checkAvailable(UserHandle user, HostedWindowGrant.Listener listener, long epoch)
+            throws IOException {
+        if (!ready || generation != epoch || user == null || listener == null || current != null ||
                 stopping.contains(user) || (target != null && !target.equals(user)))
             throw new IOException("Hosted window session unavailable");
     }
@@ -80,10 +105,15 @@ public final class HostedWindowManager extends SystemService {
     public AutoCloseable open(Context profile, UserHandle user, Handler worker, IBinder lifetime,
                               ParcelFileDescriptor socket, HostedWindowGrant.Listener listener)
             throws IOException {
+        return open(profile, user, worker, lifetime, socket, listener, generation());
+    }
+
+    private AutoCloseable open(Context profile, UserHandle user, Handler worker, IBinder lifetime,
+            ParcelFileDescriptor socket, HostedWindowGrant.Listener listener, long epoch) throws IOException {
         Lease lease = new Lease(user, socket, listener);
         try {
             synchronized (this) {
-                checkAvailable(user, listener);
+                checkAvailable(user, listener, epoch);
                 current = lease;
             }
             // Never hold the manager lock while checking packages or binding.

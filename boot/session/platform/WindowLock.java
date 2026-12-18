@@ -7,19 +7,19 @@ import android.app.KeyguardManager;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 // Application windows only. The full Android login must present its own keyguard.
-final class WindowLock implements KeyguardManager.KeyguardLockedStateListener,
+public final class WindowLock implements KeyguardManager.KeyguardLockedStateListener,
         KeyguardManager.DeviceLockedStateListener, AutoCloseable {
     private final AtomicBoolean blocked = new AtomicBoolean();
     private final Runnable requestClose;
     private KeyguardManager manager;
 
-    WindowLock(Runnable requestClose) {
+    public WindowLock(Runnable requestClose) {
         this.requestClose = requestClose;
     }
 
     // Subscribe before HostedSession checks the initial state. Listener threads
     // set the flag directly and leave all window operations on the display handler.
-    void start(KeyguardManager service) {
+    public void start(KeyguardManager service) {
         if (service == null || manager != null || blocked.get())
             throw new IllegalStateException("keyguard unavailable");
         // Android 17 silently ignores registration when this flag is off.

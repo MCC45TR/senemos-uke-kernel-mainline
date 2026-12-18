@@ -3,9 +3,13 @@
 # Run only from the private directory produced by prepare-art.sh --canvas.
 set -Eeuo pipefail
 mounts=()
-if [[ $# == 2 && $1 == --handoff && -S $2 ]]; then
+if [[ ( $# == 2 || $# == 3 ) && $1 == --handoff && -S $2 ]]; then
     exec 3>&1
     mounts=(--as-pid-1 --info-fd 3 --ro-bind "$2" /dev/uke-host/windows)
+    if [[ $# == 3 ]]; then
+        [[ -f $3 ]] || exit 2
+        mounts+=(--ro-bind "$3" /dev/uke-host/request)
+    fi
     # The test runtime requires a numeric argument. Mode h ignores it.
     set -- 3
 fi

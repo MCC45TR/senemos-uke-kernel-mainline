@@ -73,10 +73,10 @@ EOF
     # services/core/Android.bp untouched for the optional document patch.
     server=services/core/java
     mkdir -p "$server"/{com/android/server/uke,org/senemos/session}
-    cp "$src"/server/HostedWindow{Grant,Manager,Socket}.java "$server/com/android/server/uke/"
+    cp "$src"/server/HostedWindow{Grant,Manager,Request,Socket}.java "$server/com/android/server/uke/"
     # Instantiate directly so no additional reflection keep rule is needed.
-    sed -i '/^        t.traceBegin("SleepModeService");$/i\        t.traceBegin("StartHostedWindowManager");\n        mSystemServiceManager.startService(new com.android.server.uke.HostedWindowManager(context));\n        t.traceEnd();\n' "$startup"
-    cp "$src/platform/WindowWire.java" "$server/org/senemos/session/"
+    sed -i '/^        t.traceBegin("SleepModeService");$/i\        t.traceBegin("StartHostedWindowManager");\n        mSystemServiceManager.startService(new com.android.server.uke.HostedWindowManager(context, user -> context.createContextAsUser(user, 0)));\n        t.traceEnd();\n' "$startup"
+    cp "$src"/platform/{WindowLock,WindowWire}.java "$server/org/senemos/session/"
     cp "$src/../../LICENSE" "$server/com/android/server/uke/LICENSE"
     git add -N -f "$owner" "$server"
     git diff --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ >"$tmp/frameworks-base.patch"
@@ -99,7 +99,7 @@ EOF
 grep -Fqx '+        ":uke_hosted_shell_sources",' frameworks-base.patch
 grep -Fqx '+            org.senemos.session.WindowService.registered(this);' frameworks-base.patch
 grep -Fqx '+        org.senemos.session.WindowService.unregistered(this);' frameworks-base.patch
-grep -Fqx '+        mSystemServiceManager.startService(new com.android.server.uke.HostedWindowManager(context));' frameworks-base.patch
+grep -Fqx '+        mSystemServiceManager.startService(new com.android.server.uke.HostedWindowManager(context, user -> context.createContextAsUser(user, 0)));' frameworks-base.patch
 grep -Fqx '+        "libuke_frames",' penguin-systemui.patch
 grep -Fqx '+            android:name="org.senemos.session.AppPicker"' penguin-systemui.patch
 mkdir -- "$out"

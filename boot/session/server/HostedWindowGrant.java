@@ -29,10 +29,27 @@ import java.util.HashMap;
 import java.util.Map;
 
 import org.senemos.session.WindowWire;
+import org.senemos.session.WindowLock;
 
 // Local system_server owner only. Use a fresh grant after lock or user change.
 // The caller must authorize both the host and touch input before opening.
 public final class HostedWindowGrant implements AutoCloseable, ServiceConnection {
+    static AutoCloseable watch(Context profile, Runnable revoke) throws IOException {
+        KeyguardManager keyguard = profile.getSystemService(KeyguardManager.class);
+        UserManager users = profile.getSystemService(UserManager.class);
+        WindowLock lock = new WindowLock(revoke);
+        try {
+            lock.start(keyguard);
+            if (users == null || !users.isUserForeground() || !users.isUserUnlocked() ||
+                    keyguard.isKeyguardLocked() || keyguard.isDeviceLocked())
+                throw new IOException("Inactive Android profile");
+            return lock;
+        } catch (IOException | RuntimeException | LinkageError e) {
+            lock.close();
+            throw e;
+        }
+    }
+
     public interface Listener {
         void connected();
         void confirmClose(int request, int task, Decision decision);
