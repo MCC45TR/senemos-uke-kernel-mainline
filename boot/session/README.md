@@ -329,7 +329,7 @@ Keep the native method names on `org.senemos.session.FrameStream` and
 APIs and check its Shell listener signatures. The standalone public SDK
 build excludes this adapter. Never include the PC test source tree.
 
-For PenguinOS, generate the three patches from the synchronized Git projects
+For PenguinOS, generate the four patches from the synchronized Git projects
 on the PC. Use a separate hosted checkout with clean component trees.
 Check and apply each patch in its own repository. Keep the standalone
 product unchanged.
@@ -337,13 +337,14 @@ product unchanged.
 ```sh
 bash boot/session/penguin-shell.sh "$ANDROID_BUILD_TOP/.repo/projects" "$NEW_PATCH_DIR"
 (cd "$NEW_PATCH_DIR" && sha256sum -c SHA256SUMS)
+git -C "$ANDROID_BUILD_TOP/external/selinux" apply --check "$NEW_PATCH_DIR/external-selinux.patch"
 git -C "$ANDROID_BUILD_TOP/system/core" apply --check "$NEW_PATCH_DIR/system-core.patch"
 git -C "$ANDROID_BUILD_TOP/frameworks/base" apply --check "$NEW_PATCH_DIR/frameworks-base.patch"
 git -C "$ANDROID_BUILD_TOP/packages/apps/PenguinSystemUI" apply --check "$NEW_PATCH_DIR/penguin-systemui.patch"
 ```
 
-Use absolute paths. Repeat the three Git commands without `--check` to
-apply. The generator verifies fifteen input file digests and refuses to
+Use absolute paths. Repeat the four Git commands without `--check` to
+apply. The generator verifies eighteen input file digests and refuses to
 replace an existing destination. Recheck the platform APIs and affected
 build targets before updating the digests. The Shell patch adds the
 adapter to the production source group and tracks registration of the
@@ -478,7 +479,7 @@ It runs a mapped PID 1 with the Android bootstrap linker, reads the
 labels of two service files in RAM and repeats the live checks across
 exec. It tests missing transport, an incomplete view, wrong order,
 stale policy, disconnect and nonce reuse. The fixture uses the linker's default
-library search path. It never executes the service files.
+library search path. Only the optional services variant executes the service files.
 
 ```sh
 "$ANDROID_CXX" -std=c++20 -O2 -fno-exceptions -fno-rtti -static-libstdc++ \
@@ -489,6 +490,22 @@ bash tests/session/hosted-fedora.sh "$FEDORA_POLICY" --vm \
   "$KERNEL/Image" "$GEN_INIT_CPIO" "$WORK/probe" "$WORK/query" \
   --bionic "$WORK/bionic-policy" "$PAIR/system.img"
 ```
+
+For the isolated service probe, append
+`--services "$ANDROID_BUILD_TOP/.repo/projects" "$NEW_PATCH_DIR/external-selinux.patch"`
+to that invocation. Export ANDROID_CLANG, ANDROID_SYSROOT and ANDROID_ABI.
+Use the ARM64 Android toolchain with lld, the matching sysroot and an ABI
+directory with crtbegin_so.o, crtend_so.o and libclang_rt.builtins-aarch64-android.a.
+The probe verifies 24 additional files and compares exported global symbols
+before using the rebuilt libselinux in the RAM filesystem. The service
+domains can open the read-only policy view. Unknown classes and permissions
+fail closed. The VM has private Binder and proc mounts, a regular RAM log
+file in place of the kernel log device and no disk or network.
+
+The test requires a Binder ping reply from servicemanager and records the
+apexd bootstrap wait with loop-control absent. Neither signal establishes
+service registration, APEX activation, a running Android session or device
+support. Keep the hosted runtime disabled pending end-to-end validation.
 
 Use the offline policy checker on the development PC. Supply the binary
 policy, the init process context and the executable file contexts from

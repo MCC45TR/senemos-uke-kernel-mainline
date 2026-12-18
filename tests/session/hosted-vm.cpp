@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <linux/sched.h>
@@ -19,6 +20,7 @@
 #include "../../boot/session/policy-query.hpp"
 #include "../../boot/session/policy-launch.hpp"
 #include "../../boot/session/policy-view.hpp"
+#include "../../boot/session/binder.hpp"
 
 static bool matches(const char* path, const char* expected) {
     char buffer[256]{};
@@ -84,6 +86,9 @@ static bool run(const char* path, int expected) {
                 dprintf(2, "policy view failed errno=%d\n", errno);
                 _exit(18);
             }
+            if (!access("/system/lib64/libbinder.so", F_OK) &&
+                mount("proc", "/proc", "proc", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                      "hidepid=2")) _exit(25);
             if (expected == 52 && umount2("/sys/fs/selinux/mls", MNT_DETACH)) _exit(23);
             if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(9);
             if (live && !channel.exportToChild()) _exit(24);
@@ -121,6 +126,12 @@ static bool test() {
         mount("selinuxfs", "/sys/fs/selinux", "selinuxfs", 0, nullptr) ||
         !matches("/sys/fs/selinux/enforce", "1"))
         return false;
+    const bool services = !access("/system/lib64/libbinder.so", F_OK);
+    if (services) {
+        if (mount("tmpfs", "/private", "tmpfs", MS_NOSUID | MS_NOEXEC, "size=1m")) return false;
+        uke::session::setup_binder("/private");
+        if (symlink("/private/binderfs/binder", "/dev/binder")) return false;
+    }
     int file = open("/policy", O_RDONLY | O_CLOEXEC);
     struct stat st{};
     if (file < 0 || fstat(file, &st) || st.st_size <= 0) return false;
@@ -153,12 +164,21 @@ static bool test() {
             !label("/system/bin/apexd", "system_u:object_r:uke_android_apexd_exec_t:s0") ||
             !label("/system/bin/servicemanager", "system_u:object_r:uke_android_servicemanager_exec_t:s0"))
             return false;
-        for (const char* path : {"/system/bin/bootstrap/linker64", "/system/lib64/libc.so",
-                                 "/system/lib64/libm.so", "/system/lib64/libdl.so",
-                                 "/system/lib64/libdl_android.so", "/system/lib64/libc++.so",
-                                 "/system/lib64/libpcre2.so", "/system/lib64/liblog.so",
-                                 "/system/lib64/libpackagelistparser.so", "/system/lib64/libselinux.so"})
-            if (!label(path, "system_u:object_r:uke_probe_lib_t:s0")) return false;
+        constexpr auto library = "system_u:object_r:uke_probe_lib_t:s0";
+        if (!label("/system/bin/bootstrap/linker64", library)) return false;
+        DIR* libs = opendir("/system/lib64");
+        if (!libs) return false;
+        while (auto* item = readdir(libs)) {
+            if (item->d_name[0] == '.') continue;
+            auto path = std::string("/system/lib64/") + item->d_name;
+            if (item->d_type != DT_REG || !label(path.c_str(), library)) return false;
+        }
+        closedir(libs);
+        if (services && (!label("/dev/kmsg", "system_u:object_r:uke_probe_log_t:s0") ||
+                         !label("/system/etc/selinux/plat_service_contexts", library))) return false;
+        if (mount("/system", "/system", nullptr, MS_BIND, nullptr) ||
+            mount(nullptr, "/system", nullptr, MS_REMOUNT | MS_BIND | MS_NOSUID | MS_NODEV | MS_RDONLY,
+                  nullptr)) return false;
         for (int code : {54, 40, 50, 52, 61, 62, 63, 64})
             if (!run("/bionic", code)) return false;
         dprintf(2, "PASS refused out-of-order, stale, disconnected and repeated policy requests\n");

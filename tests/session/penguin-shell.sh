@@ -20,6 +20,10 @@ startup=services/java/com/android/server/SystemServer.java
 zygote=core/jni/com_android_internal_os_Zygote.cpp
 first=init/first_stage_init.cpp
 mkdir -p core/init
+mkdir -p selinux/libselinux/src
+for file in init checkAccess; do
+    git --git-dir="$projects/external/selinux.git" show "HEAD:libselinux/src/$file.c" >"selinux/libselinux/src/$file.c"
+done
 git --git-dir="$projects/system/core.git" show "HEAD:$first" >"core/$first"
 git --git-dir="$projects/system/core.git" show HEAD:init/mount_handler.cpp >core/init/mount_handler.cpp
 git --git-dir="$projects/system/core.git" show HEAD:init/init.cpp >core/init/init.cpp
@@ -42,11 +46,14 @@ done
 cmp one/SHA256SUMS two/SHA256SUMS
 if bash "$src/penguin-shell.sh" "$projects" "$tmp/one"; then exit 1; fi
 apply() {
+    git -C selinux apply "$@" --whitespace=error-all "$tmp/one/external-selinux.patch" || return 1
     git -C core apply "$@" --whitespace=error-all "$tmp/one/system-core.patch" || return 1
     git -C base apply "$@" --whitespace=error-all "$tmp/one/frameworks-base.patch" || return 1
     git -C app apply "$@" --whitespace=error-all "$tmp/one/penguin-systemui.patch"
 }
 apply
+grep -Fq 'if (uke_status_view()) return;' selinux/libselinux/src/init.c
+grep -Fq 'if (uke_hosted_service &&' selinux/libselinux/src/checkAccess.c
 cmp core/init/uke-hosted-dev.hpp "$src/android/hosted-dev.hpp"
 cmp core/init/uke-hosted-apex.hpp "$src/android/hosted-apex.hpp"
 cmp core/init/uke-hosted-first.hpp "$src/android/hosted-first.hpp"
@@ -169,6 +176,9 @@ if [[ $# == 3 ]]; then
     echo 'PASS compiled window service manifest and five refused variants'
 fi
 apply -R
+for file in init checkAccess; do
+    git --git-dir="$projects/external/selinux.git" show "HEAD:libselinux/src/$file.c" | cmp - "selinux/libselinux/src/$file.c"
+done
 [[ ! -e core/init/uke-hosted-dev.hpp && ! -e core/init/uke-hosted-dev.LICENSE &&
    ! -e core/init/uke-hosted-apex.hpp && ! -e core/init/uke-hosted-first.hpp &&
    ! -e core/init/uke-hosted-policy.hpp && ! -e core/init/uke-policy-channel.hpp ]]

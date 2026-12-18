@@ -4,8 +4,9 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
-if (( $# != 1 )) && ! [[ "${2:-}" == --vm && ( $# == 6 || ( $# == 9 && "${7:-}" == --bionic ) ) ]]; then
-    echo "Usage: $0 FEDORA_TARGETED_POLICY_35 [--vm IMAGE GEN_INIT_CPIO STATIC_PROBE STATIC_QUERY [--bionic TEST SYSTEM_IMG]]" >&2
+if (( $# != 1 )) && ! [[ "${2:-}" == --vm && ( $# == 6 ||
+        ( "${7:-}" == --bionic && ( $# == 9 || ( $# == 12 && "${10:-}" == --services ) ) ) ) ]]; then
+    echo "Usage: $0 FEDORA_TARGETED_POLICY_35 [--vm IMAGE GEN_INIT_CPIO STATIC_PROBE STATIC_QUERY [--bionic TEST SYSTEM_IMG [--services PROJECTS PATCH]]]" >&2
     exit 2
 fi
 tests=$(cd "$(dirname "$0")" && pwd)
@@ -75,10 +76,10 @@ for subject in init apexd servicemanager; do
     request 0 "$subject" query process 'allowed { }'
     request 0 "$subject" query_exec file 'allowed { }'
     request 0 "$subject" policy security 'allowed { }'
-    if [[ $subject == init ]]; then
-        request 0 init policy file 'allowed { read getattr open }'
+    if [[ $subject == servicemanager ]]; then
+        request 0 "$subject" policy file 'allowed { read getattr map open }'
     else
-        request 0 "$subject" policy file 'allowed { }'
+        request 0 "$subject" policy file 'allowed { read getattr open }'
     fi
     request 0 "$subject" disk blk_file 'allowed { }'
     request 0 "$subject" host process 'allowed { }'
@@ -103,7 +104,11 @@ image=$(realpath -e "$3")
 gen=$(realpath -e "$4")
 cp "$5" "$tmp/init"
 cp "$6" "$tmp/query"
-if (( $# == 9 )); then
+if (( $# == 12 )); then
+    projects=$(realpath -e "${11}")
+    patch=$(realpath -e "${12}")
+fi
+if (( $# >= 9 )); then
     cp "$8" "$tmp/bionic"
     system=$(realpath -e "$9")
 fi
@@ -130,7 +135,7 @@ file /svc/servicemanager init 0755 0 0
 file /svc/unlabelled init 0755 0 0
 file /policy policy 0400 0 0
 EOF
-if (( $# == 9 )); then
+if (( $# >= 9 )); then
     cat >>manifest <<'EOF'
 dir /system 0755 0 0
 dir /system/bin 0755 0 0
@@ -150,6 +155,9 @@ EOF
         esac >>manifest
     done
     sha256sum --strict -c "$tests/hosted-bionic.sha256"
+    if (( $# == 12 )); then
+        bash "$tests/hosted-services.sh" "$projects" "$patch" "$system"
+    fi
 fi
 run_vm() {
     "$compiler" -M true -c 35 -o policy -f /dev/null base.cil "$1" "$tests/hosted-vm.cil"
@@ -163,7 +171,11 @@ run_vm() {
 run_vm "$src/hosted.cil"
 grep -qF 'PASS confined query helper' serial
 grep -qF 'PASS hosted enforcing transitions with NNP and nosuid' serial
-if (( $# == 9 )); then
+if (( $# == 12 )); then
+    grep -qF 'PASS real PenguinOS servicemanager replied to Binder PING_TRANSACTION' serial
+    grep -qF 'OBSERVED real apexd waiting for absent loop-control' serial
+fi
+if (( $# >= 9 )); then
     grep -qF 'PASS PenguinOS Bionic reads enforcing view, classes and service labels' serial
     grep -qF 'PASS mapped Bionic PID 1 received live create and access decisions' serial
     grep -qF 'PASS refused out-of-order, stale, disconnected and repeated policy requests' serial

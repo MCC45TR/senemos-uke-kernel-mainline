@@ -84,8 +84,9 @@ class PolicyQuery final {
     }
     bool confined(const char* domain) {
         return access(domain, security, "security", {}) &&
-               (!strcmp(domain, init) ? access(domain, security, "file", {"read", "open", "getattr"}, true)
-                                      : access(domain, security, "file", {})) &&
+               (!strcmp(domain, "system_u:system_r:uke_android_servicemanager_t:s0")
+                    ? access(domain, security, "file", {"read", "open", "getattr", "map"}, true)
+                    : access(domain, security, "file", {"read", "open", "getattr"}, true)) &&
                access(domain, "system_u:object_r:fixed_disk_device_t:s0", "blk_file", {}) &&
                access(domain, "system_u:system_r:init_t:s0", "process", {}) &&
                access(domain, "system_u:system_r:kernel_t:s0", "process", {}) &&

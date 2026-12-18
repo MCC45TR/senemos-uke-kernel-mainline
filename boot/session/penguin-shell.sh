@@ -24,10 +24,13 @@ ui=packages/apps/PenguinSystemUI
 mkdir -p "frameworks/base/$(dirname "$organizer")" frameworks/base/services/core "$ui"
 mkdir -p "frameworks/base/$(dirname "$startup")" frameworks/base/services/core/java/com/android/server
 mkdir -p frameworks/base/core/jni system/core/init
+mkdir -p external/selinux/libselinux/src
 extract() {
     git --git-dir="$projects/$1.git" show "HEAD:$2" >"$1/$2"
     printf '%s  %s\n' "$3" "$1/$2" | sha256sum --check -
 }
+extract external/selinux libselinux/src/init.c 23041c9d811ec971301214292505d104058253a9c58d2d619aabcb57e56d2c3a
+extract external/selinux libselinux/src/checkAccess.c 32c555877b6ff1e801a5f2c826f87028f06d5f16fdd08476ac12ed9319c7758e
 extract frameworks/base "$shell/Android.bp" 7d99e5e8e783833de204d392917176eed141322d39a805a5c1a63ca9628bb392
 extract frameworks/base "$organizer" 10aed18480393bcbe01be161e447917536360cf53bf57ef9e3d054f7b88b96fb
 extract frameworks/base services/core/Android.bp a283b859cb2d1fa9222f4dca3577c331cb48a09edf72b2764e3922128050afc0
@@ -47,10 +50,53 @@ extract "$ui" AndroidManifest.xml 21dda14cb5099f16b071e0ed54a60fc0b71cb1052fb4af
 extract "$ui" proguard.flags 07eda4f6428c79d15acbe3b940ffa9a1a2a5a219d5ae90cbaf0b32d8a7408873
 
 # Use a temporary index per component so each patch applies at the project root.
-for tree in system/core frameworks/base "$ui"; do
+for tree in external/selinux system/core frameworks/base "$ui"; do
     git -C "$tree" init -q --template=
     git -C "$tree" add -f .
 done
+(
+    cd external/selinux/libselinux
+cat >"$tmp/selinux-hook" <<'EOF'
+#if defined(ANDROID) && !defined(ANDROID_UNIT_TESTING)
+/* Hosted services see only the broker's read-only status and classes. */
+int uke_hosted_service;
+static int uke_status_view(void)
+{
+	struct statfs fs;
+	struct statvfs vfs;
+	const unsigned long flags = ST_RDONLY | ST_NODEV | ST_NOSUID | ST_NOEXEC;
+	char context[128] = {0};
+	if (statfs(SELINUXMNT, &fs) || fs.f_type != TMPFS_MAGIC)
+		return 0;
+	int fd = open("/proc/self/attr/current", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0 || read(fd, context, sizeof(context)-1) <= 0)
+		_exit(125);
+	close(fd);
+	if (!strcmp(context, "system_u:system_r:uke_android_init_t:s0"))
+		return 0;
+	if (strcmp(context, "system_u:system_r:uke_android_servicemanager_t:s0") &&
+	    strcmp(context, "system_u:system_r:uke_android_apexd_t:s0"))
+		_exit(125);
+	if (statvfs(SELINUXMNT, &vfs) || (vfs.f_flag & flags) != flags ||
+	    statfs(SELINUXMNT "/status", &fs) || fs.f_type != SELINUX_MAGIC ||
+	    statvfs(SELINUXMNT "/status", &vfs) || (vfs.f_flag & flags) != flags)
+		_exit(125);
+	set_selinuxmnt(SELINUXMNT);
+	if (security_getenforce() != 1)
+		_exit(125);
+	uke_hosted_service = 1;
+	return 1;
+}
+#endif
+EOF
+sed -i '/^#include <stdint.h>$/a\#include <linux/magic.h>
+/^int has_selinux_config = 0;$/r '"$tmp/selinux-hook"'
+/^\s*init_selinuxmnt();$/i\#ifdef ANDROID\n\tif (uke_status_view()) return;\n#endif
+' src/init.c
+sed -i '/if (selinux_enabled != 1)/i\#if defined(ANDROID) \&\& !defined(ANDROID_UNIT_TESTING)\n\textern int uke_hosted_service;\n\tif (uke_hosted_service \&\& (selinux_enabled != 1 || security_getenforce() != 1 ||\n\t    !string_to_security_class(class) || !string_to_av_perm(string_to_security_class(class), perm))) {\n\t\terrno = EACCES;\n\t\treturn -1;\n\t}\n#endif
+' src/checkAccess.c
+    git -C .. diff --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ >"$tmp/external-selinux.patch"
+)
 (
     cd system/core
     cp "$src/android/hosted-dev.hpp" init/uke-hosted-dev.hpp
@@ -212,5 +258,5 @@ grep -Fqx '+        mSystemServiceManager.startService(new com.android.server.uk
 grep -Fqx '+        "libuke_frames",' penguin-systemui.patch
 grep -Fqx '+            android:name="org.senemos.session.AppPicker"' penguin-systemui.patch
 mkdir -- "$out"
-cp system-core.patch frameworks-base.patch penguin-systemui.patch "$out/"
+cp external-selinux.patch system-core.patch frameworks-base.patch penguin-systemui.patch "$out/"
 (cd "$out" && sha256sum *.patch >SHA256SUMS)
