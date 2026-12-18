@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # This package has its own source set. Never run the top-level kernel SRPM target.
 %global debug_package %{nil}
-%global commit 87787e8e5db4371233e9a933ef3faf4398d7e0d6
+%global commit 7e53e46b6afe693082c9a875998395733a47d44b
 %global upstream https://raw.githubusercontent.com/MCC45TR/senemos-uke-kernel-mainline/%{commit}
 
 Name:           uke-android-session
@@ -52,7 +52,7 @@ sha256sum --strict -c - <<'DIGESTS'
 3261559b7f050f1691b0001544b8497469dea818a3b03136fc5cca0478b595ee  LICENSE
 bb0b5c38f394340be102618ec65396b7bc09b4560f7254f9cf91368e678f341d  frontend.cpp
 acec2874f05e3ab99889fd5908fdc27bd3a45180a6109b77afb570e1e6b467f6  frontend.hpp
-5e175f5524cd5edd3fefc207b5b3d14d915c6ab009c69138b5cf638309083f15  seat.hpp
+a1c76118ee875c030d6c58aa4498829ca3397c92a2650bd641d94be070ffad15  seat.hpp
 f2495d43003aae8596cd83e5bb28fbc072d78b6a944f3db0b35ecce663f3e77a  supervisor.hpp
 3ce6ce0727b0111994389677ee294ce65b195a48ffb0aad9c8468e26a834478a  control.hpp
 acd568f600663e6207a5c91219bd82669776313251a1e3b4a7487b70d80188fb  presentation.hpp
