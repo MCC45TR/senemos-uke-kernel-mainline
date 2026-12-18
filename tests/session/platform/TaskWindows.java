@@ -7,7 +7,12 @@ import android.content.ComponentName;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.os.IBinder;
+import android.os.ParcelFileDescriptor;
 import android.os.UserHandle;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructPollfd;
 import android.view.MotionEvent;
 
 import com.android.wm.shell.ShellTaskOrganizer;
@@ -152,33 +157,58 @@ final class TaskWindows {
         }
     }
 
-    private void run() throws IOException {
+    private static void verifyDisconnect(Window window) throws IOException {
+        try (ParcelFileDescriptor copy = ParcelFileDescriptor.fromFd(window.offer.borrowed())) {
+            StructPollfd state = new StructPollfd();
+            state.fd = copy.getFileDescriptor();
+            // Ignore readable data until the kernel confirms peer closure.
+            check(Os.poll(new StructPollfd[]{state}, 3000) == 1 &&
+                    (state.revents & OsConstants.POLLHUP) != 0);
+            byte[] peek = new byte[1];
+            int queued = 0;
+            while (Os.recvfrom(state.fd, peek, 0, 1, OsConstants.MSG_PEEK, null) > 0) {
+                // A resize issued before lock can be queued behind the last
+                // acknowledgement. No contacts or later acknowledgements.
+                check(window.stream.next(new int[84]) == FrameStream.CONFIGURE);
+                queued++;
+            }
+            System.err.println("Task channel HUP and EOF, queued configurations " + queued);
+        } catch (ErrnoException e) { throw new IOException(e); }
+    }
+
+    private void run(boolean lockWithBothVisible) throws IOException {
         try (Window a = new Window(31, 6); Window b = new Window(32, 7)) {
             source.update(b.info);
             source.update(a.info);
             dispatch();
             System.out.println("PAIR " + a.offer.view + " " + b.offer.view);
-            check(System.in.read() == 'm');
-            b.info.displayId = 8;
-            source.update(b.info);
-            dispatch();
-            check(a.watch.current(31, 6, true) && !b.watch.current(32, 7, true));
-            System.out.println("MOVED");
-            a.tap();
-            source.remove(31);
-            dispatch();
-            check(source.detached());
-            System.out.println("GONE");
+            if (!lockWithBothVisible) {
+                check(System.in.read() == 'm');
+                b.info.displayId = 8;
+                source.update(b.info);
+                dispatch();
+                check(a.watch.current(31, 6, true) && !b.watch.current(32, 7, true));
+                System.out.println("MOVED");
+                a.tap();
+                source.remove(31);
+                dispatch();
+                check(source.detached());
+                System.out.println("GONE");
+            }
             check(FramePeer.pending(fd));
             try {
                 link.receive().close();
                 throw new AssertionError("expected logout");
             } catch (IOException expected) { }
+            if (lockWithBothVisible) {
+                verifyDisconnect(a);
+                verifyDisconnect(b);
+            }
             System.out.println("DONE");
         }
     }
 
-    static void run(int fd) throws IOException {
-        new TaskWindows(fd).run();
+    static void run(int fd, boolean lockWithBothVisible) throws IOException {
+        new TaskWindows(fd).run(lockWithBothVisible);
     }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../../boot/session/frontend.hpp"
+#include "../../boot/session/launcher.hpp"
 #include <QDBusMetaType>
 #include <QDBusVirtualObject>
 #include <QElapsedTimer>
@@ -7,6 +8,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QThread>
+#include <cstdlib>
 #include <iostream>
 #include <poll.h>
 
@@ -24,8 +26,10 @@ struct Login final : QDBusVirtualObject {
     char state = 'g';
     QString introspect(const QString&) const override { return {}; }
     bool handleMessage(const QDBusMessage& msg, const QDBusConnection& bus) override {
-        if (msg.interface() == manager && msg.member() == "GetSessionByPID" &&
-            msg.path() == root && msg.arguments().value(0).toUInt() == uint(getppid())) {
+        if (msg.interface() == manager && msg.member() == "GetSessionByPID" && msg.path() == root) {
+            QDBusReply<uint> caller = bus.interface()->servicePid(msg.service());
+            if (!caller.isValid() || !caller.value() || caller.value() != msg.arguments().value(0).toUInt())
+                return false;
             QDBusObjectPath object(state == 'p' ? root : path);
             return bus.send(msg.createReply(QVariant::fromValue(object)));
         }
@@ -88,7 +92,10 @@ static int server(QDBusConnection bus) {
 }
 
 static void require(bool ok, char step) {
-    if (!ok) qFatal("login1 check failed at %c", step);
+    if (!ok) {
+        std::cerr << "login1 check failed at " << step << std::endl;
+        std::exit(1);
+    }
 }
 
 int main(int argc, char** argv) {
@@ -99,11 +106,17 @@ int main(int argc, char** argv) {
         QCoreApplication app(argc, argv);
         return server(QDBusConnection::sessionBus());
     }
+    const bool launch = argc == 2 && QString(argv[1]) == "--launch";
     QGuiApplication app(argc, argv);
     app.setQuitOnLastWindowClosed(false);
     // Keep the login service separate from KWin so we can also lose the bus.
     QProcess daemon;
-    daemon.start("dbus-daemon", {"--session", "--nofork", "--print-address=1"});
+    QStringList args{"--session", "--nofork", "--print-address=1"};
+    if (launch) {
+        require(access("/run/dbus/system_bus_socket", F_OK) == -1 && errno == ENOENT, 'b');
+        args << "--address=unix:path=/run/dbus/system_bus_socket";
+    }
+    daemon.start("dbus-daemon", args);
     require(daemon.waitForReadyRead(3000), 'B');
     auto address = QString::fromUtf8(daemon.readLine().trimmed());
     require(address.startsWith("unix:"), 'B');
@@ -119,6 +132,136 @@ int main(int argc, char** argv) {
         require(owner.waitForReadyRead(2000) && owner.readLine() == "ready\n", cmd);
     };
     command('-');
+    if (launch) {
+        using namespace control;
+        command('l');
+        try {
+            Launcher denied;
+            auto unused = denied.start(Launcher::Mode::windows);
+            require(false, 'l');
+        } catch (const std::runtime_error&) {}
+        command('g');
+        for (char key : std::string("LSQ")) {
+            Launcher launcher;
+            bool windows = key != 'S';
+            auto mode = windows ? Launcher::Mode::windows : Launcher::Mode::outputs;
+            // Deliberately omit CLOEXEC. Neither this unrelated descriptor
+            // nor the returned guest endpoint may survive in the frontend.
+            int extra[2];
+            require(socketpair(AF_UNIX, SOCK_STREAM, 0, extra) == 0, 'x');
+            frames::Fd sentinel(extra[0]), stray(extra[1]);
+            auto peer = launcher.start(mode);
+            stray.reset();
+            pollfd leaked{sentinel.value, 0, 0};
+            require(poll(&leaked, 1, 1000) == 1 && (leaked.revents & POLLHUP), 'f');
+            require(launcher.running() && privateChannel(peer.value), 'r');
+            try {
+                auto unused = launcher.start(mode);
+                require(false, '2');
+            } catch (const std::logic_error&) {}
+            require(frames::sendPacket(peer.value, message(windows ? Action::windows : Action::mappedOutputs)), 's');
+            if (windows) require(frames::sendPacket(peer.value, message(Action::open, 0, 1)), 'o');
+            auto next = [&](Command& msg, frames::Fd& pipe) {
+                pollfd watch{peer.value, POLLIN, 0};
+                return poll(&watch, 1, 5000) == 1 && frames::receive(peer.value, msg, pipe);
+            };
+            const int count = windows ? 1 : 2;
+            frames::Fd channels[2];
+            int primary = 0;
+            for (int i = 0; i < count; i++) {
+                Command offer;
+                require(next(offer, channels[i]), 'e');
+                if (offer.action == Action::primaryOffer) primary++;
+                require(windows ? offer.action == Action::offer && offer.request == 1 :
+                        offer.action == Action::primaryOffer || offer.action == Action::secondaryOffer, 'm');
+                require(frames::sendPacket(peer.value, message(Action::bound, offer.view, offer.request,
+                        windows ? 37 : 0)), 'a');
+            }
+            require(primary == (windows ? 0 : 1), 'p');
+            for (int i = 0; i < count; i++) {
+                Command start;
+                frames::Fd none;
+                require(next(start, none) && start.action == Action::start, 't');
+            }
+            if (key == 'Q') peer.reset();
+            else command(key);
+            QElapsedTimer timer;
+            timer.start();
+            while (launcher.running() && timer.elapsed() < 4000) {
+                app.processEvents();
+                QThread::msleep(2);
+            }
+            require(!launcher.running(), key);
+            for (int i = 0; i < count; i++) {
+                pollfd state{channels[i].value, 0, 0};
+                require(poll(&state, 1, 2000) == 1 && (state.revents & POLLHUP), key);
+            }
+            launcher.stop();
+        }
+        auto canvas = [&](bool tasks) {
+            Launcher launcher;
+            auto peer = launcher.start(tasks ? Launcher::Mode::windows : Launcher::Mode::outputs);
+            QProcess guest;
+            guest.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+            guest.setChildProcessModifier([fd = peer.value] {
+                if (fcntl(fd, F_SETFD, 0) < 0) _exit(126);
+            });
+            guest.start("/canvas/frames-canvas.sh", {QString::number(peer.value)});
+            require(guest.waitForStarted(3000), 'g');
+            peer.reset();
+            require(guest.write(tasks ? "w" : "o", 1) == 1 && guest.waitForBytesWritten(2000), 'o');
+            auto line = [&] {
+                QElapsedTimer timer;
+                timer.start();
+                while (!guest.canReadLine() && guest.state() != QProcess::NotRunning &&
+                       timer.elapsed() < 16000) {
+                    app.processEvents();
+                    guest.waitForReadyRead(20);
+                }
+                return guest.readLine().trimmed();
+            };
+            QList<QByteArray> live;
+            if (tasks) {
+                auto pair = line().split(' ');
+                require(pair.size() == 3 && pair[0] == "PAIR" && pair[1].toULongLong() &&
+                        pair[2].toULongLong() && pair[1] != pair[2], 'w');
+            } else {
+                auto first = line().split(' '), second = line().split(' ');
+                require(first.size() == 2 && second.size() == 2 &&
+                        ((first[0] == "HOME" && second[0] == "PAINTED") ||
+                         (first[0] == "PAINTED" && second[0] == "HOME")) &&
+                        first[1].toULongLong() && second[1].toULongLong() && first[1] != second[1], 'v');
+                live = {first[1], second[1]};
+            }
+            require(launcher.running(), 'r');
+            command('L');
+            // A per-view HUP may precede the control EOF. Each announced
+            // output can retire once, and no new frame may follow the lock.
+            for (;;) {
+                const auto event = line();
+                if (event == "DONE") break;
+                const auto fields = event.split(' ');
+                require(fields.size() == 2 && fields[0] == "RETIRED" &&
+                        live.removeOne(fields[1]), 'd');
+            }
+            require((guest.state() == QProcess::NotRunning || guest.waitForFinished(5000)) &&
+                    guest.exitStatus() == QProcess::NormalExit && !guest.exitCode(), 'q');
+            app.processEvents();
+            require(!launcher.running(), 'l');
+        };
+        if (!qgetenv("UKE_GUEST_ROOT").isEmpty()) {
+            canvas(false);
+            std::cout << "PASS standalone frontend and ARM64 Canvas on both outputs" << std::endl;
+            canvas(true);
+            std::cout << "PASS standalone frontend and ARM64 task pair locked together" << std::endl;
+        }
+        owner.closeWriteChannel();
+        require(owner.waitForFinished(2000) && owner.exitCode() == 0, 'q');
+        daemon.terminate();
+        require(daemon.waitForFinished(2000), 'd');
+        std::cout << "PASS launched Wayland frontend, FD isolation, windows, two outputs, lock, sleep and disconnect\n";
+        return 0;
+    }
     for (char key : std::string("parlcbxunmwhsd")) {
         command(key);
         Seat seat(bus);

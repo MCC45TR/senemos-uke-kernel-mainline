@@ -2,17 +2,59 @@
 # SPDX-License-Identifier: MIT
 set -Eeuo pipefail
 umask 077
+[[ $# == 0 || ( $# == 2 && $1 == --canvas ) ]] || {
+    echo "Usage: $0 [--canvas CANVAS_ROOT]" >&2
+    exit 2
+}
+canvas=
+if [[ $# == 2 ]]; then
+    canvas=$(realpath -e "$2")
+    [[ -x $canvas/frames-canvas.sh && -x $canvas/qemu-aarch64-static ]]
+fi
 tmp=$(mktemp -d)
 trap 'find "$tmp" -depth -delete' EXIT
 here=$(dirname "$0")
 src="$here/../../boot/session"
 "$(pkg-config --variable=libexecdir Qt6Core)/moc" "$src/seat.hpp" -o "$tmp/seat.cpp"
 flags=(-fPIC -Wall -Wextra -Werror -std=c++20 -O2)
-c++ "${flags[@]}" -fsyntax-only "$src/frontend.cpp" $(pkg-config --cflags Qt6DBus Qt6Gui)
+qt_flags=$(pkg-config --cflags --libs Qt6DBus Qt6Gui)
+read -ra qt <<<"$qt_flags"
+c++ "${flags[@]}" "$src/frontend.cpp" "$tmp/seat.cpp" \
+    -o "$tmp/frontend" "${qt[@]}"
 c++ "${flags[@]}" "$here/seat-live.cpp" "$tmp/seat.cpp" \
-    -o "$tmp/client" $(pkg-config --cflags --libs Qt6DBus Qt6Gui)
+    -o "$tmp/client" "${qt[@]}"
 timeout -k 2 25 env -i PATH=/usr/bin:/bin HOME="$tmp" XDG_RUNTIME_DIR="$tmp" \
     XDG_SESSION_TYPE=wayland UKE_SEAT_FIXTURE=private dbus-run-session -- kwin_wayland \
     --virtual --no-lockscreen --width 960 --height 600 --output-count 2 --no-kactivities \
     --no-global-shortcuts --socket uke-seat --exit-with-session "$tmp/client" 2>&1 | tee "$tmp/log"
 grep -qF 'PASS login1 snapshots' "$tmp/log"
+# Exercise the actual fixed executable and bus paths inside an isolated
+# mount namespace. Never register a fixture on the machine's system bus.
+tmp=$(realpath -e "$tmp")
+cat >"$tmp/launch" <<'EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+work=$XDG_RUNTIME_DIR
+bindings=()
+if [[ -n $UKE_GUEST_ROOT ]]; then
+    for item in frames-canvas.sh app abi system apex generated qemu-aarch64-static; do
+        bindings+=(--ro-bind "$(realpath -e "$UKE_GUEST_ROOT/$item")" "/canvas/$item")
+    done
+fi
+exec bwrap --die-with-parent --unshare-user --unshare-ipc --unshare-net \
+    --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
+    --proc /proc --dev /dev --tmpfs /run --dir /run/dbus \
+    --tmpfs /usr/libexec --ro-bind "$work/frontend" /usr/libexec/uke-android-session \
+    "${bindings[@]}" --bind "$work" "$work" --chdir "$work" -- "$work/client" --launch
+EOF
+chmod 700 "$tmp/launch"
+timeout -k 2 55 env -i PATH=/usr/bin:/bin HOME="$tmp" XDG_RUNTIME_DIR="$tmp" UKE_GUEST_ROOT="$canvas" \
+    XDG_SESSION_TYPE=wayland UKE_SEAT_FIXTURE=private dbus-run-session -- kwin_wayland \
+    --virtual --no-lockscreen --width 960 --height 600 --output-count 2 --no-kactivities \
+    --no-global-shortcuts --socket uke-seat --exit-with-session "$tmp/launch" 2>&1 | tee "$tmp/launch.log"
+grep -qF 'PASS launched Wayland frontend' "$tmp/launch.log"
+if [[ -n $canvas ]]; then
+    grep -qF 'PASS standalone frontend and ARM64 Canvas on both outputs' "$tmp/launch.log"
+    [[ $(grep -cF 'Task channel HUP and EOF' "$tmp/launch.log") == 2 ]]
+    grep -qF 'PASS standalone frontend and ARM64 task pair locked together' "$tmp/launch.log"
+fi

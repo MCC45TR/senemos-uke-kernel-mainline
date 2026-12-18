@@ -121,9 +121,9 @@ public final class CanvasPeer {
             WindowPeer.run();
             return;
         }
-        if (mode == 't') {
+        if (mode == 't' || mode == 'w') {
             TaskPeer.run();
-            TaskWindows.run(fd);
+            TaskWindows.run(fd, mode == 'w');
             return;
         }
         check(mode == 'o');

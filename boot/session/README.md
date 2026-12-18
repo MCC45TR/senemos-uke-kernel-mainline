@@ -48,6 +48,29 @@ bash tests/session/binder-vm.sh "$GEN_INIT_CPIO" build/session/binder-vm "$X86_K
 
 ### Session ownership
 
+For a local Qt 6 session owner, use `uke::session::Launcher` from
+`launcher.hpp` on the application's main thread. Link Qt Core and
+DBus and generate the meta-object code for `seat.hpp`. Start after
+the chosen ROM and an authorized endpoint receiver are ready. Keep
+the launcher alive and the event loop running for the entire session.
+
+```cpp
+uke::session::Launcher presentation;
+auto endpoint = presentation.start(uke::session::Launcher::Mode::windows);
+```
+
+Use `Mode::outputs` for a login session. Both forms require a local
+unlocked Wayland login, a named Wayland display and the installed
+`/usr/libexec/uke-android-session`. The owner creates an anonymous
+socket pair and launches the fixed executable without a shell. It
+retains a local shutdown handle and returns the Android endpoint in
+an owning file descriptor. Transfer a duplicate of `endpoint.value`
+only to the authorized ROM owner, then call `endpoint.reset()`.
+Call `presentation.stop()` if the transfer fails or the profile is
+revoked. A stopped launcher cannot be reused. `running()` reports
+process state only. The host must still authenticate the ROM, enforce
+one active profile, arrange the namespace and deliver the endpoint.
+
 The Fedora frontend accepts one of two invocations from the trusted
 session owner. Start it directly inside the authenticated user's local
 Wayland login, with the private connected Unix seqpacket endpoint on
@@ -68,8 +91,13 @@ guest privileges and stopping its producers independently.
 This executable is one part of the session. It does not select a ROM,
 start a compositor or create a display manager entry. For the isolated
 PC check use `tests/session/seat-live.sh` with Qt 6 Gui and D-Bus
-development files, dbus-daemon, dbus-run-session and KWin Wayland.
-It uses a private login1 fixture and two virtual outputs.
+development files, dbus-daemon, dbus-run-session, Bubblewrap and KWin
+Wayland. A private login1 fixture and mount namespace supply the
+system bus and executable paths. The test runs the frontend as a
+separate process. With the graphics fixture prepared below, use
+`bash tests/session/seat-live.sh --canvas "$NEW_GRAPHICS_DIR"`
+to connect an independent ARM64 ART process and check both output
+and window modes on lock. Task placement and login events are simulated.
 
 After authenticating an unlocked seat and its Android profile, create a
 private Unix `SOCK_SEQPACKET | SOCK_CLOEXEC` socket pair per session. Hand
