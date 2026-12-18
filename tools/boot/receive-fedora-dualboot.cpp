@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // PC only. Receive one Zstandard frame of offline e2image -ra data,
-// or rehearse an offline restore of the verified raw backup.
+// or measure and rehearse an offline restore of the verified raw backup.
 // The expected length and digest must come from an independent measurement.
 #include <algorithm>
 #include <array>
@@ -63,16 +63,20 @@ ssize_t input(void* buffer, std::size_t length) {
     return got;
 }
 
+bool zero_block(const unsigned char* data) {
+    static constexpr std::array<unsigned char, block> empty{};
+    return std::memcmp(data, empty.data(), block) == 0;
+}
+
 struct SparseFile {
     int fd;
     std::uint64_t limit, stored = 0, offset = 0, next_check = 0;
 
     void append(const unsigned char* data, std::size_t size) {
-        static constexpr std::array<unsigned char, block> empty{};
         require(size % block == 0, "Partial final block");
         std::size_t start = 0;
         for (std::size_t i = 0; i <= size; i += block) {
-            if (i < size && std::memcmp(data + i, empty.data(), block)) continue;
+            if (i < size && !zero_block(data + i)) continue;
             if (start < i) {
                 require(i - start <= limit - stored, "Nonzero data exceeds the backup budget");
                 if (stored >= next_check) {
@@ -94,9 +98,8 @@ struct SparseFile {
 };
 
 #ifdef UKE_FEDORA_TLS
-// Write the entire logical image to a new regular file. No reflinks or
-// copy_file_range, no mounting, no writes to an existing file or device.
-void restore(SparseFile& image, const char* path, std::uint64_t bytes) {
+template<class Inspect>
+void with_backup(const char* path, std::uint64_t bytes, Inspect inspect) {
     const int handle = open(path, O_PATH | O_NOFOLLOW | O_CLOEXEC);
     struct stat before{}, after{};
     require(handle >= 0 && fstat(handle, &before) == 0 && S_ISREG(before.st_mode) &&
@@ -105,6 +108,17 @@ void restore(SparseFile& image, const char* path, std::uint64_t bytes) {
     const auto source = "/proc/self/fd/" + std::to_string(handle);
     const int fd = open(source.c_str(), O_RDONLY | O_CLOEXEC);
     require(fd >= 0 && flock(fd, LOCK_SH | LOCK_NB) == 0, "Backup unavailable or locked");
+    inspect(fd);
+    require(lstat(path, &after) == 0 && after.st_dev == before.st_dev && after.st_ino == before.st_ino &&
+            after.st_size == before.st_size && after.st_ctim.tv_sec == before.st_ctim.tv_sec &&
+            after.st_ctim.tv_nsec == before.st_ctim.tv_nsec, "Backup changed during inspection");
+    close(fd);
+    close(handle);
+}
+
+// Write the entire logical image to a new regular file. No reflinks or
+// copy_file_range, no mounting, no writes to an existing file or device.
+void restore(SparseFile& image, int fd, std::uint64_t bytes) {
     auto raw = std::make_unique<unsigned char[]>(batch);
     while (image.offset < bytes) {
         const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(batch, bytes - image.offset));
@@ -113,11 +127,6 @@ void restore(SparseFile& image, const char* path, std::uint64_t bytes) {
         require(n == static_cast<ssize_t>(size), "Incomplete restore input");
         image.append(raw.get(), size);
     }
-    require(lstat(path, &after) == 0 && after.st_dev == before.st_dev && after.st_ino == before.st_ino &&
-            after.st_size == before.st_size && after.st_ctim.tv_sec == before.st_ctim.tv_sec &&
-            after.st_ctim.tv_nsec == before.st_ctim.tv_nsec, "Backup changed during restore");
-    close(fd);
-    close(handle);
 }
 
 // Check the anonymous destination before publication. Give e2fsck only
@@ -170,7 +179,7 @@ void receive(SparseFile& image, std::uint64_t bytes) {
     require(image.offset == bytes, "Wrong expanded length");
 }
 
-std::string readback(int fd, std::uint64_t bytes) {
+std::string readback(int fd, std::uint64_t bytes, std::uint64_t* nonzero = nullptr) {
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash(EVP_MD_CTX_new(), EVP_MD_CTX_free);
     require(hash && EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) == 1, "SHA-256 unavailable");
     auto raw = std::make_unique<unsigned char[]>(batch);
@@ -179,6 +188,10 @@ std::string readback(int fd, std::uint64_t bytes) {
         const auto got = pread(fd, raw.get(), size, static_cast<off_t>(offset));
         if (got < 0 && errno == EINTR) continue;
         require(got == static_cast<ssize_t>(size), "Incomplete backup readback");
+        if (nonzero) {
+            for (std::size_t i = 0; i < size; i += block)
+                if (!zero_block(raw.get() + i)) *nonzero += block;
+        }
         if (!offset) {
             const auto* sb = raw.get() + 1024;
             const auto word = [sb](std::size_t at) {
@@ -219,6 +232,24 @@ int main(int argc, char** argv) try {
         return 0;
     }
     const char* pairing = nullptr;
+    if (argc > 1 && std::string_view(argv[1]) == "--measure-gpt") {
+        require(argc == 6, "Usage: --measure-gpt CAPTURE CAPTURE_SHA256 BACKUP BACKUP_SHA256");
+        require(geteuid() != 0, "Use an unprivileged account");
+        bytes = uke::transfer::backup_request(argv[2], argv[3]).bytes;
+        expected = argv[5];
+        require(bytes && bytes <= 512 * gib && bytes % block == 0 && expected.size() == 64 &&
+                expected.find_first_not_of("0123456789abcdef") == std::string::npos,
+                "Invalid measurement length or digest");
+        // Never infer the transfer budget from compressed or shared extents.
+        std::uint64_t nonzero = 0;
+        with_backup(argv[4], bytes, [&](int fd) {
+            require(readback(fd, bytes, &nonzero) == expected, "Backup SHA-256 mismatch");
+            check_restore("/proc/self/fd/" + std::to_string(fd));
+        });
+        std::cout << "userdata_bytes=" << bytes << "\nrestore_nonzero_bytes=" << nonzero
+                  << "\nreserve_bytes=" << 8 * gib << '\n';
+        return 0;
+    }
     if (argc > 1 && std::string_view(argv[1]) == "--restore-gpt") {
         require(argc == 8, "Usage: --restore-gpt CAPTURE CAPTURE_SHA256 BACKUP BACKUP_SHA256 "
                            "MAX_NONZERO_BYTES PRIVATE_DIRECTORY");
@@ -270,7 +301,7 @@ int main(int argc, char** argv) try {
         require(expected.size() == 64 && expected.find_first_not_of("0123456789abcdef") ==
                 std::string::npos, "Invalid first-pass digest");
     }
-    if (backup) restore(image, backup, bytes);
+    if (backup) with_backup(backup, bytes, [&](int source) { restore(image, source, bytes); });
     else
 #endif
         receive(image, bytes);

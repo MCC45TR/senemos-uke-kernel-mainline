@@ -174,6 +174,16 @@ mkdir recovery
 backup=out/fedora.ext4
 identity=$(stat -c '%d:%i:%s:%y:%z' "$backup")
 restore_pin=$(digest reference)
+measure(){
+    ./receive --measure-gpt "$@" </dev/null >measurement 2>reason
+}
+refuse_measure(){
+    local message=$1
+    shift
+    if measure "$@";then exit 1;fi
+    grep -Fq "$message" reason || { cat reason >&2;exit 1; }
+    [[ ! -s measurement && -z $(find recovery -mindepth 1 -print -quit) ]]
+}
 restore(){
     ./receive --restore-gpt "$@" recovery </dev/null >report 2>reason
 }
@@ -185,14 +195,20 @@ refuse_restore(){
     [[ -z $(find recovery -mindepth 1 -print -quit) ]]
 }
 args=(original.pkt "$approved" "$backup" "$restore_pin" "$limit")
+refuse_measure 'GPT capture digest mismatch' another.pkt "$approved" "$backup" "$restore_pin"
+refuse_measure 'sealed backup' larger.pkt "$(digest larger.pkt)" "$backup" "$restore_pin"
+refuse_measure 'Invalid measurement' original.pkt "$approved" "$backup" bad
+refuse_measure 'SHA-256 mismatch' original.pkt "$approved" "$backup" "$pin"
 refuse_restore 'GPT capture digest mismatch' another.pkt "$approved" "$backup" "$restore_pin" "$limit"
 refuse_restore 'sealed backup' larger.pkt "$(digest larger.pkt)" "$backup" "$restore_pin" "$limit"
 ln -s "$backup" symlink
+refuse_measure 'sealed backup' original.pkt "$approved" symlink "$restore_pin"
 refuse_restore 'sealed backup' original.pkt "$approved" symlink "$restore_pin" "$limit"
 refuse_restore 'backup budget' original.pkt "$approved" "$backup" "$restore_pin" 4096
 refuse_restore 'SHA-256 mismatch' original.pkt "$approved" "$backup" "$pin" "$limit"
 (
     flock -xn 8
+    refuse_measure 'locked' "${args[@]:0:4}"
     refuse_restore 'locked' "${args[@]}"
 ) 8<"$backup"
 # Corrupt the root directory inode while retaining a valid superblock
@@ -201,9 +217,17 @@ cp "$backup" damaged
 chmod 0600 damaged
 debugfs -w -R 'clri <2>' damaged 2>/dev/null
 chmod 0400 damaged
+refuse_measure 'read-only e2fsck' original.pkt "$approved" damaged "$(digest damaged)"
 refuse_restore 'read-only e2fsck' original.pkt "$approved" damaged "$(digest damaged)" "$limit"
+measure "${args[@]:0:4}" || { cat reason >&2;exit 1; }
+exact=$(sed -n 's/^restore_nonzero_bytes=//p' measurement)
+[[ $exact =~ ^[1-9][0-9]+$ ]] && (( exact>4096 && exact<limit && exact%4096==0 )) || exit 1
+cmp measurement <(printf 'userdata_bytes=%s\nrestore_nonzero_bytes=%s\nreserve_bytes=8589934592\n' "$bytes" "$exact")
+refuse_restore 'backup budget' "${args[@]:0:4}" "$((exact-4096))"
+args[4]=$exact
 restore "${args[@]}" || { cat reason >&2;exit 1; }
-grep -Fq "Verified offline restore bytes=$bytes " report
+grep -Fxq "Verified offline restore bytes=$bytes nonzero=$exact" report
+echo 'PASS measured backup matches the exact restore budget and one block less fails'
 image=recovery/restored.ext4
 [[ $(stat -c %a "$image") == 400 && ! $image -ef $backup ]]
 cmp reference "$image"

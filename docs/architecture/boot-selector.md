@@ -196,6 +196,21 @@ space for the nonzero blocks, filesystem overhead and the 8 GiB
 recovery reserve. Use a separate physical disk for an independent
 backup. A second file on the same disk only tests the procedure.
 
+Measure the restore space on a sealed file before choosing a destination.
+The PC reads the full logical image, checks its SHA-256 and runs a
+read-only ext4 check. The command needs no tablet or output directory.
+
+```sh
+./receive-fedora-dualboot --measure-gpt "$CAPTURE" "$CAPTURE_SHA256" \
+    "$PRIVATE_BACKUP/fedora.ext4" "$BACKUP_SHA256"
+```
+
+On success, use `restore_nonzero_bytes` for `MAX_NONZERO_BYTES` when
+restoring this exact file. It counts every 4 KiB block containing
+data. Allow additional space for `reserve_bytes`, filesystem overhead
+and concurrent work. The measurement alone does not verify a second
+copy or the tablet's current partition layout.
+
 ```sh
 mkdir -m 0700 "$RESTORE_DIR"
 ./receive-fedora-dualboot --restore-gpt "$CAPTURE" "$CAPTURE_SHA256" \
