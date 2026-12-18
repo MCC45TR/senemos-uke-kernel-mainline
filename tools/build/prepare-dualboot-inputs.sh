@@ -201,6 +201,11 @@ controllers=uke-fastrpc-controllers-738.tar.xz
 old_controllers=
 if grep -Fq "$controllers" "inputs/$spec";then
     old_controllers=b4910aaf7d82f077babe311a0a1ea60b537f588af28f2acf4ef4fc7a01e4fe7b
+    # Original 7.3.8-38 Dev has its own Source653. Keep its controller
+    # payload paired with the original spec when replaying this baseline.
+    if [[ $(sha256sum <"inputs/$spec" |cut -d' ' -f1) == 21058592a09428d029e0d1eb5deb05176b34324d4a442769b568e023a2b639f6 ]];then
+        old_controllers=2db2c640671357e5cfd0997d7d81749dbf0724d1ed5757259b3e0ad8f9185f9f
+    fi
     old_mapper=7fe7f456c0c8f917a746bc7cfe59c60cd02282e5638135a7cc15e8853f2eb126
     [[ $(grep -Fc "$old_controllers" "inputs/$spec") == 2 ]]
     cp "$base/SOURCES/$controllers" inputs/
