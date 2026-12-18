@@ -18,9 +18,11 @@ shell=libs/WindowManager/Shell
 owner=$shell/uke
 organizer=$shell/src/com/android/wm/shell/ShellTaskOrganizer.java
 startup=services/java/com/android/server/SystemServer.java
+zygote=core/jni/com_android_internal_os_Zygote.cpp
 ui=packages/apps/PenguinSystemUI
 mkdir -p "frameworks/base/$(dirname "$organizer")" frameworks/base/services/core "$ui"
 mkdir -p "frameworks/base/$(dirname "$startup")" frameworks/base/services/core/java/com/android/server
+mkdir -p frameworks/base/core/jni
 extract() {
     git --git-dir="$projects/$1.git" show "HEAD:$2" >"$1/$2"
     printf '%s  %s\n' "$3" "$1/$2" | sha256sum --check -
@@ -29,6 +31,7 @@ extract frameworks/base "$shell/Android.bp" 7d99e5e8e783833de204d392917176eed141
 extract frameworks/base "$organizer" 10aed18480393bcbe01be161e447917536360cf53bf57ef9e3d054f7b88b96fb
 extract frameworks/base services/core/Android.bp a283b859cb2d1fa9222f4dca3577c331cb48a09edf72b2764e3922128050afc0
 extract frameworks/base "$startup" 412c480358054a185e293910184727794bfc8329f845de89087aca70cb5cac98
+extract frameworks/base "$zygote" 898a5d23b60a7dbcaea24c2230b9588cc85ec561fe9b760ad9b5b15ebf60f4b8
 extract frameworks/base services/core/java/com/android/server/SystemService.java 727df5d1e18c683aeb9fa75f9e8d4e06b1c4ea45d2bce7c0f196905a985e13d2
 extract frameworks/base services/core/java/com/android/server/SystemServiceManager.java bf646abde0f9e5aad77c9317c034e25a509ab05c4a6fa0b9974b26690e0a0416
 grep -Fqx '    srcs: ["java/**/*.java"],' frameworks/base/services/core/Android.bp
@@ -43,6 +46,13 @@ for tree in frameworks/base "$ui"; do
 done
 (
     cd frameworks/base
+    cp "$src/android/zygote-server.hpp" core/jni/uke-zygote-server.hpp
+    git add -N -f core/jni/uke-zygote-server.hpp
+    sed -i '/^#include "com_android_internal_os_Zygote.h"$/a\#include "uke-zygote-server.hpp"
+        /^      gSystemServerPid = pid;$/,/^  }$/ {
+            /^  }$/i\      (void)::uke::session::reportSystemServer(pid);
+        }
+    ' "$zygote"
     sed -i '/^    name: "WindowManager-Shell",$/,/^}/ {
         /^    srcs: \[$/a\        ":uke_hosted_shell_sources",
     }' "$shell/Android.bp"
@@ -97,6 +107,8 @@ EOF
     git diff --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ >"$tmp/penguin-systemui.patch"
 )
 grep -Fqx '+        ":uke_hosted_shell_sources",' frameworks-base.patch
+grep -Fqx '+      (void)::uke::session::reportSystemServer(pid);' frameworks-base.patch
+grep -Fqx '+#include "uke-zygote-server.hpp"' frameworks-base.patch
 grep -Fqx '+            org.senemos.session.WindowService.registered(this);' frameworks-base.patch
 grep -Fqx '+        org.senemos.session.WindowService.unregistered(this);' frameworks-base.patch
 grep -Fqx '+        mSystemServiceManager.startService(new com.android.server.uke.HostedWindowManager(context, user -> context.createContextAsUser(user, 0)));' frameworks-base.patch

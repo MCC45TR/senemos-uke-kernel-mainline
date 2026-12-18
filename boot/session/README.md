@@ -189,12 +189,16 @@ git -C "$ANDROID_BUILD_TOP/packages/apps/PenguinSystemUI" apply --check "$NEW_PA
 ```
 
 Use absolute paths. Repeat the two Git commands without `--check` to
-apply. The generator verifies nine input file digests and refuses to
+apply. The generator verifies ten input file digests and refuses to
 replace an existing destination. Recheck the platform APIs and both
 build targets before updating the digests. The Shell patch adds the
 adapter to the production source group and tracks registration of the
-existing organizer. SystemServer registers HostedWindowManager with
-LocalServices. Startup opens no channel and starts no display worker.
+existing organizer. The hosted framework patch also modifies the parent
+branch of nativeForkSystemServer in libandroid_runtime. It attempts one
+nonblocking registration after the existing child death check. Failure
+leaves Android startup intact and window authorization unavailable.
+SystemServer registers HostedWindowManager with LocalServices. No
+display worker starts at boot.
 The app patch keeps the existing JNI library and adds the frame library,
 internal app picker, private bound service, English and Turkish titles
 and optimizer rules to PenguinSystemUI.
@@ -223,13 +227,17 @@ must remain outside the guest PID namespace.
    read-only at `/dev/uke-host/windows`.
    Limit guest access to system_server using the enclosing directory
    and enforcing policy. Keep the host runtime directory private.
-2. Call `signal.pinServer(serverPidfd)` once after the trusted process
-   supervisor identifies system_server and its credentials have settled.
-   The caller can close its descriptor after the call. Require success.
-   PIDFD_GET_INFO checks the mapped credentials of the live process
-   leader. The supervisor must still establish the process role and ROM
-   provenance independently. Restarting the runtime requires a fresh
-   signal, private mounts and process pin.
+2. Before starting hosted PenguinOS, call `signal.prepareZygote()` once.
+   Require a nonempty result and bind just that socket read-only at
+   `/dev/uke-host/zygote`. Keep the directory and host mount under
+   supervisor control. Enforcing policy must allow only the primary
+   Zygote to connect to this socket and transfer the child pidfd. File
+   ownership alone cannot distinguish other guest root services.
+   Retain a trusted pidfd for the guest init from namespace creation.
+   After independently observing Android boot completion, call
+   `signal.pinFromZygote(initPidfd)` once. Unmount the registration
+   socket regardless of the result. Discard the runtime on failure.
+   Never retry against another process or fall back to a PID lookup.
 3. After Android boot, call `launch.arm(androidUser, report)` on the
    same GUI thread. Use the selected Android user number, independent of
    the Linux UID. A false return means setup failed. Otherwise keep the
@@ -249,6 +257,37 @@ must remain outside the guest PID namespace.
    and the exit of the pinned server, even with other socket copies open.
    Discard the launch after teardown. A new launch for the same runtime
    uses the existing signal and pin but requires new permission.
+
+The registration packet is the four bytes `UKZ1` and one SCM_RIGHTS
+pidfd. The guest checks that the listener maps to root outside its PID
+namespace. Fedora identifies the sender with SO_PEERPIDFD and checks the
+init, Zygote and child relationship using PIDFD_GET_INFO in its own PID
+namespace. The child may still have root credentials at send time.
+At acceptance it must be a live process leader with the mapped Android
+system UID and GID. This registration never conveys display authority.
+ROM authentication, trusted init creation, guest policy and the boot
+completion signal are responsibilities of the supervisor.
+
+For a different provider that obtains an independently authenticated
+system_server pidfd, use `signal.pinServer(serverPidfd)` without calling
+`prepareZygote()`. Require success before launch. The caller may close
+its original descriptor. Restarting either runtime requires a fresh
+signal, private mounts and process pin.
+
+On a PC with subordinate IDs and Qt 6 Widgets and D-Bus development
+files, run `bash tests/session/zygote.sh` as a regular user. To include
+the ARM64 Bionic sender, build the test with the Android NDK and supply
+the prepared graphics fixture described below.
+
+```sh
+"$ANDROID_ARM64_CXX" -std=c++20 -O2 -fPIE -pie -nostdlib++ \
+    tests/session/zygote-android.cpp -o "$WORK/zygote-android"
+bash tests/session/zygote.sh "$QEMU_AARCH64_STATIC" "$NEW_GRAPHICS_DIR" "$WORK/zygote-android"
+```
+
+Use an API 31 or newer compiler target for pidfd_open. The test uses
+an isolated PID 1 and a test parent and child. It does not start the
+Android framework or validate the device policy.
 
 At boot completion the hosted system service watches the guest-root-owned
 request inode for CLOSE_WRITE. It ignores preexisting file contents.

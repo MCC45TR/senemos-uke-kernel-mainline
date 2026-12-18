@@ -38,16 +38,18 @@ struct MappedSystem {
                uid != uid_t(-1) && gid != gid_t(-1);
     }
 
-    bool matches(int fd) const {
+    bool matches(int fd, pidfd_info* identity = nullptr) const {
         constexpr auto fields = PIDFD_INFO_PID | PIDFD_INFO_CREDS;
         pidfd_info info{};
         info.mask = fields;
         pollfd state{fd, POLLIN, 0};
-        return valid() && fd >= 0 && !ioctl(fd, PIDFD_GET_INFO, &info) &&
+        const bool ok = valid() && fd >= 0 && !ioctl(fd, PIDFD_GET_INFO, &info) &&
                (info.mask & fields) == fields && info.pid && info.pid == info.tgid &&
                info.ruid == uid && info.euid == uid && info.suid == uid && info.fsuid == uid &&
                info.rgid == gid && info.egid == gid && info.sgid == gid && info.fsgid == gid &&
                poll(&state, 1, 0) == 0;
+        if (ok && identity) *identity = info;
+        return ok;
     }
 };
 
@@ -57,6 +59,8 @@ class WindowSignal final : public QObject {
     const QString rom;
     const MappedSystem system;
     frames::Fd server;
+    frames::Fd registration;
+    bool hosted = false;
     QPointer<QObject> owner;
     QTemporaryDir directory;
     dev_t device{};
@@ -82,10 +86,64 @@ public:
     }
     QString path() const { return directory.filePath("request"); }
 
+    // Bind ONLY this socket into the selected guest before starting init.
+    // The guest root maps to this login. Only the primary Zygote may connect.
+    QString prepareZygote() {
+        if (thread() != QThread::currentThread() || hosted || server.value >= 0 ||
+                system.uid == getuid() || system.gid == getgid()) return {};
+        hosted = true;
+        const auto path = directory.filePath("zygote");
+        const auto name = QFile::encodeName(path);
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        if (size_t(name.size()) >= sizeof(address.sun_path)) return {};
+        memcpy(address.sun_path, name.constData(), name.size() + 1);
+        frames::Fd listener(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+        if (listener.value < 0 ||
+                bind(listener.value, reinterpret_cast<sockaddr*>(&address), sizeof(address)) ||
+                chmod(address.sun_path, 0600) || listen(listener.value, 1)) return {};
+        registration.reset(std::exchange(listener.value, -1));
+        return path;
+    }
+
+    // Consume once after independent boot completion, when the child has
+    // dropped root. The init pin comes from the namespace creator. Neither
+    // the window connection nor a guest PID number is an identity source.
+    bool pinFromZygote(int initPidfd) {
+        if (thread() != QThread::currentThread() || registration.value < 0) return false;
+        frames::Fd channel(accept4(registration.value, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
+        registration.reset();
+        if (!QFile::remove(directory.filePath("zygote")) || channel.value < 0) return false;
+        const MappedSystem root{getuid(), getgid()};
+        ucred peer{};
+        socklen_t size = sizeof(peer);
+        if (getsockopt(channel.value, SOL_SOCKET, SO_PEERCRED, &peer, &size) ||
+                size != sizeof(peer) || peer.uid != root.uid || peer.gid != root.gid ||
+                peer.pid <= 0) return false;
+        int fd = -1;
+        size = sizeof(fd);
+        if (getsockopt(channel.value, SOL_SOCKET, SO_PEERPIDFD, &fd, &size)) return false;
+        frames::Fd parent(fd), child;
+        struct Record {
+            uint32_t magic;
+            bool valid() const { return magic == 0x315a4b55; } // UKZ1
+            bool descriptor() const { return true; }
+        } record{};
+        pidfd_info init{}, zygote{}, target{};
+        if (size != sizeof(fd) || !frames::receive(channel.value, record, child) ||
+                !root.matches(initPidfd, &init) || !root.matches(parent.value, &zygote) ||
+                !system.matches(child.value, &target) || zygote.pid != uint32_t(peer.pid) ||
+                zygote.ppid != init.pid || target.ppid != zygote.pid) return false;
+        pollfd live[]{{initPidfd, POLLIN, 0}, {parent.value, POLLIN, 0}, {child.value, POLLIN, 0}};
+        if (poll(live, 3, 0) != 0) return false;
+        server.reset(std::exchange(child.value, -1));
+        return true;
+    }
+
     // Called once by the trusted supervisor, independently of the peer.
     // A restarted Android runtime must use a fresh mount and identity.
     bool pinServer(int pidfd) {
-        if (thread() != QThread::currentThread() || server.value >= 0) return false;
+        if (thread() != QThread::currentThread() || hosted || server.value >= 0) return false;
         frames::Fd pin(fcntl(pidfd, F_DUPFD_CLOEXEC, 3));
         if (!system.matches(pin.value)) return false;
         server.reset(std::exchange(pin.value, -1));

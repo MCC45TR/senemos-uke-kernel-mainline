@@ -17,6 +17,9 @@ shell=libs/WindowManager/Shell
 ui=packages/apps/PenguinSystemUI
 organizer=$shell/src/com/android/wm/shell/ShellTaskOrganizer.java
 startup=services/java/com/android/server/SystemServer.java
+zygote=core/jni/com_android_internal_os_Zygote.cpp
+mkdir -p base/core/jni
+git --git-dir="$projects/frameworks/base.git" show "HEAD:$zygote" >"base/$zygote"
 mkdir -p "base/$(dirname "$startup")"
 git --git-dir="$projects/frameworks/base.git" show "HEAD:$startup" >"base/$startup"
 mkdir -p "base/$(dirname "$organizer")" app
@@ -36,6 +39,11 @@ apply() {
     git -C app apply "$@" --whitespace=error-all "$tmp/one/penguin-systemui.patch"
 }
 apply
+cmp base/core/jni/uke-zygote-server.hpp "$src/android/zygote-server.hpp"
+[[ $(grep -Fc '::uke::session::reportSystemServer(pid);' "base/$zygote") == 1 ]]
+sed -n '/^      gSystemServerPid = pid;$/,/^  }$/p' "base/$zygote" >parent
+grep -Fqx '      if (waitpid(pid, &status, WNOHANG) == pid) {' parent
+tail -2 parent | grep -Fqx '      (void)::uke::session::reportSystemServer(pid);'
 if apply --check 2>/dev/null; then exit 1; fi
 owner=base/$shell/uke
 "$fmt" -l "base/$shell/Android.bp" "$owner/Android.bp" app/Android.bp >format.log
