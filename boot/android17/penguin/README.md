@@ -452,6 +452,21 @@ with getvar, then exits. It never requests a reboot or sends an image.
 An early boot failure may require physical intervention. A successful
 observation does not establish a safe installation layout.
 
+After Fedora has moved to a separate `linux` partition, keep the original
+Android geometry JSON. Append the approved Android and Fedora recovery
+plan and its previously recorded SHA-256 to the observer command.
+
+```bash
+bash "$observer" --fedora "$SSH_HELPER" "$GEOMETRY" "$SPLIT_PLAN" "$PLAN_SHA256"
+```
+
+Use the same two additional arguments for `--wait` and for both
+`android17-penguin-ram-observe.sh` calls, after the receipt path. The
+observer checks the original userdata allocation, the split partition
+numbers, offsets, sizes and identities, and the registered super identity.
+Only the plan digest is added to the private return receipt. The check
+does not authorize a partition change or validate filesystem contents.
+
 ### Diskless Senemos startup test
 
 Use a separate private build directory on a filesystem supporting reflinks.

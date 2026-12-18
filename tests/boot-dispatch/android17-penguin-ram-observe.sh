@@ -4,8 +4,8 @@
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
-[[ $# == 5 && ( $1 == --before || $1 == --after ) ]] || {
-    echo "Usage: $0 --before|--after SSH_HELPER GEOMETRY TAG_FILE RECEIPT" >&2;exit 2
+[[ ( $# == 5 || $# == 7 ) && ( $1 == --before || $1 == --after ) ]] || {
+    echo "Usage: $0 --before|--after SSH_HELPER GEOMETRY TAG_FILE RECEIPT [SPLIT_PLAN PLAN_SHA256]" >&2;exit 2
 }
 here=$(dirname "$(realpath -e "$0")")
 helper=$(realpath -e "$2")
@@ -16,7 +16,7 @@ if [[ $1 == --before ]];then
 else
     [[ -f $5 && ! -L $5 ]]
 fi
-device=$(bash "$here/android17-penguin-usb.sh" --fedora "$helper" "$3")
+device=$(bash "$here/android17-penguin-usb.sh" --fedora "$helper" "$3" "${@:6}")
 state=$(timeout 30 bash "$helper" "bash -s -- $tag" <<'FEDORA'
 set -Eeuo pipefail
 export LC_ALL=C
@@ -65,11 +65,11 @@ jq -cn --arg release "$release" --arg slot "$slot" --arg image "$digest" --arg b
       header:4,os_version:"17.0.0",patch_month:"2026-08",console_bytes:2097152}'
 FEDORA
 ) || { echo 'Cannot establish Fedora image, pstore or journal prerequisites' >&2;exit 1; }
-snapshot=$(jq -ce --argjson d "$device" --arg tag "$tag" '
+snapshot=$(jq -ce --argjson d "$device" --arg tag "$tag" --arg plan "${7:-}" '
     select(.kernel==$d.kernel and .slot==$d.slot and $d.geometry=="matched" and
         all(.installed_image,.unit,.boot; test("^[a-f0-9]{64}$")) and
         .header==4 and .console_bytes==2097152) |
-    .+{root:$d.root,tag:$tag}' <<<"$state")
+    .+{root:$d.root,tag:$tag} | if $plan=="" then . else .+{split_plan_sha256:$plan} end' <<<"$state")
 if [[ $1 == --before ]];then
     (set -C; printf '%s\n' "$snapshot" >"$5")
     echo 'PASS installed v4 image, ramoops layout and current system journal access'
