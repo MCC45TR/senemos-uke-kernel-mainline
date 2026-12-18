@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C
+gapps=0
+if [[ ${1:-} == --penguin-gapps ]]; then gapps=1; shift; fi
+[[ $# == 8 && $EUID != 0 && $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$ &&
+   $4 =~ ^[a-f0-9]{64}$ ]] || {
+    echo "Usage: $0 [--penguin-gapps] ROM_ID PAIRED_DIRECTORY LAYOUT LAYOUT_SHA256 SENEMOS_OUTPUT GEN_INIT_CPIO ARM64_TEST_INIT ARM64_SYSROOT" >&2
+    exit 2
+}
+qemu=$(command -v "${QEMU_SYSTEM_AARCH64:-qemu-system-aarch64}")
+kernel=$(realpath -e "$5")
+gen=$(realpath -e "$6")
+src=$(realpath -e "$2")
+sysroot=$(realpath -e "$8")
+work=$(mktemp -d "$src/../.rom-guest.XXXXXXXX")
+trap 'find "$work" -depth -delete' EXIT
+printf '%s' "$1" > "$work/id"
+printf '%s' "$4" > "$work/pin"
+cp "$3" "$work/layout"
+cp "$7" "$work/init"
+(cd "$kernel" && sha256sum --quiet --strict -c SHA256SUMS)
+cd "$work"
+echo "$4  layout" | sha256sum --quiet --strict -c -
+release=$(cat "$kernel/kernel.release")
+[[ $release =~ ^[0-9A-Za-z.+_-]+$ ]]
+tar --strip-components=6 -xf "$kernel/modules.tar.zst" "lib/modules/$release/kernel/drivers/md/"{dm-mod,dm-bufio,dm-verity}.ko
+tar --strip-components=6 -xf "$kernel/modules.tar.zst" "lib/modules/$release/kernel/"{fs/netfs/netfs,fs/9p/9p,net/9p/9pnet,net/9p/9pnet_virtio}.ko
+cp -L "$sysroot"/usr/lib/ld-linux-aarch64.so.1 "$sysroot"/usr/lib64/{libcrypto.so.4,libz.so.1,libstdc++.so.6,libm.so.6,libc.so.6,libgcc_s.so.1} .
+"$gen" - >initrd <<'CPIO'
+dir /lib 0755 0 0
+dir /lib64 0755 0 0
+file /lib/ld-linux-aarch64.so.1 ld-linux-aarch64.so.1 0555 0 0
+file /lib64/libcrypto.so.4 libcrypto.so.4 0555 0 0
+file /lib64/libz.so.1 libz.so.1 0555 0 0
+file /lib64/libstdc++.so.6 libstdc++.so.6 0555 0 0
+file /lib64/libm.so.6 libm.so.6 0555 0 0
+file /lib64/libc.so.6 libc.so.6 0555 0 0
+file /lib64/libgcc_s.so.1 libgcc_s.so.1 0555 0 0
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+file /init init 0755 0 0
+file /layout layout 0400 0 0
+file /id id 0400 0 0
+file /pin pin 0400 0 0
+file /netfs.ko netfs.ko 0400 0 0
+file /9pnet.ko 9pnet.ko 0400 0 0
+file /9pnet_virtio.ko 9pnet_virtio.ko 0400 0 0
+file /9p.ko 9p.ko 0400 0 0
+file /dm-mod.ko dm-mod.ko 0400 0 0
+file /dm-bufio.ko dm-bufio.ko 0400 0 0
+file /dm-verity.ko dm-verity.ko 0400 0 0
+CPIO
+mkdir -p images/ramdisk
+for name in system.img system_ext.img product.img vendor.img odm.img ramdisk/init; do
+    [[ -f $src/$name && ! -L $src/$name ]]
+    cp --reflink=always -- "$src/$name" "images/$name"
+done
+run() {
+    timeout -k 3 120 "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1024M -accel tcg \
+        -nodefaults -no-reboot -nic none -display none -monitor none -serial stdio \
+        -kernel "$kernel/Image" -initrd initrd -append "console=ttyAMA0 rdinit=/init quiet uke.rom=fixture uke.gapps=$gapps panic=-1" \
+        -fsdev local,id=rom,path=images,readonly=on,security_model=none -device virtio-9p-device,fsdev=rom,mount_tag=paired 2>&1 | tee "$1"
+}
+run good
+grep -qF 'PASS pinned release and both Android init digests' good
+grep -qF 'PASS detached root, ARM64 init read and all mappings retired' good
+[[ $(grep -cF 'dm-verity read-only Android 17' good) == 5 ]]
+if ((gapps)); then [[ $(grep -cF 'PASS verified read' good) == 5 ]]; fi
+# Change only this disposable reflink. The release pin stays untouched.
+printf '\000\000' | dd of=images/odm.img bs=1 seek=1080 conv=notrunc status=none
+run bad
+grep -qF 'FAIL Android root open verified Android filesystem' bad
+grep -Ei 'verity.*(corrupt|mismatch)' bad >/dev/null
+if grep -qF 'PASS detached root' bad; then exit 1; fi
+echo 'PASS modified ODM refused before root delivery'
+printf '\000' | dd of=images/ramdisk/init bs=1 seek=0 conv=notrunc status=none
+run changed
+grep -qF 'FAIL Android root Android release digest mismatch' changed
+if grep -qF 'PASS pinned release' changed; then exit 1; fi
+echo 'PASS changed init refused before mapping'

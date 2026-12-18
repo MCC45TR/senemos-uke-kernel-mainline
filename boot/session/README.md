@@ -3,6 +3,75 @@
 These source interfaces belong to the Fedora session path. They are
 not included in the native Android first stage or in the kernel RPM.
 
+## Selecting a verified Android 17 root
+
+Use `rom-layout.sh` on a trusted Linux build PC with avbtool, GNU awk
+and reflink support. It consumes one paired set of five raw ext4 images
+with SHA-256 AVB trees. Obtain a SHA-256 sums file and its independent
+pin from the authorized build. The sums file uses the exact output
+format of `sha256sum` for these paths, in order.
+
+```text
+system.img
+system_ext.img
+product.img
+vendor.img
+odm.img
+ramdisk/init
+system/bin/init
+```
+
+The build operator reviews the layout and authorizes its SHA-256 digest
+and ROM ID together through the host release policy. Never take the
+approval digest from the image directory, a desktop application or the
+guest. An image's own AVB footer can be unsigned. The independently
+authenticated layout supplies the root hashes used at runtime.
+
+```bash
+bash boot/session/rom-layout.sh "$ID" "$PAIR" "$SUMS" "$SUMS_PIN" > "$WORK/layout"
+sha256sum "$WORK/layout"
+c++ -std=c++20 -O2 -Wall -Wextra -Werror tests/session/rom-selection.cpp \
+  -lcrypto -o "$WORK/select"
+"$WORK/select" "$ID" "$PAIR" "$WORK/layout" "$APPROVED_LAYOUT_SHA256"
+```
+
+In the trusted Fedora broker, open the selected release directory once.
+Construct `uke::session::rom::Source` from `rom-source.hpp` with its
+directory FD, authorized ROM ID, approved digest and layout bytes.
+Use `source.id()` for the window signal. The source pins all five files
+and retains the verified first-stage bytes. Keep release files immutable
+and serialize transitions with the data owner. Stage a new release in a
+separate directory and stop the previous runtime before switching.
+
+Call `source.root(scratch)` only in a dedicated privileged broker with
+private mount propagation and a fresh empty root-owned 0700 directory
+on a trusted path. The broker needs procfs, devtmpfs, loop control,
+device mapper, dm-verity and ext4. It returns a detached read-only
+recursive mount FD after checking the second init through dm-verity.
+Only verified reads are exposed. A later integrity error must end the
+session. Discard the namespace and all descriptors on failure. Keep
+raw devices, image FDs and broker privileges outside the Android guest.
+
+This interface covers root selection. It cannot establish the hosted
+init contract, compatible service policy, profile ownership or rollback
+eligibility. Require these separately before executing any code. A
+native image can be used for offline inspection only.
+
+For a diskless ARM64 test, use the Senemos output with signed dm-verity
+and 9p modules, the matching Fedora ARM64 sysroot with libcrypto.so.4,
+an ARM64 C++ compiler configured for that sysroot, and QEMU with virtio
+9p support. The test exports only disposable read-only copies. It uses
+the selected kernel and never executes the ROM. Omit `--penguin-gapps`
+for other profiles.
+
+```bash
+"$ARM64_CXX" -std=c++20 -O2 -Wall -Wextra -Werror tests/session/rom-vm.cpp \
+  -lcrypto -o "$WORK/rom-vm"
+bash tests/session/rom-vm.sh --penguin-gapps "$ID" "$PAIR" "$WORK/layout" \
+  "$APPROVED_LAYOUT_SHA256" "$SENEMOS_OUTPUT" "$GEN_INIT_CPIO" \
+  "$WORK/rom-vm" "$ARM64_SYSROOT"
+```
+
 ## Binder devices
 
 Call `uke::session::setup_binder` once from the session's PID 1 with a
