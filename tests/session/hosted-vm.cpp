@@ -4,6 +4,9 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <grp.h>
+#include <linux/sched.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
@@ -15,6 +18,7 @@
 #include <unistd.h>
 #include "../../boot/session/policy-query.hpp"
 #include "../../boot/session/policy-launch.hpp"
+#include "../../boot/session/policy-view.hpp"
 
 static bool matches(const char* path, const char* expected) {
     char buffer[256]{};
@@ -41,12 +45,54 @@ static int child(const char* path, const char* arg) {
     return 15;
 }
 
+static bool mapChild(pid_t pid, const char* name) {
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/%s", pid, name);
+    constexpr char value[] = "0 1000 1\n1 100000 65535\n";
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    bool ok = write(fd, value, strlen(value)) == ssize_t(strlen(value));
+    close(fd);
+    return ok;
+}
+
 static bool run(const char* path, int expected) {
-    pid_t pid = fork();
+    bool bionic = !strcmp(path, "/bionic");
+    int gate[2]{};
+    clone_args args{};
+    args.flags = CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID;
+    args.exit_signal = SIGCHLD;
+    if (bionic && pipe2(gate, O_CLOEXEC)) return false;
+    pid_t pid = bionic ? syscall(SYS_clone3, &args, sizeof(args)) : fork();
     if (!pid) {
+        if (bionic) {
+            close(gate[1]);
+            char start{};
+            if (read(gate[0], &start, 1) != 1 || start != 'G' || getpid() != 1 ||
+                setgroups(0, nullptr) || setresgid(0, 0, 0) || setresuid(0, 0, 0)) {
+                dprintf(2, "login namespace failed errno=%d\n", errno);
+                _exit(20);
+            }
+            if (mount(nullptr, "/", nullptr, MS_PRIVATE | MS_REC, nullptr) ||
+                !uke::session::hosted::mountPolicyView("/sys")) {
+                dprintf(2, "policy view failed errno=%d\n", errno);
+                _exit(18);
+            }
+            if (expected == 52 && umount2("/sys/fs/selinux/mls", MNT_DETACH)) _exit(23);
+            if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(9);
+            const char* mode = expected == 52 ? "incomplete" : expected == 50 ? "gate" : "read";
+            execl(path, path, mode, nullptr);
+            _exit(19);
+        }
         if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(9);
         execl("/entry", "/entry", path, nullptr);
         _exit(10);
+    }
+    if (bionic && pid > 0) {
+        close(gate[0]);
+        if (!mapChild(pid, "uid_map") || !mapChild(pid, "gid_map") || write(gate[1], "G", 1) != 1)
+            dprintf(2, "map child failed errno=%d\n", errno);
+        close(gate[1]);
     }
     int status{};
     if (pid < 0 || waitpid(pid, &status, 0) != pid) return false;
@@ -92,6 +138,22 @@ static bool test() {
         return false;
     }
     dprintf(2, "PASS confined query helper and refused unlabelled helper\n");
+    if (!access("/bionic", F_OK)) {
+        if (!label("/bionic", "system_u:object_r:uke_probe_exec_t:s0") ||
+            !label("/system/bin/apexd", "system_u:object_r:uke_android_apexd_exec_t:s0") ||
+            !label("/system/bin/servicemanager", "system_u:object_r:uke_android_servicemanager_exec_t:s0"))
+            return false;
+        for (const char* path : {"/system/bin/bootstrap/linker64", "/system/lib64/libc.so",
+                                 "/system/lib64/libm.so", "/system/lib64/libdl.so",
+                                 "/system/lib64/libdl_android.so", "/system/lib64/libc++.so",
+                                 "/system/lib64/libpcre2.so", "/system/lib64/liblog.so",
+                                 "/system/lib64/libpackagelistparser.so", "/system/lib64/libselinux.so"})
+            if (!label(path, "system_u:object_r:uke_probe_lib_t:s0")) return false;
+        if (!run("/bionic", 40) || !run("/bionic", 50) || !run("/bionic", 52)) return false;
+        dprintf(2, "PASS mapped PID 1 refuses incomplete policy view\n");
+        dprintf(2, "PASS hosted gate still requires live create and access decisions\n");
+        dprintf(2, "PASS PenguinOS Bionic reads enforcing view, classes and service labels\n");
+    }
     return run("/svc/apexd", 21) && run("/svc/servicemanager", 22) &&
            run("/svc/unlabelled", 13) && matches("/sys/fs/selinux/enforce", "1");
 }

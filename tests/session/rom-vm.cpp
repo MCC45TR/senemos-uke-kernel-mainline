@@ -219,7 +219,7 @@ static void isolate(frames::Fd tree, bool diagnostic, bool bootstrap, Probe prob
             frames::Fd input(open("/init-apex", O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
             check(input.value >= 0 && fcntl(input.value, F_DUPFD, 47) == 47, "mount probe");
         }
-        rom::enterRoot(root, "/android");
+        rom::detail::enterRoot(root, "/android", false);
         if (probe != Probe::None) {
             check(!close_range(3, 46, 0) && !close_range(52, ~0U, 0), "close probe descriptors");
             char program[] = "/init-apex", mode[] = "--uke-hosted";

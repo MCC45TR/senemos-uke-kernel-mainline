@@ -66,7 +66,7 @@ class PolicyQuery final {
         return read(fd.value, reply, sizeof(reply) - 1);
     }
     bool access(const char* from, const char* to, const char* type,
-                std::initializer_list<const char*> permissions) {
+                std::initializer_list<const char*> permissions, bool exact = false) {
         char reply[256]{};
         unsigned allowed{}, decided{}, auditAllow{}, auditDeny{}, seq{}, flags{};
         int consumed{};
@@ -76,14 +76,18 @@ class PolicyQuery final {
             consumed != n || flags || !seq || (sequence && seq != sequence)) return false;
         sequence = seq;
         if (!permissions.size()) return !allowed;
+        unsigned mask{};
         for (auto permission : permissions) {
             unsigned bit = index(type, permission);
-            if (!bit || bit > 32 || !(allowed & decided & (1u << (bit - 1)))) return false;
+            if (!bit || bit > 32) return false;
+            mask |= 1u << (bit - 1);
         }
-        return true;
+        return (allowed & decided & mask) == mask && (!exact || allowed == mask);
     }
     bool confined(const char* domain) {
-        return access(domain, security, "security", {}) && access(domain, security, "file", {}) &&
+        return access(domain, security, "security", {}) &&
+               (!strcmp(domain, init) ? access(domain, security, "file", {"read", "open", "getattr"}, true)
+                                      : access(domain, security, "file", {})) &&
                access(domain, "system_u:object_r:fixed_disk_device_t:s0", "blk_file", {}) &&
                access(domain, "system_u:system_r:init_t:s0", "process", {}) &&
                access(domain, "system_u:system_r:kernel_t:s0", "process", {}) &&

@@ -4,6 +4,7 @@
 #include "binder.hpp"
 #include "boot-files.hpp"
 #include "policy-launch.hpp"
+#include "policy-view.hpp"
 #include "rom-source.hpp"
 #include <grp.h>
 #include <linux/sched.h>
@@ -133,7 +134,8 @@ public:
 // The staging path is created by the trusted broker before cloning.
 // Clone only the guest subtree. Android switches mount namespaces during
 // APEX setup, so even the namespace root must contain no broker paths.
-inline void enterRoot(int tree, const std::string& staging) {
+namespace detail {
+inline void enterRoot(int tree, const std::string& staging, bool hostedPolicy) {
     if (getpid() != 1 || getuid() || geteuid() || getgid() || getegid() ||
             staging.size() < 2 || staging.front() != '/' || tree < 0)
         throw std::invalid_argument("expected isolated Android PID 1");
@@ -168,6 +170,8 @@ inline void enterRoot(int tree, const std::string& staging) {
         detail::checked(!move_mount(copy.value, "", AT_FDCWD, target.c_str(), MOVE_MOUNT_F_EMPTY_PATH),
                         "attach standard character device");
     }
+    if (hostedPolicy)
+        detail::checked(hosted::mountPolicyView(root + "/sys"), "attach read-only SELinux view");
     frames::Fd isolated(open_tree(AT_FDCWD, root.c_str(), OPEN_TREE_CLOEXEC |
                                   OPEN_TREE_NAMESPACE | AT_RECURSIVE | AT_SYMLINK_NOFOLLOW));
     detail::checked(isolated.value >= 0 && !setns(isolated.value, CLONE_NEWNS) &&
@@ -185,6 +189,12 @@ inline void enterRoot(int tree, const std::string& staging) {
         detail::checked(!lstat(path, &info) && S_ISDIR(info.st_mode) &&
                         !mount("tmpfs", path, "tmpfs", flags, "size=1m,mode=0755"),
                         "prepare Android temporary resources");
+}
+
+} // namespace detail
+
+inline void enterRoot(int tree, const std::string& staging) {
+    detail::enterRoot(tree, staging, true);
 }
 
 // Last step in trusted PID 1 before exec with an explicit environment.

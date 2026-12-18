@@ -405,8 +405,18 @@ transitions and entrypoint permissions for apexd and servicemanager.
 The checks include the restrictions imposed by no-new-privileges and
 nosuid. The hosted branch never loads policy or changes enforcement.
 Missing policy query support or a refused transition stops startup with
-status 125. The host check does not provide the guest libselinux interface.
+status 125. The host check does not answer guest transaction requests.
 Keep the runtime disabled until an enforcing host integration is available.
+
+`rom::enterRoot` creates a read-only tmpfs over the guest's empty
+`/sys`. Under `/sys/fs/selinux` it attaches individual read-only clones
+of `enforce`, `status`, `mls`, `deny_unknown` and the class directory.
+These mounts are nosuid, nodev and noexec. The SELinux setup process
+checks the view before setting libselinux's mount path for that exec.
+It can read enforcement and resolve classes. The view excludes the
+host control files and both read-write query nodes. Never expose the
+host selinuxfs root. Live create and access decisions still require a
+separate guest transport and checks after subsequent execs.
 
 The single-session Fedora profile pins init to
 `system_u:system_r:uke_android_init_t:s0` and requires the dedicated
@@ -427,7 +437,7 @@ Keep Android domains separate from the helper and retain the checks
 inside init, since policy can change after preflight.
 
 The fragment supplies no production launcher transition, file labelling,
-device access or guest query transport. The helper is a development
+device access or guest transaction transport. The helper is a development
 input and is absent from the session RPM. Do not install the fragment
 or relabel the original Android filesystem.
 
@@ -447,6 +457,24 @@ aarch64-linux-gnu-g++ -std=c++20 -O2 -static tests/session/hosted-vm.cpp -o "$WO
 aarch64-linux-gnu-g++ -std=c++20 -O2 -static boot/session/policy-query.cpp -o "$WORK/query"
 bash tests/session/hosted-fedora.sh "$FEDORA_POLICY" --vm \
   "$KERNEL/Image" "$GEN_INIT_CPIO" "$WORK/probe" "$WORK/query"
+```
+
+For the Bionic variant use the generated headers from `init-apex.sh`
+above and the matching raw PenguinOS GApps system image. The test
+extracts and verifies the pinned files with debugfs and SHA-256.
+It runs a mapped PID 1 with the Android bootstrap linker, reads the
+labels of two service files in RAM and checks refusal of an incomplete
+view and missing query transport. The fixture uses the linker's default
+library search path. It never executes the service files.
+
+```sh
+"$ANDROID_CXX" -std=c++20 -O2 -fno-exceptions -fno-rtti -static-libstdc++ \
+  -Wl,--dynamic-linker=/system/bin/bootstrap/linker64 \
+  -I"$WORK/mount-source/core/init" tests/session/hosted-bionic.cpp \
+  "$ANDROID_SELINUX_SO" -o "$WORK/bionic-policy"
+bash tests/session/hosted-fedora.sh "$FEDORA_POLICY" --vm \
+  "$KERNEL/Image" "$GEN_INIT_CPIO" "$WORK/probe" "$WORK/query" \
+  --bionic "$WORK/bionic-policy" "$PAIR/system.img"
 ```
 
 Use the offline policy checker on the development PC. Supply the binary

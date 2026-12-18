@@ -4,8 +4,8 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
-if (( $# != 1 )) && ! [[ $# == 6 && $2 == --vm ]]; then
-    echo "Usage: $0 FEDORA_TARGETED_POLICY_35 [--vm IMAGE GEN_INIT_CPIO STATIC_PROBE STATIC_QUERY]" >&2
+if (( $# != 1 )) && ! [[ "${2:-}" == --vm && ( $# == 6 || ( $# == 9 && "${7:-}" == --bionic ) ) ]]; then
+    echo "Usage: $0 FEDORA_TARGETED_POLICY_35 [--vm IMAGE GEN_INIT_CPIO STATIC_PROBE STATIC_QUERY [--bionic TEST SYSTEM_IMG]]" >&2
     exit 2
 fi
 tests=$(cd "$(dirname "$0")" && pwd)
@@ -75,7 +75,11 @@ for subject in init apexd servicemanager; do
     request 0 "$subject" query process 'allowed { }'
     request 0 "$subject" query_exec file 'allowed { }'
     request 0 "$subject" policy security 'allowed { }'
-    request 0 "$subject" policy file 'allowed { }'
+    if [[ $subject == init ]]; then
+        request 0 init policy file 'allowed { read getattr open }'
+    else
+        request 0 "$subject" policy file 'allowed { }'
+    fi
     request 0 "$subject" disk blk_file 'allowed { }'
     request 0 "$subject" host process 'allowed { }'
     request 0 "$subject" kernel process 'allowed { }'
@@ -99,6 +103,10 @@ image=$(realpath -e "$3")
 gen=$(realpath -e "$4")
 cp "$5" "$tmp/init"
 cp "$6" "$tmp/query"
+if (( $# == 9 )); then
+    cp "$8" "$tmp/bionic"
+    system=$(realpath -e "$9")
+fi
 qemu=$(realpath -e "$(command -v "${QEMU_SYSTEM_AARCH64:-qemu-system-aarch64}")")
 compiler=$(realpath -e "$(command -v "${SECILC:-secilc}")")
 sed '/uke_android_init_t uke_android_servicemanager_t (process2/s/nnp_transition nosuid_transition/nnp_transition/' \
@@ -122,6 +130,27 @@ file /svc/servicemanager init 0755 0 0
 file /svc/unlabelled init 0755 0 0
 file /policy policy 0400 0 0
 EOF
+if (( $# == 9 )); then
+    cat >>manifest <<'EOF'
+dir /system 0755 0 0
+dir /system/bin 0755 0 0
+dir /system/bin/bootstrap 0755 0 0
+dir /system/lib64 0755 0 0
+file /bionic bionic 0755 0 0
+EOF
+    for file in bin/apexd bin/servicemanager bin/bootstrap/linker64 \
+                lib64/bootstrap/{libc,libm,libdl,libdl_android}.so \
+                lib64/{libc++,libselinux,liblog,libpcre2,libpackagelistparser}.so; do
+        name=${file##*/}
+        debugfs -R "dump /system/$file $name" "$system"
+        case $file in
+            bin/bootstrap/*) echo "file /system/$file $name 0755 0 0" ;;
+            bin/*) echo "file /system/$file $name 0755 0 2000" ;;
+            *) echo "file /system/lib64/$name $name 0644 0 0" ;;
+        esac >>manifest
+    done
+    sha256sum --strict -c "$tests/hosted-bionic.sha256"
+fi
 run_vm() {
     "$compiler" -M true -c 35 -o policy -f /dev/null base.cil "$1" "$tests/hosted-vm.cil"
     "$gen" manifest >initrd
@@ -134,6 +163,11 @@ run_vm() {
 run_vm "$src/hosted.cil"
 grep -qF 'PASS confined query helper' serial
 grep -qF 'PASS hosted enforcing transitions with NNP and nosuid' serial
+if (( $# == 9 )); then
+    grep -qF 'PASS PenguinOS Bionic reads enforcing view, classes and service labels' serial
+    grep -qF 'PASS mapped PID 1 refuses incomplete policy view' serial
+    grep -qF 'PASS hosted gate still requires live create and access decisions' serial
+fi
 run_vm denied.cil
 grep -qF 'REFUSED hosted kernel policy before service exec' serial
 if grep -Fq 'exec /svc/' serial; then exit 1; fi
