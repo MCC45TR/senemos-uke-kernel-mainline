@@ -184,6 +184,29 @@ the running root classifier or establish backup recoverability.
 Verify an independent restore and the separate Android storage,
 boot state, signed boot chain and recovery before any device change.
 
+### Prepare an empty Android metadata image for offline testing
+
+On an unprivileged x86_64 Linux PC, provide the Uke partition geometry
+and PenguinOS prelink directory with their reviewed SHA-256 digests.
+The prelink digest covers its SHA256SUMS file. Use f2fs-tools with
+dry-run support, GNU coreutils, util-linux and jq.
+
+```sh
+tools/boot/prepare-android-metadata.sh "$GEOMETRY" "$GEOMETRY_SHA256" \
+  "$PRELINK" "$PRELINK_SHA256" "$NEW_DIRECTORY"
+(cd "$NEW_DIRECTORY" && sha256sum --strict -c SHA256SUMS)
+tests/boot-dispatch/android-metadata.sh "$FIXTURE_DISPATCHER" \
+  "$GEOMETRY" "$GEOMETRY_SHA256" "$PRELINK" "$PRELINK_SHA256"
+```
+
+The tool creates a fresh 64 MiB F2FS filesystem in a regular file,
+checks both superblocks and the clean checkpoint, then publishes
+`metadata.img`, `metadata.json` and their checksums. The image has a
+fresh filesystem identity and contains no previous Android keys.
+Use a disposable copy in an offline boot test. Replacing a device's
+metadata can permanently prevent access to encrypted Android data.
+This command performs no migration or device writes.
+
 ### Export a private Linux partition image on the PC
 
 Use the Fedora builder's host `android-sparse` codec with the `compare`
