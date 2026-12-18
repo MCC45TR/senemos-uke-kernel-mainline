@@ -4,10 +4,12 @@ set -Eeuo pipefail
 umask 077
 export LC_ALL=C
 gapps=0
+second=0
+if [[ ${1:-} == --second-stage ]]; then second=1; shift; fi
 if [[ ${1:-} == --penguin-gapps ]]; then gapps=1; shift; fi
 [[ $# == 8 && $EUID != 0 && $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$ &&
    $4 =~ ^[a-f0-9]{64}$ ]] || {
-    echo "Usage: $0 [--penguin-gapps] ROM_ID PAIRED_DIRECTORY LAYOUT LAYOUT_SHA256 SENEMOS_OUTPUT GEN_INIT_CPIO ARM64_TEST_INIT ARM64_SYSROOT" >&2
+    echo "Usage: $0 [--second-stage] [--penguin-gapps] ROM_ID PAIRED_DIRECTORY LAYOUT LAYOUT_SHA256 SENEMOS_OUTPUT GEN_INIT_CPIO ARM64_TEST_INIT ARM64_SYSROOT" >&2
     exit 2
 }
 qemu=$(command -v "${QEMU_SYSTEM_AARCH64:-qemu-system-aarch64}")
@@ -63,10 +65,17 @@ done
 run() {
     timeout -k 3 120 "$qemu" -machine virt,gic-version=3 -cpu max -smp 2 -m 1024M -accel tcg \
         -nodefaults -no-reboot -nic none -display none -monitor none -serial stdio \
-        -kernel "$kernel/Image" -initrd initrd -append "console=ttyAMA0 rdinit=/init quiet uke.rom=fixture uke.gapps=$gapps panic=-1" \
+        -kernel "$kernel/Image" -initrd initrd -append "console=ttyAMA0 rdinit=/init quiet uke.rom=fixture uke.second=$second uke.gapps=$gapps panic=-1" \
         -fsdev local,id=rom,path=images,readonly=on,security_model=none -device virtio-9p-device,fsdev=rom,mount_tag=paired 2>&1 | tee "$1"
 }
 run good
+grep -qF 'PASS isolated Android PID 1, mapped files, private Binder and hidden host paths' good
+if ((second)); then
+    grep -qF 'OBSERVED Android second stage, property socket and early-init actions' good
+else
+    grep -qF 'PASS four private boot mounts survived namespace switch, descriptors closed' good
+    if grep -qF 'Android | ' good; then exit 1; fi
+fi
 grep -qF 'PASS pinned release and both Android init digests' good
 grep -qF 'PASS detached root, ARM64 init read and all mappings retired' good
 [[ $(grep -cF 'dm-verity read-only Android 17' good) == 5 ]]

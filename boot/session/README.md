@@ -52,16 +52,35 @@ Only verified reads are exposed. A later integrity error must end the
 session. Discard the namespace and all descriptors on failure. Keep
 raw devices, image FDs and broker privileges outside the Android guest.
 
-This interface covers root selection. It cannot establish the hosted
-init contract, compatible service policy, profile ownership or rollback
-eligibility. Require these separately before executing any code. A
-native image can be used for offline inspection only.
+Use `rom-guest.hpp` in a dedicated single-threaded broker. Pass the
+detached tree, the login's allocated user and group ranges and a trusted
+bootstrap callback to `Guest::start`. Guest ID zero maps to the login.
+Provision exclusive subordinate ranges large enough for every Android
+profile. Keep the guest object alive and monitor its pidfd. A successful
+return confirms the mapping handshake only. Call `stop()` to terminate
+and reap the namespace before releasing the profile.
+
+In the bootstrap child prepare the four boot files described below before
+calling `rom::enterRoot(tree, staging)`. Supply a fresh empty 0700 directory
+on a trusted broker path. The kernel must support recursive mount ID
+mapping and `OPEN_TREE_NAMESPACE`. The new namespace is rooted at the
+Android tree, including after Android changes mount namespaces. It has
+private Binder devices, a PID-only read-only procfs and temporary staging
+mounts. The hosted mount watcher reads `/proc/self/mounts`.
+
+Call `rom::sealForExec(true)` immediately before exec with an explicit
+environment. It replaces standard streams with the guest null device and
+retains only the four prepared descriptors. Any error must terminate the
+child. Require the hosted init contract, compatible service policy,
+profile ownership and rollback eligibility separately before execution.
+Keep standalone ROMs out of Fedora sessions.
 
 For a diskless ARM64 test, use the Senemos output with signed dm-verity
 and 9p modules, the matching Fedora ARM64 sysroot with libcrypto.so.4,
 an ARM64 C++ compiler configured for that sysroot, and QEMU with virtio
 9p support. The test exports only disposable read-only copies. It uses
-the selected kernel and never executes the ROM. Omit `--penguin-gapps`
+the selected kernel. By default it exercises the root switch with four
+temporary endpoints without executing the ROM. Omit `--penguin-gapps`
 for other profiles.
 
 ```bash
@@ -71,6 +90,15 @@ bash tests/session/rom-vm.sh --penguin-gapps "$ID" "$PAIR" "$WORK/layout" \
   "$APPROVED_LAYOUT_SHA256" "$SENEMOS_OUTPUT" "$GEN_INIT_CPIO" \
   "$WORK/rom-vm" "$ARM64_SYSROOT"
 ```
+
+For a trusted standalone PenguinOS test image only, insert
+`--second-stage` before the other options. This diagnostic runs the
+verified second init directly as PID 1 inside the diskless VM. It skips
+first-stage and SELinux setup, aliases the private mount list for the
+standalone binary and collects a bounded log through a private FIFO.
+It checks for property socket creation and early-init actions. Later
+service failure or guest shutdown may follow those markers. This test
+cannot certify boot completion, policy enforcement or a usable desktop.
 
 ## Binder devices
 
@@ -259,7 +287,7 @@ git -C "$ANDROID_BUILD_TOP/packages/apps/PenguinSystemUI" apply --check "$NEW_PA
 ```
 
 Use absolute paths. Repeat the three Git commands without `--check` to
-apply. The generator verifies eleven input file digests and refuses to
+apply. The generator verifies twelve input file digests and refuses to
 replace an existing destination. Recheck the platform APIs and affected
 build targets before updating the digests. The Shell patch adds the
 adapter to the production source group and tracks registration of the

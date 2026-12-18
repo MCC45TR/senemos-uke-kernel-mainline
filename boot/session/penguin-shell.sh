@@ -34,6 +34,7 @@ extract frameworks/base services/core/Android.bp a283b859cb2d1fa9222f4dca3577c33
 extract frameworks/base "$startup" 412c480358054a185e293910184727794bfc8329f845de89087aca70cb5cac98
 extract frameworks/base "$zygote" 898a5d23b60a7dbcaea24c2230b9588cc85ec561fe9b760ad9b5b15ebf60f4b8
 extract system/core "$first" db85be4b80e5e39a4b9df67ba602c1f93ab7ffbc85f1428433994bf59a7c7813
+extract system/core init/mount_handler.cpp a4a23a2395a2d1964f211e4943acb176343d60385aabf5f1637469e7dea5fd17
 extract frameworks/base services/core/java/com/android/server/SystemService.java 727df5d1e18c683aeb9fa75f9e8d4e06b1c4ea45d2bce7c0f196905a985e13d2
 extract frameworks/base services/core/java/com/android/server/SystemServiceManager.java bf646abde0f9e5aad77c9317c034e25a509ab05c4a6fa0b9974b26690e0a0416
 grep -Fqx '    srcs: ["java/**/*.java"],' frameworks/base/services/core/Android.bp
@@ -51,6 +52,8 @@ done
     cp "$src/android/hosted-dev.hpp" init/uke-hosted-dev.hpp
     cp "$src/../../LICENSE" init/uke-hosted-dev.LICENSE
     git add -N -f init/uke-hosted-dev.{hpp,LICENSE}
+    # A PID-only procfs still exposes the caller's own mount table.
+    sed -i 's|/proc/mounts|/proc/self/mounts|g' init/mount_handler.cpp
     # Mounting earlier would hide all three endpoints behind the new tmpfs.
     sed -i '/^#include "first_stage_init.h"$/a\#include "uke-hosted-dev.hpp"
         /CHECKCALL(mount("tmpfs", "\/dev", "tmpfs", MS_NOSUID, "mode=0755"));$/a\    if (argc > 1 && std::string(argv[1]) == "--uke-hosted" &&\n        (argc != 2 || !errors.empty() || !::uke::session::hosted::attachBootFiles())) {\n        _exit(125);\n    }

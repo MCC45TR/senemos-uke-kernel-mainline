@@ -21,6 +21,7 @@ zygote=core/jni/com_android_internal_os_Zygote.cpp
 first=init/first_stage_init.cpp
 mkdir -p core/init
 git --git-dir="$projects/system/core.git" show "HEAD:$first" >"core/$first"
+git --git-dir="$projects/system/core.git" show HEAD:init/mount_handler.cpp >core/init/mount_handler.cpp
 mkdir -p base/core/jni
 git --git-dir="$projects/frameworks/base.git" show "HEAD:$zygote" >"base/$zygote"
 mkdir -p "base/$(dirname "$startup")"
@@ -45,6 +46,8 @@ apply() {
 apply
 cmp core/init/uke-hosted-dev.hpp "$src/android/hosted-dev.hpp"
 cmp core/init/uke-hosted-dev.LICENSE "$src/../../LICENSE"
+grep -Fq 'fp_(fopen("/proc/self/mounts", "re"), fclose)' core/init/mount_handler.cpp
+if grep -Fq '/proc/mounts' core/init/mount_handler.cpp; then exit 1; fi
 [[ $(grep -Fc '::uke::session::hosted::attachBootFiles()' "core/$first") == 1 ]]
 sed -n '/CHECKCALL(mount("tmpfs", "\/dev",/,/CHECKCALL(mkdir("\/dev\/pts",/p' "core/$first" >stage
 grep -Fqx '    if (argc > 1 && std::string(argv[1]) == "--uke-hosted" &&' stage
@@ -139,6 +142,7 @@ fi
 apply -R
 [[ ! -e core/init/uke-hosted-dev.hpp && ! -e core/init/uke-hosted-dev.LICENSE ]]
 git --git-dir="$projects/system/core.git" show "HEAD:$first" | cmp - "core/$first"
+git --git-dir="$projects/system/core.git" show HEAD:init/mount_handler.cpp | cmp - core/init/mount_handler.cpp
 echo 'PASS hosted first stage after /dev creation and exact source restoration'
 apply --check
 echo "PASS reproducible, reversible PenguinSystemUI and WM Shell integration patches"
