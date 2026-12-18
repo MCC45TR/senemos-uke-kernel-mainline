@@ -249,6 +249,7 @@ if [[ -n $old_controllers ]];then
     sed -i "s/$old_controllers/$controllers_pin/g" updated.spec
 fi
 if [[ -n $penguin ]];then
+    bash "$repo/tools/build/penguin-kernel-date.sh" updated.spec
     old_inputs=4d4692caac564052e3c26d5572288cb406502f1e678ead5461e0e2b7271ca2fc
     old_child=c6087a6faf9485577cca422b86317117bb7c51783149c0dbe936e5fab20287a0
     for value in "$old_inputs" "UKE_SHARED_ANDROID_VBMETA_SHA256=$old_child" 'Source644: uke-shared-axion-inputs.tar.xz';do

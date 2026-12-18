@@ -91,6 +91,7 @@ done
 sed -e "s/$old_producer/$(digest "result/$producer")/" \
     -e "s/$old_layer/$(digest "result/$layer.tar.xz")/" \
     -e "s/$old_commit/$rev/" "SPECS/$spec" >updated.spec
+bash "$repo/tools/build/penguin-kernel-date.sh" updated.spec
 diff -u --label "a/SPECS/$spec" --label "b/SPECS/$spec" "SPECS/$spec" updated.spec \
     >result/dispatch.patch || [[ $? == 1 ]]
 git apply --check result/dispatch.patch

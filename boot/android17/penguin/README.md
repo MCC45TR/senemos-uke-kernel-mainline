@@ -1021,6 +1021,35 @@ replace only Sources 5, 6, 643 and 647 with their matching files in
 and Source653 controllers. Verify the source RPM inventory and rebuild
 locally before using any derived images.
 
+### Check the kernel version shown in Settings
+
+The PenguinOS preparation and dispatch refresh tools format the recipe's
+existing source epoch with a C-locale weekday in UTC. This keeps the
+kernel build time reproducible and lets SettingsLib parse the version
+reported by the kernel. No Android property override is needed.
+
+On the development PC, use a JDK with Java 17 support and the matching
+PenguinOS frameworks/base Git directory. For a built kernel, extract the
+uncompressed ARM64 Image from the verified core RPM and use its file
+digest from the signed RPM inventory.
+
+```bash
+tests/boot-dispatch/penguin-settings.sh --image "$IMAGE" "$IMAGE_SHA256" \
+    "$FRAMEWORKS_BASE_GIT" "$PENGUIN_SPEC" "$KERNEL_RELEASE"
+```
+
+For a comparison with an existing kernel, pass the values from
+`uname -r` and `uname -v` captured on that device.
+
+```bash
+tests/boot-dispatch/penguin-settings.sh "$FRAMEWORKS_BASE_GIT" \
+    "$PENGUIN_SPEC" "$KERNEL_RELEASE" "$UTS_VERSION"
+```
+
+The comparison prints the observed result separately from the recipe
+checks. Confirm the displayed release and detailed version against
+`uname -r` and `/proc/version` on the running Android device.
+
 ### Prepare shared logical images on the PC
 
 Use the SHA-256 digest of vendor.sha256 from the approved build record
