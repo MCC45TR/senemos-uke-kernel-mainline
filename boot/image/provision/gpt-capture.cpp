@@ -140,7 +140,7 @@ void capture_android(std::string_view request, bool backup) {
     }
     const auto verify_same_slot = [&] {
         storage.check(slot);
-        require(layout.unchanged(super.input.fd), "Android super metadata changed during capture");
+        require(layout.unchanged(super.input.fd, read_at), "Android super metadata changed during capture");
     };
     if (backup) {
         require(child, "Android system metadata partition is missing");

@@ -8,6 +8,12 @@
 
 namespace uke::provision {
 
+using lp::SuperExtent;
+
+inline auto read_super(int fd, std::uint64_t capacity, unsigned slot) {
+    return lp::read_super(fd, capacity, slot, read_at, SHA256);
+}
+
 constexpr std::array<std::string_view, 5> android_physical{
     "dtbo", "init_boot", "vendor_boot", "recovery", "vbmeta_system",
 };

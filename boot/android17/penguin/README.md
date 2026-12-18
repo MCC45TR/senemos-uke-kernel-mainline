@@ -1152,6 +1152,19 @@ tests require the populated slot. The empty group offers no Android
 rollback image. Fedora still needs separate storage, a verified boot
 path and its own recovery. No OTA snapshot allocation is implied.
 
+Before Android handoff, the shared dispatcher checks both super geometry
+copies and the selected slot's primary and backup metadata. Every logical
+mount in the signed first-stage fstab must have a read-only partition with
+aligned linear extents. An empty group makes Android unavailable in that
+slot. This check covers metadata only. Android still verifies the contents
+with AVB. Exercise the PC fixture with the matching fstab and the verified
+sparse super, using `a`, `b` or `both` for the populated slots.
+
+```sh
+tests/boot-dispatch/android17-super-admission.sh "$FIXTURE_DISPATCHER" \
+    "$FSTAB" "$NEW_DIRECTORY/super.img" "$SLOT"
+```
+
 Keep this whole-device super image off the tablet. It replaces both
 groups and carries no root AVB authorization. It cannot migrate Fedora
 from userdata or provision the selector state partition.

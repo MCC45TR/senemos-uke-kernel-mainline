@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "gpt-metadata.hpp"
-
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <vector>
 #include <map>
 #include <set>
 
-namespace uke::provision {
+namespace uke::lp {
 
-// AOSP system/core fs_mgr/liblp/include/liblp/metadata_format.h.
+using Bytes = std::vector<unsigned char>;
+inline void require(bool valid, const char* message) {
+    if (!valid) throw std::runtime_error(message);
+}
+
+// Android 17 system/fs/fs_mgr/liblp/include/liblp/metadata_format.h.
 // Uke uses one physical super partition with separate metadata for slots A/B.
 struct SuperExtent {
     std::uint64_t offset, size;
@@ -16,25 +25,27 @@ struct SuperExtent {
 };
 
 struct SuperLayout {
+    struct Region { const char *name; std::uint64_t offset; Bytes bytes; };
     std::vector<Region> metadata;
+    std::map<std::string, unsigned> attributes;
     std::map<std::string, std::vector<SuperExtent>> partitions;
 
-    bool unchanged(int fd) const {
-        return std::all_of(metadata.begin(), metadata.end(), [fd](const auto &part) {
+    bool unchanged(int fd, auto read_at) const {
+        return std::all_of(metadata.begin(), metadata.end(), [fd, read_at](const auto &part) {
             return read_at(fd, part.offset, part.bytes.size()) == part.bytes;
         });
     }
 };
 
-inline void check_super_checksum(Bytes data, std::size_t at, const Bytes &source, bool embedded) {
-    constexpr std::size_t size = SHA256_DIGEST_LENGTH;
+inline void check_super_checksum(Bytes data, std::size_t at, const Bytes &source, bool embedded, auto sha256) {
+    constexpr std::size_t size = 32;
     require(at <= source.size() && size <= source.size() - at, "Missing Android super metadata checksum");
     if (embedded) {
         require(at <= data.size() && size <= data.size() - at, "Invalid Android super metadata checksum offset");
         for (std::size_t i = at; i < at + size; ++i) data.at(i) = 0;
     }
     std::array<unsigned char, size> calculated{};
-    require(SHA256(data.data(), data.size(), calculated.data()) &&
+    require(sha256(data.data(), data.size(), calculated.data()) &&
             std::equal(calculated.begin(), calculated.end(), source.begin() + at),
             "Android super metadata checksum differs");
 }
@@ -51,7 +62,15 @@ inline std::string super_name(const Bytes &table, std::size_t at) {
     return {first, end};
 }
 
-inline SuperLayout read_super(int fd, std::uint64_t capacity, unsigned slot) {
+// The capture helper uses OpenSSL. The boot dispatcher already links libsodium.
+inline SuperLayout read_super(int fd, std::uint64_t capacity, unsigned slot, auto read_at, auto sha256) {
+    constexpr std::uint64_t max_disk = 512ULL * 1024 * 1024 * 1024;
+    const auto little = [](const Bytes &bytes, unsigned at, unsigned count) {
+        std::uint64_t value = 0;
+        for (unsigned i = 0; i < count; ++i)
+            value |= static_cast<std::uint64_t>(bytes.at(at + i)) << (8 * i);
+        return value;
+    };
     require(capacity >= 4 * 1024 * 1024 && capacity <= max_disk && capacity % 512 == 0 && slot <= 1,
             "Invalid Android super capacity or slot");
     SuperLayout layout{};
@@ -65,7 +84,7 @@ inline SuperLayout read_super(int fd, std::uint64_t capacity, unsigned slot) {
     require(geometry == read("geometry backup", 8192, 52) &&
             little(geometry, 0, 4) == 0x616c4467 && little(geometry, 4, 4) == geometry.size(),
             "Android super geometry copies differ");
-    check_super_checksum(geometry, 8, geometry, true);
+    check_super_checksum(geometry, 8, geometry, true, sha256);
     const auto maximum = little(geometry, 40, 4), slots = little(geometry, 44, 4);
     const auto block = little(geometry, 48, 4);
     require(maximum >= 512 && maximum <= 1024 * 1024 && maximum % 512 == 0 &&
@@ -79,9 +98,9 @@ inline SuperLayout read_super(int fd, std::uint64_t capacity, unsigned slot) {
             header == (minor == 2 ? 256 : 128) && size > 0 && size <= maximum - header &&
             std::equal(data.begin(), data.begin() + header + size, backup.begin()) &&
             (header != 256 || little(data, 128, 4) <= 1), "Unsupported or inconsistent Android super metadata");
-    check_super_checksum(Bytes(data.begin(), data.begin() + header), 12, data, true);
+    check_super_checksum(Bytes(data.begin(), data.begin() + header), 12, data, true, sha256);
     const Bytes tables(data.begin() + header, data.begin() + header + size);
-    check_super_checksum(tables, 48, data, false);
+    check_super_checksum(tables, 48, data, false, sha256);
 
     struct Table { std::uint64_t offset, count, width; };
     std::array<Table, 4> desc{};
@@ -119,6 +138,7 @@ inline SuperLayout read_super(int fd, std::uint64_t capacity, unsigned slot) {
                 index <= desc[1].count && count <= desc[1].count - index &&
                 little(tables, p + 48, 4) < desc[2].count && layout.partitions.count(name) == 0,
                 "Unsupported Android super partition attributes or extent indices");
+        layout.attributes.emplace(name, static_cast<unsigned>(attributes));
         auto &extents = layout.partitions[name];
         for (auto entry = index; entry < index + count; ++entry) {
             const auto e = static_cast<unsigned>(desc[1].offset + entry * desc[1].width);
@@ -145,4 +165,4 @@ inline SuperLayout read_super(int fd, std::uint64_t capacity, unsigned slot) {
     return layout;
 }
 
-} // namespace uke::provision
+} // namespace uke::lp

@@ -42,7 +42,7 @@ $old_layer  $layer.tar.xz
 8a10c778cb488609e6d912330f8e2a1e5baf23b858f17948265bcbc5e60d4611  uke-shared-proof-order-738.patch
 PINS
 )
-git -C "$repo" archive "$rev" boot/image/boot-selector \
+git -C "$repo" archive "$rev" boot/image/boot-selector boot/image/provision/android-super.hpp \
     boot/initramfs/{uke-boot-dispatch.cpp,partition-readonly.h,unified-payload.cpp,unified-payload.h} \
     tests/boot/{boot-selector.cpp,boot-selector.sh,shared-boot-trial.cpp,shared-boot-routing.sh} \
     kernel/patches/boot/{uke-axion-memory-738,uke-android17-power.patch} \
@@ -81,6 +81,7 @@ cp boot-recipe/lock.json result/boot-payload.json
 verify_recipe ../result/boot-payload.json
 bash boot-recipe/tests/boot-selector.sh
 
+install -Dm644 branch/boot/image/provision/android-super.hpp shared/boot/image/provision/android-super.hpp
 for file in branch/boot/initramfs/*; do
     cat "$file" > "shared/boot/initramfs/${file##*/}"
 done
@@ -141,7 +142,19 @@ cat android-resolved >> "$layer/axion.config"
     grep -Fxq '@@ -777,6 +780,9 @@' shared.patch
     grep -Fq '+    axion::require_ice(partitions[1].disk,' shared.patch
     sed -i '/^@@ -777,6 +780,9 @@$/,+9d' shared.patch
-    for file in axion.config axion-config.sh shared.patch;do
+    # Re-anchor the policy post-hook after checking logical mounts before staging.
+    sed -i '/^@@ -798,6 +804,18 @@$/,+3c\
+@@ -798,6 +804,18 @@\
+     if (!prepare) return;\
+     protect_android_partition(partitions[0], "/dev");\
+     stage_android_root(std::move(entries), root, \&partitions[4]);' shared.patch
+    sed -i -e 's/systemd_android_entries(archive)/std::move(entries)/g' \
+        -e '/^@@ -803,7 +816,8 @@$/,+3c\
+@@ -803,7 +816,8 @@\
+     // Take ownership only after selection, with recovery on failure.\
+     if (!prepare) return;\
+     protect_android_partition(partitions[0], "/dev");' services.patch
+    for file in axion.config axion-config.sh shared.patch services.patch;do
         sed -i "s/^.*  $file\$/$(sha256sum "$file")/" SHA256SUMS
     done
     if [[ -n $penguin ]];then
@@ -211,7 +224,7 @@ if grep -Fq "$controllers" "inputs/$spec";then
     cmp "$layer/axion-config.sh" proof/boot/image/prepare-android-device-mapper-axion.sh
     cat resolved overlay/oss-738/{controllers,inactive}.config > cumulative
     bash proof/boot/image/prepare-android-device-mapper.sh --project cumulative > historical
-    cat overlay/oss-738/{controllers,inactive}.config > delta
+    cat overlay/oss-738/{controllers,inactive}.config > "delta"
     bash overlay/oss-738/controllers.sh --project-controllers delta > projected
     cat prior projected | cmp - historical
 fi

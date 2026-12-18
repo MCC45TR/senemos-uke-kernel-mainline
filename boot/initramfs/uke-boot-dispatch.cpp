@@ -36,6 +36,8 @@
 #endif
 
 #include "partition-readonly.h"
+#include "../image/provision/android-super.hpp"
+#include <sodium/crypto_hash_sha256.h>
 
 namespace {
 
@@ -903,7 +905,9 @@ void check_shared_handoff(std::string_view cmdline)
 
 // The historical Axion packaging inspector also handles donor ramdisks.
 // A live shared boot additionally requires the provisioned Uke mount policy.
-void check_dualboot_fstab(std::string_view text)
+using LogicalMounts = std::map<std::string_view, unsigned>;
+
+LogicalMounts check_dualboot_fstab(std::string_view text)
 {
     using View = std::string_view;
     const auto check = [](bool ok) {
@@ -1011,9 +1015,47 @@ void check_dualboot_fstab(std::string_view text)
         }
     }
     check(data && metadata && logical["/system"] && logical["/vendor"] && logical["/product"]);
+    return logical;
 }
 
-std::vector<Entry> systemd_android_entries(std::span<const unsigned char> archive, bool shared = true)
+// A valid super geometry can describe an empty slot. Check every logical
+// first-stage mount before committing to Android. AVB still verifies content.
+void check_android_super(int fd, std::uint64_t sectors, std::string_view suffix,
+                         const LogicalMounts& mounts)
+{
+    if ((suffix != "_a" && suffix != "_b") || sectors > UINT64_MAX / 512 || mounts.empty())
+        throw std::runtime_error("invalid Android super request");
+    const auto read_metadata = [](int input, std::uint64_t offset, std::size_t length) {
+        uke::lp::Bytes bytes(length);
+        ssize_t count;
+        do {
+            count = pread(input, bytes.data(), length, static_cast<off_t>(offset));
+        } while (count < 0 && errno == EINTR);
+        if (count != static_cast<ssize_t>(length))
+            throw std::runtime_error("cannot read Android super metadata");
+        return bytes;
+    };
+    const auto layout = uke::lp::read_super(fd, sectors * 512, suffix == "_b", read_metadata,
+        [](const unsigned char* data, std::size_t size, unsigned char* hash) {
+            static_assert(crypto_hash_sha256_BYTES == 32);
+            return crypto_hash_sha256(hash, data, size) == 0;
+        });
+    for (const auto& [mount, types] : mounts) {
+        const auto name = std::string(mount.substr(1)) + std::string(suffix);
+        const auto part = layout.partitions.find(name);
+        if (part == layout.partitions.end() || part->second.empty() ||
+            !(layout.attributes.at(name) & 1U) ||
+            std::ranges::any_of(part->second, [](const auto& extent) {
+                return extent.zero || extent.offset % 4096 || extent.size % 4096;
+            }))
+            throw std::runtime_error("missing or unusable Android logical partition: " + name);
+    }
+    if (!layout.unchanged(fd, read_metadata))
+        throw std::runtime_error("Android super metadata changed during probe");
+}
+
+std::vector<Entry> systemd_android_entries(std::span<const unsigned char> archive, bool shared = true,
+                                           LogicalMounts* required = nullptr)
 {
     auto entries = uke::boot::inspect_archive(archive, EM_AARCH64, uke::boot::Archive::android);
     const auto init = std::ranges::find(entries, "init", &Entry::path);
@@ -1022,8 +1064,11 @@ std::vector<Entry> systemd_android_entries(std::span<const unsigned char> archiv
         fstab == entries.end() || fstab->mode != (S_IFREG | 0644) || fstab->uid || fstab->gid ||
         fstab->contents.empty())
         throw std::runtime_error("unexpected Android first-stage init or fstab");
-    if (shared)
-        check_dualboot_fstab({reinterpret_cast<const char*>(fstab->contents.data()), fstab->contents.size()});
+    if (shared) {
+        auto mounts = check_dualboot_fstab({reinterpret_cast<const char*>(fstab->contents.data()),
+                                            fstab->contents.size()});
+        if (required) *required = std::move(mounts);
+    }
     return entries;
 }
 
@@ -1090,6 +1135,9 @@ void systemd_android(int argc, char** argv)
     const std::string dev = "/dev/";
     if (argv[2] != dev + partitions[1].name || argv[3] != dev + partitions[3].name)
         throw std::runtime_error("Android data and super differ from the registered UFS devices");
+    const auto archive = uke::boot::load_payload(artifact, manifest.payload);
+    LogicalMounts mounts;
+    auto entries = systemd_android_entries(archive, true, &mounts);
     {
         const File linux{open_partition(partitions[0], "/dev")};
         const File userdata{open_partition(partitions[1], "/dev")};
@@ -1099,22 +1147,14 @@ void systemd_android(int argc, char** argv)
         const File root_avb{open_partition(partitions[6], "/dev")};
         check_avb_handoff(root_avb.fd, avb.fd, cmdline, config);
         check_android_filesystems(linux.fd, userdata.fd, metadata.fd);
-        constexpr std::array<unsigned char, 4> lp_geometry{0x67, 0x44, 0x6c, 0x61};
-        if (read_at<4>(super.fd, 4096) != lp_geometry && read_at<4>(super.fd, 8192) != lp_geometry)
-            throw std::runtime_error("super is missing Android logical partition geometry");
+        check_android_super(super.fd, partitions[3].size, labels.slot, mounts);
         verify_vbmeta(avb.fd, manifest);
     }
     // The shared selector also probes Android before booting Fedora.
     // Take ownership only after selection, with recovery on failure.
-    if (prepare)
-        protect_android_partition(partitions[0], "/dev");
-    if (!prepare) {
-        const auto candidate = uke::boot::load_payload(artifact, manifest.payload);
-        systemd_android_entries(candidate);
-        return;
-    }
-    const auto archive = uke::boot::load_payload(artifact, manifest.payload);
-    stage_android_root(systemd_android_entries(archive), root, &partitions[4]);
+    if (!prepare) return;
+    protect_android_partition(partitions[0], "/dev");
+    stage_android_root(std::move(entries), root, &partitions[4]);
 }
 
 void write_boot_file(const char* path, std::string_view contents)
@@ -1234,6 +1274,16 @@ int main(int argc, char** argv)
             const auto manifest = systemd_manifest(text);
             const auto archive = uke::boot::load_payload(argv[3], manifest.payload);
             stage_android_root(uke::boot::inspect_archive(archive, EM_X86_64, uke::boot::Archive::android), argv[4]);
+            return 0;
+        }
+        if (argc == 5 && command == "--check-android-super-fixture") {
+            const File file{open(argv[2], O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+            struct stat info{};
+            require(file.fd >= 0 && fstat(file.fd, &info) == 0, "read Android super fixture");
+            if (!S_ISREG(info.st_mode) || info.st_size <= 0 || info.st_size % 512)
+                throw std::runtime_error("expected a raw super fixture");
+            const auto fstab = read_boot_parameter_file(argv[4]);
+            check_android_super(file.fd, info.st_size / 512, argv[3], check_dualboot_fstab(fstab));
             return 0;
         }
         if (argc == 4 && command == "--check-android-slot-fixture") {

@@ -16,6 +16,7 @@ work=$(mktemp -d -- "${output}.work.XXXXXXXX")
 trap 'find "$work" -depth -delete' EXIT
 
 git -C "$repo" archive --format=tar "$source" \
+    boot/image/provision/android-super.hpp \
     boot/image/build-unified-proof.sh \
     boot/image/link-unified-image.sh \
     boot/image/package-unified.sh \
