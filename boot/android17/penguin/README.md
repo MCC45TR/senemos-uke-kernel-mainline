@@ -1054,6 +1054,17 @@ tests/boot-dispatch/android17-penguin-shared-super.sh "$GEOMETRY" \
     "$A_LOGICAL" "$A_LOGICAL_PIN" "$A_V4" "$A_V4_PIN"
 ```
 
+To recheck a retained mirror before a guest test, supply the recorded
+SHA-256 of its `SHA256SUMS` and the independently selected signed core
+RPM digest. This mode checks the saved bytes and both slot identities
+without rebuilding the disk. It requires identical inputs for A and B.
+
+```bash
+tests/boot-dispatch/android17-penguin-shared-super.sh "$GEOMETRY" \
+    "$A_LOGICAL" "$A_LOGICAL_PIN" "$A_V4" "$A_V4_PIN" \
+    --verify "$NEW_DIRECTORY" "$SUPER_PIN" "$CORE_SHA256"
+```
+
 Keep this whole-device super image off the tablet. It replaces both
 groups and carries no root AVB authorization. It cannot migrate Fedora
 from userdata or provision the selector state partition.
