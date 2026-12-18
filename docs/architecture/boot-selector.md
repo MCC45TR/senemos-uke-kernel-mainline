@@ -398,6 +398,28 @@ and child image checks. For offline diagnosis use
 `--check-android-avb-handoff ROOT CHILD CMDLINE BOOTCONFIG` with regular
 image files and text copies of the two kernel interfaces.
 
+### Compare the active Fedora handoff with an offline capture
+
+On the PC, supply a trusted SSH helper that accepts `admin /dev/stdin`,
+the running release and slot, a private directory with full 128 KiB
+`vbmeta_SLOT.img` and `vbmeta_system_SLOT.img` captures, their independently
+verified SHA-256 values and the native PC dispatcher.
+
+```bash
+tests/boot-dispatch/android17-penguin-fedora-handoff.sh \
+    "$SSH_HELPER" "$RELEASE" "$SLOT" "$CAPTURE_DIR" \
+    "$ROOT_SHA256" "$CHILD_SHA256" "$DISPATCHER"
+```
+
+The helper verifies the running slot and both UFS partitions before and
+after sampling. It returns per-field comparisons without the raw command
+line, bootconfig or device tree. The PC checks the captured AVB header
+policy separately. `fields_match` compares the slot, SHA-256 algorithm,
+unpadded byte count and digest across cmdline and bootconfig. The chosen
+node is diagnostic only. A successful observation can report missing
+fields or nonzero flags. It cannot verify signatures, predict a new
+bootloader handoff or authorize installation.
+
 ## Shared kernel updates
 
 Registration assigns an installation epoch. Two additional 4096-byte records at offsets 2 MiB and 3 MiB in the same partition store the update journal for that epoch. The journal binds each cohort to its physical slot, exact kernel release, full boot image SHA-256 and signed cohort receipt SHA-256.
