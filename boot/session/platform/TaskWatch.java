@@ -4,9 +4,13 @@ package org.senemos.session;
 import android.app.ActivityManager.RunningTaskInfo;
 import android.app.ActivityOptions;
 import android.content.ComponentName;
+import android.hardware.input.InputManager;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.UserHandle;
+import android.view.InputDevice;
+import android.view.InputEvent;
+import android.view.MotionEvent;
 import android.view.SurfaceControl;
 
 import com.android.wm.shell.ShellTaskOrganizer;
@@ -21,6 +25,10 @@ final class TaskWatch implements ShellTaskOrganizer.TaskAppearedListener,
         void revoke();
     }
 
+    interface Input {
+        boolean send(InputEvent event, int mode, int targetUid);
+    }
+
     private final ShellTaskOrganizer organizer;
     private final Executor shell;
     private final Executor session;
@@ -28,6 +36,7 @@ final class TaskWatch implements ShellTaskOrganizer.TaskAppearedListener,
     private final UserHandle user;
     private final ComponentName component;
     private final int display;
+    private final int uid;
     private final Target target;
 
     // Only Shell writes task and focused. The display handler can withdraw
@@ -46,8 +55,9 @@ final class TaskWatch implements ShellTaskOrganizer.TaskAppearedListener,
     }
 
     TaskWatch(ShellTaskOrganizer organizer, Executor shell, Executor session, IBinder cookie,
-              UserHandle user, ComponentName component, int display, Target target) {
-        if (cookie == null || user == null || component == null || display <= 0)
+              UserHandle user, ComponentName component, int display, int uid, Target target) {
+        if (cookie == null || user == null || component == null || display <= 0 ||
+                uid <= 0 || !user.equals(UserHandle.getUserHandleForUid(uid)))
             throw new IllegalArgumentException("incomplete launch");
         this.organizer = organizer;
         this.shell = shell;
@@ -56,6 +66,7 @@ final class TaskWatch implements ShellTaskOrganizer.TaskAppearedListener,
         this.user = user;
         this.component = component;
         this.display = display;
+        this.uid = uid;
         this.target = target;
     }
 
@@ -97,7 +108,8 @@ final class TaskWatch implements ShellTaskOrganizer.TaskAppearedListener,
     private boolean matches(RunningTaskInfo info) {
         return info != null && info.taskId > 0 && info.getDisplayId() == display &&
                 user.equals(UserHandle.of(info.userId)) && info.containsLaunchCookie(cookie) &&
-                info.isRunning && info.isVisible() && component.equals(info.baseActivity) &&
+                info.effectiveUid == uid && info.isRunning && info.isVisible() &&
+                component.equals(info.baseActivity) &&
                 info.topActivity != null &&
                 component.getPackageName().equals(info.topActivity.getPackageName());
     }
@@ -137,6 +149,20 @@ final class TaskWatch implements ShellTaskOrganizer.TaskAppearedListener,
         RunningTaskInfo info = organizer.getRunningTaskInfo(id);
         return matches(info) && info.taskId == id && (!input || info.isFocused) &&
                 !stopped && !invalid;
+    }
+
+    // InputDispatcher also checks the UID at dispatch time. Never retry
+    // against the default display or with an unrestricted target.
+    boolean contact(int id, int screen, MotionEvent event, Input input) {
+        if (event == null || event.getDisplayId() != display ||
+                (event.getSource() != InputDevice.SOURCE_TOUCHSCREEN &&
+                 event.getSource() != InputDevice.SOURCE_STYLUS) ||
+                !current(id, screen, true)) return false;
+        try {
+            return input.send(event, InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_RESULT, uid);
+        } catch (SecurityException | IllegalArgumentException | IllegalStateException e) {
+            return false;
+        }
     }
 
     @Override public void onTaskAppeared(RunningTaskInfo info, SurfaceControl leash) {

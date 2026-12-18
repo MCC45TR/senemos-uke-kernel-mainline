@@ -5,6 +5,7 @@ import android.app.ActivityOptions;
 import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Context;
+import android.hardware.input.InputManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
@@ -22,7 +23,7 @@ import java.util.concurrent.Executor;
 // Platform-only adapter for the existing per-user WM Shell process.
 public final class ShellWindows implements HostedSession.ObservedOwner {
     public interface Policy {
-        boolean deliver(int request, int task, int display, MotionEvent event);
+        boolean allowContact(int request, int task, int display);
         void onCloseRequested(int request, int task);
         void onRemoved(int request);
         void onEnded();
@@ -32,18 +33,21 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
     private final Executor shell;
     private final Executor session;
     private final Policy policy;
+    private final TaskWatch.Input input;
     private final UserHandle user;
     private final WindowLock lock;
     private final Map<Integer, IBinder> pending = new HashMap<>();
     private final Map<Integer, TaskWatch> watches = new HashMap<>();
     private HostedSession windows;
 
-    private ShellWindows(ShellTaskOrganizer organizer, Executor shell, Handler handler, Policy policy) {
-        if (organizer == null || shell == null || policy == null)
+    private ShellWindows(ShellTaskOrganizer organizer, Executor shell, Handler handler, Policy policy,
+                         InputManager manager) {
+        if (organizer == null || shell == null || policy == null || manager == null)
             throw new IllegalArgumentException("missing Shell integration");
         this.organizer = organizer;
         this.shell = shell;
         this.policy = policy;
+        input = manager::injectInputEvent;
         user = Process.myUserHandle();
         session = callback -> handler.post(callback);
         lock = new WindowLock(() -> handler.postAtFrontOfQueue(() -> {
@@ -54,7 +58,8 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
     public static HostedSession open(Context context, Handler handler, ParcelFileDescriptor control,
                                      ShellTaskOrganizer organizer, Executor shellMain, Policy policy)
             throws IOException {
-        ShellWindows owner = new ShellWindows(organizer, shellMain, handler, policy);
+        ShellWindows owner = new ShellWindows(organizer, shellMain, handler, policy,
+                context.getSystemService(InputManager.class));
         owner.lock.start(context.getSystemService(KeyguardManager.class));
         try {
             owner.windows = new HostedSession(context, handler, control, owner);
@@ -73,7 +78,7 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
 
     @Override public void onLaunchRequested(int request, int display, ComponentName component) {
         TaskWatch watch = new TaskWatch(organizer, shell, session, pending.remove(request),
-                user, component, display, new TaskWatch.Target() {
+                user, component, display, windows.launchUid(request), new TaskWatch.Target() {
                     @Override public void placed(int task) {
                         if (!windows.placed(request, task, display, user, component)) revoke();
                     }
@@ -92,7 +97,8 @@ public final class ShellWindows implements HostedSession.ObservedOwner {
     @Override public boolean deliver(int request, int task, int display, MotionEvent event) {
         TaskWatch watch = watches.get(request);
         return !lock.blocked() && watch != null && watch.current(task, display, true) &&
-                policy.deliver(request, task, display, event);
+                policy.allowContact(request, task, display) && !lock.blocked() &&
+                watch.contact(task, display, event, input);
     }
 
     @Override public void onCloseRequested(int request, int task) {

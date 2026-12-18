@@ -62,11 +62,12 @@ final class TaskWindows {
             info.taskId = id;
             info.displayId = display;
             info.userId = 10;
+            info.effectiveUid = 1010123;
             info.baseActivity = info.topActivity = main;
             info.isRunning = info.isVisible = info.isFocused = true;
             info.addLaunchCookie(observed);
             watch = new TaskWatch(source, Runnable::run, session::add, cookie,
-                    UserHandle.of(10), main, display, this);
+                    UserHandle.of(10), main, display, info.effectiveUid, this);
             watch.start();
         }
 
@@ -101,7 +102,35 @@ final class TaskWindows {
                 check(watch.current(info.taskId, info.displayId, true));
                 check(event.getX() == 42 && event.getY() == 55);
                 check(event.getAction() == (taps++ == 0 ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_UP));
-                return true;
+                TaskWatch.Input forbidden = (motion, mode, uid) -> {
+                    throw new AssertionError("input escaped the selected task");
+                };
+                check(!watch.contact(info.taskId, 0, event, forbidden));
+                info.isFocused = false;
+                check(!watch.contact(info.taskId, info.displayId, event, forbidden));
+                info.isFocused = true;
+                info.effectiveUid++;
+                check(!watch.contact(info.taskId, info.displayId, event, forbidden));
+                info.effectiveUid--;
+                MotionEvent wrong = MotionEvent.obtain(event);
+                try {
+                    wrong.setDisplayId(0);
+                    check(!watch.contact(info.taskId, info.displayId, wrong, forbidden));
+                    wrong.setDisplayId(info.displayId);
+                    wrong.setSource(android.view.InputDevice.SOURCE_MOUSE);
+                    check(!watch.contact(info.taskId, info.displayId, wrong, forbidden));
+                } finally {
+                    wrong.recycle();
+                }
+                check(!watch.contact(info.taskId, info.displayId, event, (motion, mode, uid) -> {
+                    throw new SecurityException("injection denied");
+                }));
+                check(!watch.contact(info.taskId, info.displayId, event, (motion, mode, uid) -> false));
+                TaskWatch.Input sink = (motion, mode, uid) -> {
+                    check(motion == event && mode == 1 && uid == 1010123);
+                    return true;
+                };
+                return watch.contact(info.taskId, info.displayId, event, sink);
             });
             while (taps < 2) {
                 check(FramePeer.pending(offer.borrowed()) && stream.next(route.sample) == FrameStream.CONTACT);

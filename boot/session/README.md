@@ -199,10 +199,15 @@ qualification. Input additionally requires focus.
 
 Shell notifications are asynchronous. The ROM must independently enforce
 display isolation, protected content and input authorization. Implement
-`ShellWindows.Policy` on the display handler. Validate the current input
-target at delivery, request local confirmation before closing a task and
-release outstanding gestures on removal or session end. The adapter
-neither injects events nor finishes activities.
+`ShellWindows.Policy.allowContact(request, task, display)` on the display
+handler to authorize each contact. The adapter rechecks focus, display,
+cookie and the effective UID from the original launcher selection. It
+uses the Android platform's UID-targeted InputManager overload with
+`WAIT_FOR_RESULT` and accepts only touchscreen or stylus events on the
+assigned virtual display. The trusted SystemUI process needs the existing
+`INJECT_EVENTS` permission. A refused event has no unrestricted retry.
+Request local confirmation before closing a task and release outstanding
+gestures on removal or session end. The adapter never finishes activities.
 
 ### Android touch and stylus events
 

@@ -23,6 +23,7 @@ cd "$tmp"
 aapt2 dump permissions "$apk" >permissions
 grep -Fxq 'package: com.android.systemui' permissions
 grep -Fxq "uses-permission: name='android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE'" permissions
+grep -Fxq "uses-permission: name='android.permission.INJECT_EVENTS'" permissions
 zipalign -c -P 16 4 "$apk"
 unzip -Z1 "$apk" >files
 grep -Fxq 'lib/arm64-v8a/liblunaris_water_ripple.so' files
@@ -40,7 +41,18 @@ readelf -h "$lib" |grep -Eq 'Machine: +AArch64$'
 readelf -d "$lib" |grep -Fq 'Library soname: [libuke_frames.so]'
 nm -D --defined-only "$lib" |awk '$2=="T" && $3~/^Java_/ {print $3}' |sort >exports
 printf 'Java_org_senemos_session_%s\n' FrameStream_{readPacket,write} SessionLink_{discard,recv,send} |cmp - exports
-dexdump "$code" |awk -F"'" '/^  Class descriptor  : / {print $2}' >classes
+dexdump -d "$code" |awk -F"'" '
+    /^  Class descriptor  : / {owner=$2; print owner}
+    owner ~ /^Lorg\/senemos\/session\// && /invoke-.*Landroid\/hardware\/input\/InputManager;[.]injectInputEvent:/ {
+        if (!index($0,"injectInputEvent:(Landroid/view/InputEvent;II)Z ")) bad++
+        calls++
+    }
+    END {
+        if (!calls || bad) {
+            print "Missing or unrestricted hosted input dispatch" >"/dev/stderr"
+            exit 1
+        }
+    }' >classes
 for name in ContactRoute FrameStream HostedDisplay HostedOutputs HostedSession SessionLink ShellWindows TaskWatch WindowLock;do
     [[ $(grep -Fxc "Lorg/senemos/session/$name;" classes) == 1 ]] || {
         echo "Missing or duplicate hosted class $name" >&2

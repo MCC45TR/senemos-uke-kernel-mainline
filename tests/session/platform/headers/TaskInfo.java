@@ -7,7 +7,7 @@ import android.os.IBinder;
 
 public class TaskInfo {
     public ComponentName baseActivity, topActivity;
-    public int userId, taskId, displayId;
+    public int userId, taskId, displayId, effectiveUid;
     public boolean isFocused, isRunning, isVisible;
     public native int getDisplayId();
     public native boolean isVisible();

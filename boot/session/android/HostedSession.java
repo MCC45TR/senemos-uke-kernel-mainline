@@ -58,6 +58,7 @@ public final class HostedSession implements AutoCloseable {
 
     private final class Window implements HostedDisplay.Listener {
         final int request;
+        final int launchUid;
         final LauncherActivityInfo selection;
         long view;
         HostedDisplay surface;
@@ -68,6 +69,7 @@ public final class HostedSession implements AutoCloseable {
         Window(int request, LauncherActivityInfo selection) {
             this.request = request;
             this.selection = selection;
+            launchUid = selection.getApplicationInfo().uid;
         }
 
         void attach(SessionLink.Event event) throws IOException {
@@ -203,6 +205,14 @@ public final class HostedSession implements AutoCloseable {
             close();
             throw e;
         }
+    }
+
+    // This identity comes from the local Android launcher, never the host channel.
+    int launchUid(int request) {
+        checkThread();
+        Window w = windows.get(request);
+        if (w == null || w.cancelled || !active()) throw new IllegalStateException("inactive launch");
+        return w.launchUid;
     }
 
     // Call only from the ROM's authoritative task observer. A launch return

@@ -19,7 +19,7 @@ final class TaskPeer implements TaskWatch.Target {
     private final ComponentName main = new ComponentName("org.example.draw", "Main");
     private final IBinder cookie = TaskWatch.mark(ActivityOptions.makeBasic());
     private final TaskWatch watch = new TaskWatch(source, shell::add, session::add,
-            cookie, UserHandle.of(10), main, 6, this);
+            cookie, UserHandle.of(10), main, 6, 1010123, this);
     private int placed, withdrawn;
 
     private static void check(boolean value) {
@@ -45,6 +45,7 @@ final class TaskPeer implements TaskWatch.Target {
         info.taskId = id;
         info.displayId = 6;
         info.userId = 10;
+        info.effectiveUid = 1010123;
         info.baseActivity = main;
         info.topActivity = new ComponentName(main.getPackageName(), "Edit");
         info.isRunning = info.isVisible = info.isFocused = true;
@@ -80,6 +81,13 @@ final class TaskPeer implements TaskWatch.Target {
 
     static void run() {
         TaskPeer p = new TaskPeer();
+        for (int uid : new int[]{-1, 0, 10123}) {
+            try {
+                new TaskWatch(p.source, p.shell::add, p.session::add, p.cookie,
+                        UserHandle.of(10), p.main, 6, uid, p);
+                throw new AssertionError("accepted invalid or different user's UID");
+            } catch (IllegalArgumentException expected) { }
+        }
         RunningTaskInfo info = p.task(21, p.cookie);
         p.source.update(info);
         p.start();
@@ -144,6 +152,7 @@ final class TaskPeer implements TaskWatch.Target {
 
         change(t -> t.displayId = 7);
         change(t -> t.userId = 0);
+        change(t -> t.effectiveUid++);
         change(t -> t.isRunning = false);
         change(t -> t.isVisible = false);
         change(t -> t.topActivity = new ComponentName("org.example.other", "Main"));

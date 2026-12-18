@@ -4,4 +4,5 @@ package android.os;
 
 public final class UserHandle {
     public static native UserHandle of(int id);
+    public static native UserHandle getUserHandleForUid(int uid);
 }
