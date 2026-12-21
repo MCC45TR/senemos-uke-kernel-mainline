@@ -1,0 +1,126 @@
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -260,6 +260,70 @@
+ }
+ 
+ 
++/*
++ * The Uke ADSP can miss the first readiness query while the services
++ * start. Only this read-only request may be repeated. Share one normal
++ * command deadline and retire the first token before sending the next.
++ * g_apm_lock pins the service and serializes readiness callers.
++ */
++static int q6apm_uke_query_state(struct q6apm *apm, struct gpr_pkt *pkt)
++{
++	unsigned long deadline, until, now, flags;
++	int ret;
++	u32 token;
++
++	guard(mutex)(&apm->lock);
++	now = jiffies;
++	deadline = now + 5 * HZ;
++	until = now + (5 * HZ) / 2;
++
++	for (;;) {
++		if (!READ_ONCE(apm->gdev->svc.callback))
++			return -ENODEV;
++		token = atomic_inc_return(&apm_state_token);
++		if (!token)
++			token = atomic_inc_return(&apm_state_token);
++		pkt->hdr.token = token;
++
++		spin_lock_irqsave(&apm->state_lock, flags);
++		apm->state_token = token;
++		apm->state = 0;
++		spin_unlock_irqrestore(&apm->state_lock, flags);
++
++		ret = gpr_send_pkt(apm->gdev, pkt);
++		if (ret < 0) {
++			spin_lock_irqsave(&apm->state_lock, flags);
++			WRITE_ONCE(apm->state_token, 0);
++			spin_unlock_irqrestore(&apm->state_lock, flags);
++			return ret;
++		}
++		now = jiffies;
++		if (time_before(now, until))
++			wait_event_timeout(apm->wait, !READ_ONCE(apm->state_token),
++					   until - now);
++
++		spin_lock_irqsave(&apm->state_lock, flags);
++		if (!apm->state_token)
++			ret = apm->state;
++		else
++			ret = -ETIMEDOUT;
++		WRITE_ONCE(apm->state_token, 0);
++		spin_unlock_irqrestore(&apm->state_lock, flags);
++
++		if (ret != -ETIMEDOUT || until == deadline ||
++		    !time_before(jiffies, deadline))
++			break;
++		dev_dbg(apm->dev, "Retrying initial SPF readiness query\n");
++		until = deadline;
++	}
++	if (ret == -ETIMEDOUT)
++		dev_err(apm->dev, "CMD timeout for [%x] opcode\n", pkt->hdr.opcode);
++	else if (ret == -EREMOTEIO)
++		dev_err(apm->dev, "DSP rejected SPF readiness query\n");
++
++	return ret;
++}
++
+ static int q6apm_get_apm_state(struct q6apm *apm)
+ {
+ 	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(0,
+@@ -271,6 +335,13 @@
+ 	if (IS_ERR(pkt))
+ 		return PTR_ERR(pkt);
+ 
++	if (of_machine_is_compatible("xiaomi,uke") && !apm->spf_seen) {
++		ret = q6apm_uke_query_state(apm, pkt);
++		if (ret >= 0)
++			apm->spf_seen = true;
++		return ret;
++	}
++
+ 	token = atomic_inc_return(&apm_state_token);
+ 	if (!token)
+ 		token = atomic_inc_return(&apm_state_token);
+@@ -281,7 +352,7 @@
+ 	spin_unlock_irqrestore(&apm->state_lock, flags);
+ 	ret = q6apm_send_cmd_sync(apm, pkt, APM_CMD_RSP_GET_SPF_STATE);
+ 	spin_lock_irqsave(&apm->state_lock, flags);
+-	apm->state_token = 0;
++	WRITE_ONCE(apm->state_token, 0);
+ 	state = apm->state;
+ 	spin_unlock_irqrestore(&apm->state_lock, flags);
+ 	if (ret < 0)
+@@ -1398,6 +1469,7 @@
+ 		apm->result.status = 0;
+ 		/* First word of result it state */
+ 		apm->state = result->opcode;
++		WRITE_ONCE(apm->state_token, 0);
+ 		wake_up(&apm->wait);
+ 		spin_unlock_irqrestore(&apm->state_lock, flags);
+ 		break;
+@@ -1411,7 +1483,8 @@
+ 			spin_lock_irqsave(&apm->state_lock, flags);
+ 			if (hdr->token && hdr->token == apm->state_token) {
+ 				apm->result = *result;
+-				apm->state = 0;
++				apm->state = -EREMOTEIO;
++				WRITE_ONCE(apm->state_token, 0);
+ 				wake_up(&apm->wait);
+ 			}
+ 			spin_unlock_irqrestore(&apm->state_lock, flags);
+--- a/sound/soc/qcom/qdsp6/q6apm.h
++++ b/sound/soc/qcom/qdsp6/q6apm.h
+@@ -65,7 +65,8 @@
+ 	struct mutex cmd_lock;
+ 	bool removing;
+ 	struct mutex lock;
+-	uint32_t state;
++	int state;
++	bool spf_seen;
+ 	u32 state_token;
+ 	spinlock_t state_lock;
+ 
