@@ -29,7 +29,7 @@ enum iio_chan_type { IIO_ACCEL, IIO_ANGL_VEL, IIO_MAGN, IIO_LIGHT, IIO_PROXIMITY
  IIO_TEMP, IIO_GRAVITY, IIO_ROT, IIO_COUNT,IIO_STEPS };
 C
 sed -n '/^#define SSC_SENSOR_COUNT/p;/^#define SSC_FLICKER_CHANNELS/p;/^enum ssc_stream_user {/,/^};/p;/^enum ssc_kind {/,/^};/p;/^static const struct ssc_description ssc_descriptions/,/^};/p' "$driver"
-sed -n '/^static u32 ssc_rate(/,/^}/p; /^static bool ssc_attributes_usable(/,/^}/p' "$driver"
+sed -n '/^static bool ssc_uid_equal(/,/^}/p; /^static bool ssc_same_pair(/,/^}/p; /^static u32 ssc_rate(/,/^}/p; /^static bool ssc_attributes_usable(/,/^}/p' "$driver"
 sed -n '/^static int ssc_algorithm_event(/,/^}/p' "$driver"
 cat <<'C'
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))

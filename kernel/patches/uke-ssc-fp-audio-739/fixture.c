@@ -59,6 +59,45 @@ static void vector(unsigned int index, unsigned int id, unsigned int count)
 		assert(ssc_algorithm_event(desc, &e, out) < 0);
 	}
 }
+static void metadata_limits(void)
+{
+	struct uke_ssc_attributes a = {.available = true, .stream_type = 1, .name = "ccd_amd"};
+	struct uke_ssc_suid x = {1, 2}, y = {2, 1};
+	struct uke_ssc_suids pair = {.count = 2, .suid = {x, y}};
+	const char *api = "sns_std_sensor.proto";
+	u8 raw[] =
+		"\x0a\x14\x08\x00\x12\x10\x0a\x0e\x12\x0cscreen_down\0"
+		"\x0a\x14\x08\x02\x12\x10\x0a\x0e\x12\x0cscreen_down\0"
+		"\x0a\x08\x08\x03\x12\x04\x0a\x02\x28\x01"
+		"\x0a\x0f\x08\x10\x12\x0b\x0a\x09\x21\x01\0\0\0\0\0\0\0"
+		"\x0a\x1f\x08\x05\x12\x1b\x0a\x17\x12\x15sns_std_sensor.proto\0\x0a\0"
+		"\x0a\0";
+	struct uke_ssc_view wire = {raw, sizeof(raw) - 3};
+
+	assert(ssc_same_pair(x, y, &pair));
+	assert(ssc_same_pair(y, x, &pair));
+	pair.count = 1;
+	assert(!ssc_same_pair(x, y, &pair));
+	pair.count = 2;
+	pair.suid[0].high++;
+	assert(!ssc_same_pair(x, y, &pair));
+	assert(!ssc_attributes_usable(&ssc_descriptions[24], &a));
+	assert(!uke_ssc_decode_attributes(wire, "screen_down", api, &a));
+	assert(ssc_attributes_usable(&ssc_descriptions[22], &a));
+	assert(uke_ssc_decode_attributes(wire, "eqm", api, &a) == -EBADMSG);
+	assert(uke_ssc_decode_attributes(wire, "screen_down", "other", &a) == -ENOMSG);
+	wire.size--;
+	assert(uke_ssc_decode_attributes(wire, "screen_down", api, &a) == -EBADMSG);
+	wire.size++;
+	raw[wire.size - 4] ^= 1;
+	assert(uke_ssc_decode_attributes(wire, "screen_down", api, &a) == -EBADMSG);
+	raw[wire.size - 4] ^= 1;
+	raw[wire.size - 32] += 2;
+	raw[wire.size - 28] += 2;
+	wire.size += 2;
+	assert(uke_ssc_decode_attributes(wire, "screen_down", api, &a) == -EBADMSG);
+}
+
 int main(void)
 {
 	struct uke_ssc_attributes a = {.available = true, .stream_type = 1};
@@ -72,7 +111,9 @@ int main(void)
 
 	assert(SSC_SENSOR_COUNT == 28);
 	matrix_limits();
+	metadata_limits();
 	for (i = 22; i < 26; ++i) {
+		strcpy(a.name, ssc_descriptions[i].datatype);
 		assert(ssc_attributes_usable(&ssc_descriptions[i], &a));
 		a.hlos_incompatible = true;
 		assert(!ssc_attributes_usable(&ssc_descriptions[i], &a));

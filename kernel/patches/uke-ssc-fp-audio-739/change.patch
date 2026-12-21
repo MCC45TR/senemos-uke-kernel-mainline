@@ -1,5 +1,5 @@
 diff --git a/drivers/iio/common/uke-ssc/uke-ssc-iio.c b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
-index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf8070176a9b2 100644
+index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f70834480b 100644
 --- a/drivers/iio/common/uke-ssc/uke-ssc-iio.c
 +++ b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
 @@ -51,14 +51,14 @@
@@ -60,7 +60,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf807
  	if (d->kind == SSC_FLICKER)
  		return SSC_FLICKER_CHANNELS;
  	return d->kind == SSC_QUATERNION ? 4 :
-@@ -180,7 +192,7 @@ struct ssc_sensor {
+@@ -180,12 +192,13 @@ struct ssc_sensor {
  	bool heading_registered, heading_buffered, heading_fault;
  	struct ssc_stream_stats stats;
  	bool input_registered, input_open;
@@ -69,7 +69,30 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf807
  	union ssc_flicker_wave_scan *wave_scan;
  	struct uke_ssc_flicker_sink *camera_flicker;
  	u64 wave_ticks;
-@@ -517,6 +529,13 @@ static DEVICE_ATTR(ssc_time_reference, 0400, ssc_time_reference_show, NULL);
+ 	bool waveform_buffer;
+-	struct uke_ssc_suid suid;
++	struct uke_ssc_suid suid, amd_other;
++	bool amd_pair, amd_retry;
+ 	struct uke_ssc_attributes attributes;
+ 	bool standard_sar;
+ 	struct iio_mount_matrix mount_matrix;
+@@ -364,6 +377,15 @@ static bool ssc_uid_equal(struct uke_ssc_suid a, struct uke_ssc_suid b)
+ 	return a.low == b.low && a.high == b.high;
+ }
+ 
++/* SSC may announce the two AMD providers in either order. */
++static bool ssc_same_pair(struct uke_ssc_suid active, struct uke_ssc_suid other,
++			  const struct uke_ssc_suids *ids)
++{
++	return ids->count == 2 &&
++	       ((ssc_uid_equal(active, ids->suid[0]) && ssc_uid_equal(other, ids->suid[1])) ||
++		(ssc_uid_equal(active, ids->suid[1]) && ssc_uid_equal(other, ids->suid[0])));
++}
++
+ static bool ssc_current(struct ssc_controller *c)
+ {
+ 	return !c->removed && !c->paused && !c->lookup_fault && c->client_open &&
+@@ -517,6 +539,13 @@ static DEVICE_ATTR(ssc_time_reference, 0400, ssc_time_reference_show, NULL);
  static ssize_t ssc_features_show(struct device *, struct device_attribute *, char *);
  static ssize_t ssc_features_store(struct device *, struct device_attribute *, const char *, size_t);
  static ssize_t ssc_feature_samples_show(struct device *, struct device_attribute *, char *);
@@ -83,7 +106,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf807
  static DEVICE_ATTR_RW(ssc_features);
  static DEVICE_ATTR_ADMIN_RO(ssc_feature_samples);
  static ssize_t ssc_sar_frame_show(struct device *, struct device_attribute *, char *);
-@@ -526,6 +545,9 @@ static DEVICE_ATTR_ADMIN_RO(ssc_sar_algo_frame);
+@@ -526,6 +555,9 @@ static DEVICE_ATTR_ADMIN_RO(ssc_sar_algo_frame);
  
  static struct attribute *ssc_observation_attrs[] = {
  	&dev_attr_ssc_features.attr,
@@ -93,7 +116,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf807
  	&dev_attr_ssc_feature_samples.attr,
  	&dev_attr_ssc_sar_frame.attr,
  	&dev_attr_ssc_sar_algo_frame.attr,
-@@ -805,7 +827,7 @@ static void ssc_publish_locked(struct ssc_sensor *s, const s64 value[SSC_SAMPLE_
+@@ -805,7 +837,7 @@ static void ssc_publish_locked(struct ssc_sensor *s, const s64 value[SSC_SAMPLE_
  	s->sample_sequence++;
  	s->error = 0;
  	/* Retain a consumed single-output result until explicitly disarmed. */
@@ -102,7 +125,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf807
  		s->stream_active = false;
  	if (push) {
  		s64 scan[SSC_SCAN_MAX] = {};
-@@ -1084,6 +1106,79 @@ static int ssc_sar_standard(struct ssc_sensor *s, const struct uke_ssc_event *ev
+@@ -1084,6 +1116,79 @@ static int ssc_sar_standard(struct ssc_sensor *s, const struct uke_ssc_event *ev
  	return 0;
  }
  
@@ -182,7 +205,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf807
  static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *event,
  			     s64 value[SSC_SAMPLE_MAX])
  {
-@@ -1093,6 +1188,8 @@ static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *e
+@@ -1093,6 +1198,8 @@ static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *e
  	unsigned int i;
  	int ret;
  
@@ -191,7 +214,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf807
  	if (d->kind >= SSC_STEPS)
  		return ssc_feature_event(d->kind, event, value);
  	if (s->standard_sar || (d->kind == SSC_SAR && event->message == 1025))
-@@ -1204,6 +1301,19 @@ static bool ssc_attributes_usable(const struct ssc_description *description,
+@@ -1204,6 +1311,23 @@ static bool ssc_attributes_usable(const struct ssc_description *description,
  		!strcmp(description->datatype, "ambient_light_back") &&
  		!strcmp(attributes->name, "sip1328 back ambient");
  
@@ -199,6 +222,10 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf807
 +		if (!attributes->available || attributes->hlos_incompatible)
 +			return false;
 +		switch (description->kind) {
++		case SSC_SCREEN_DOWN:
++		case SSC_AMD:
++			return attributes->stream_type == 1 &&
++			       !strcmp(attributes->name, description->datatype);
 +		case SSC_MATRIX:
 +			return !attributes->stream_type && ssc_rate(attributes);
 +		case SSC_DELTA:
@@ -211,7 +238,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf807
  	if (description->kind >= SSC_STEPS)
  		return attributes->available && !attributes->hlos_incompatible &&
  		       attributes->stream_type == (description->kind >= SSC_SIGNIFICANT ? 2 : 1);
-@@ -1233,6 +1343,8 @@ static int ssc_sensor_attributes(struct ssc_sensor *s, struct uke_ssc_view wire,
+@@ -1233,6 +1357,8 @@ static int ssc_sensor_attributes(struct ssc_sensor *s, struct uke_ssc_view wire,
  
  	s->standard_sar = false;
  	ret = uke_ssc_decode_attributes(wire, d->datatype, d->api, out);
@@ -220,7 +247,64 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf807
  	if (ret != -ENOMSG || d->kind != SSC_SAR || strcmp(d->datatype, "sar_algo"))
  		return ret;
  
-@@ -1791,9 +1903,66 @@ static int ssc_stream_put(struct ssc_sensor *s, unsigned int user)
+@@ -1444,23 +1570,33 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+ 			s64 scan[SSC_SCAN_MAX] = {};
+ 
+ 			if (is_lookup) {
++				bool pair;
++
+ 				if (event->message != 768)
+ 					continue;
+ 				ret = uke_ssc_decode_suids(event->payload, s->description->datatype, &suids);
+ 				if (ret)
+ 					continue;
+-				if (s->have_suid && (suids.count != 1 || !ssc_uid_equal(s->suid, suids.suid[0]))) {
++				pair = s->description->kind == SSC_AMD && suids.count == 2;
++				if (s->have_suid && s->amd_pair &&
++				    ssc_same_pair(s->suid, s->amd_other, &suids))
++					continue;
++				if (s->have_suid && (s->amd_pair || suids.count != 1 ||
++						     !ssc_uid_equal(s->suid, suids.suid[0]))) {
+ 					/* Closing the socket also releases requests to the old SUID. */
+ 					ssc_invalidate_locked(c);
+ 					ssc_schedule_locked(c);
+ 					goto out;
+ 				}
+-				if (suids.count != 1) {
++				if (!pair && suids.count != 1) {
+ 					s->have_suid = s->ready = s->stream_active = false;
+ 					s->revision++;
+ 					s->error = -ENODEV;
+ 					ssc_sample_invalidate_locked(s);
+ 				} else if (!s->have_suid || !ssc_uid_equal(s->suid, suids.suid[0])) {
++					s->amd_pair = s->amd_retry = pair;
++					if (pair)
++						s->amd_other = suids.suid[1];
+ 					s->suid = suids.suid[0];
+ 					s->have_suid = s->need_metadata = true;
+ 					s->ready = s->stream_active = false;
+@@ -1480,6 +1616,20 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+ 				if (i == SSC_FRONT_LIGHT || i == SSC_REAR_LIGHT)
+ 					ssc_dual_reset_locked(c, -EAGAIN);
+ 				ret = ssc_sensor_attributes(s, event->payload, &attributes);
++				/* Only probe the peer after identifying the CCD provider.
++				 * No stream is allowed until the exact name is checked.
++				 */
++				if (s->amd_retry && !ret && !strcmp(attributes.name, "ccd_amd")) {
++					s->amd_retry = false;
++					swap(s->suid, s->amd_other);
++					s->revision++;
++					s->need_metadata = true;
++					s->error = -EAGAIN;
++					complete_all(&s->metadata_done);
++					ssc_schedule_locked(c);
++					break;
++				}
++				s->amd_retry = false;
+ 				s->ready = false;
+ 				s->error = ret ? ret : -ENODEV;
+ 				if (!ret) {
+@@ -1791,9 +1941,66 @@ static int ssc_stream_put(struct ssc_sensor *s, unsigned int user)
  	return remaining ? 0 : ssc_stop(s);
  }
  
@@ -288,7 +372,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf807
  }
  
  static ssize_t ssc_features_show(struct device *dev, struct device_attribute *attr, char *buf)
-@@ -1862,7 +2031,8 @@ static ssize_t ssc_features_store(struct device *dev, struct device_attribute *a
+@@ -1862,7 +2069,8 @@ static ssize_t ssc_features_store(struct device *dev, struct device_attribute *a
  		bool held;
  		int ret = 0;
  
@@ -298,6 +382,26 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..7e87604fdd11f47e78abbb2088eaf807
  			continue;
  		mutex_lock(&c->control);
  		spin_lock_irqsave(&c->state, flags);
+diff --git a/drivers/iio/common/uke-ssc/uke-ssc-protocol.c b/drivers/iio/common/uke-ssc/uke-ssc-protocol.c
+index a927374674326924b516f5c85606093afdb812d5..5607aae8263aebb0775c522cb7a06c1c01ef4c1e 100644
+--- a/drivers/iio/common/uke-ssc/uke-ssc-protocol.c
++++ b/drivers/iio/common/uke-ssc/uke-ssc-protocol.c
+@@ -453,6 +453,15 @@ int uke_ssc_decode_attributes(struct uke_ssc_view wire, const char *datatype,
+ 		if (seen & (1U << id))
+ 			return -EBADMSG;
+ 		seen |= 1U << id;
++		/* Uke screen_down appends one empty item to this exact API list. */
++		if (id == 5 && !strcmp(datatype, "screen_down")) {
++			static const u8 legacy[] =
++				"\x0a\x17\x12\x15sns_std_sensor.proto\0\x0a\x00";
++
++			if (list.size == sizeof(legacy) - 1 &&
++			    !memcmp(list.data, legacy, sizeof(legacy) - 1))
++				list.size -= 2;
++		}
+ 		count = 0;
+ 		while ((next = ssc_next(&list, &entry)) > 0) {
+ 			if (entry.number != 1)
 diff --git a/drivers/soc/qcom/uke-dcvs-fp.h b/drivers/soc/qcom/uke-dcvs-fp.h
 new file mode 100644
 index 0000000000000000000000000000000000000000..6dcbada117d28503b957084a250b61e4cfef479b
