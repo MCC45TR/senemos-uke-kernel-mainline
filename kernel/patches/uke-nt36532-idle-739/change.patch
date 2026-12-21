@@ -1,0 +1,56 @@
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-matrix.c
+@@ -175,14 +175,16 @@
+ 		m->delta[node] = value - m->reference[node] / 32;
+ 		if (m->delta[node] > top)
+ 			top = m->delta[node];
+-		m->parent[node] = NVT_NO_PARENT;
+ 	}
+ 	if (m->wet_filter_enabled)
+ 		reject_impulses = nvt_wet_update(m, frame->counter, top);
+ 
+-	/* No node can enter either contact pass below the common noise floor. */
+-	if (top < NVT_NOISE)
++	/* Below the minimum peak no ascent can produce a contact. Keep
++	 * the wet state and quiet baseline updates, but skip scratch writes.
++	 */
++	if (top < NVT_UKE_PEAK_UP)
+ 		goto update_reference;
++	memset(m->parent, 0xff, sizeof(m->parent));
+ 
+ #ifdef CONFIG_RUST
+ collect_peaks:
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-protocol.c
+@@ -23,6 +23,7 @@
+ {
+ 	const u8 *header;
+ 	u32 length, sum;
++	u64 lanes = 0;
+ 	unsigned int offset;
+ 
+ 	if (!data || !frame || size != NVT_UKE_FRAME_SIZE)
+@@ -36,8 +37,21 @@
+ 	    (header[24] != 2 && header[24] != 4))
+ 		return -EBADMSG;
+ 	sum = get_unaligned_le16(header + 4);
+-	for (offset = 0; offset < length * 4; offset += 2)
+-		sum += get_unaligned_le16(header + 20 + offset);
++	/*
++	 * The checked payload is 1215 words of four bytes. Sum pairs of
++	 * 16-bit samples in separate 32-bit lanes. Even the largest lane
++	 * stays below 1215 * 65536, so carries cannot cross lanes.
++	 * Consume the last four bytes without reading beyond the payload.
++	 */
++	for (offset = 0; offset + 8 <= length * 4; offset += 8) {
++		u64 word = get_unaligned_le64(header + 20 + offset);
++
++		lanes += (word & 0x0000ffff0000ffffULL) +
++			 ((word >> 16) & 0x0000ffff0000ffffULL);
++	}
++	sum += (u32)lanes + (u32)(lanes >> 32);
++	sum += get_unaligned_le16(header + 20 + offset);
++	sum += get_unaligned_le16(header + 22 + offset);
+ 	if (sum & 0xffff)
+ 		return -EILSEQ;
+ 	/* Keep the counter/type and original signed little-endian matrix intact. */
