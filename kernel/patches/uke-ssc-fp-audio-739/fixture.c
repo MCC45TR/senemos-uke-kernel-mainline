@@ -1,4 +1,29 @@
 // SPDX-License-Identifier: GPL-2.0-only
+static void matrix_limits(void)
+{
+	const struct ssc_description *d = &ssc_descriptions[26];
+	s64 out[16] = {};
+	u8 data[68] = {10};
+	struct uke_ssc_event e = {1024, 1, {data, 0}};
+	unsigned int i;
+
+	for (i = 1; i <= 16; i++) {
+		data[1] = 4 * i;
+		data[2 + 4 * i] = 16;
+		data[3 + 4 * i] = 3;
+		e.payload.size = 4 + 4 * i;
+		assert((ssc_algorithm_event(d, &e, out) == 0) == (i == 9 || i == 10));
+		if (i == 10) {
+			assert(!out[9]);
+			data[40] = 0x80;
+			data[41] = 0x7f;
+			assert(ssc_algorithm_event(d, &e, out) == -EBADMSG);
+			data[40] = data[41] = 0;
+		}
+		data[2 + 4 * i] = data[3 + 4 * i] = 0;
+	}
+}
+
 static void vector(unsigned int index, unsigned int id, unsigned int count)
 {
 	const struct ssc_description *desc = &ssc_descriptions[index];
@@ -7,7 +32,7 @@ static void vector(unsigned int index, unsigned int id, unsigned int count)
 	struct uke_ssc_event e = {id, 1, {data, 4 * count + 4}};
 	unsigned int i;
 
-	assert(desc->dimensions == count);
+	assert(desc->dimensions == count || (index == 26 && count == 10));
 	for (i = 0; i < count; i++) {
 		data[2 + 4 * i] = i;
 		data[5 + 4 * i] = 0x40;
@@ -15,6 +40,8 @@ static void vector(unsigned int index, unsigned int id, unsigned int count)
 	data[2 + 4 * count] = 16;
 	data[3 + 4 * count] = 3;
 	assert(!ssc_algorithm_event(desc, &e, out));
+	if (index == 26 && count == 9)
+		assert(out[9] == -1);
 	for (i = 0; i < count; i++)
 		assert(out[i] == 0x40000000U + i);
 	e.message++;
@@ -44,6 +71,7 @@ int main(void)
 	int i;
 
 	assert(SSC_SENSOR_COUNT == 28);
+	matrix_limits();
 	for (i = 22; i < 26; ++i) {
 		assert(ssc_attributes_usable(&ssc_descriptions[i], &a));
 		a.hlos_incompatible = true;
@@ -59,6 +87,7 @@ int main(void)
 	vector(22, 1025, 2);
 	vector(23, 1058, 16);
 	vector(26, 1024, 9);
+	vector(26, 1024, 10);
 	assert(!ssc_algorithm_event(&ssc_descriptions[25], &e, out));
 	assert(out[0] == 0xffffffffU && out[2] == 1 && out[3] == 2);
 	mode[9] = 2;

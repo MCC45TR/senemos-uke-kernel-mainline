@@ -1,4 +1,4 @@
-5beecee87010b97cf2fa09f529e57443955054f940504669deebcc84788285a0  drivers/iio/common/uke-ssc/uke-ssc-iio.c
+02c71148c2edbf8761399e49554e08db3c65bee178a554e707063ebd5fa8ede5  drivers/iio/common/uke-ssc/uke-ssc-iio.c
 e29e22fbd6e1d9df53001fac6ce03a02982880484de52ca7a29b8b7f1289cf8f  drivers/soc/qcom/uke-dcvs-fp.h
 36c65f161b9e4562acec89078c2bbc5b0841e7e9f58deb2c89dd65508979ebec  drivers/soc/qcom/uke-memlat.c
 93fd7c2e3ef46d9b44ee2b1bd02dca04f74f5542f13e0b28a1ae3b9090624aa6  sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
