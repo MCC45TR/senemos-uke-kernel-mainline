@@ -1,0 +1,658 @@
+diff --git a/drivers/iio/common/uke-ssc/uke-ssc-iio.c b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
+index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..af049eef14109ec5e07f51e293c94b4f38777e92 100644
+--- a/drivers/iio/common/uke-ssc/uke-ssc-iio.c
++++ b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
+@@ -51,14 +51,14 @@
+ #include "uke-ssc-heading.h"
+ 
+ #define SSC_LEGACY_COUNT 14
+-#define SSC_SENSOR_COUNT 22
++#define SSC_SENSOR_COUNT 28
+ #define SSC_FLICKER_CHANNELS 7
+ #define SSC_FLICKER_WAVE_EVENT 769
+ #define SSC_FLICKER_WAVE_SCAN_INDEX 8
+ #define SSC_FLICKER_WAVE_SCAN_CHANNELS 6
+ #define SSC_FLICKER_WAVE_SCAN_VALUES 128
+ #define SSC_FLICKER_WAVE_SCALE 1000
+-#define SSC_SAMPLE_MAX SSC_FLICKER_CHANNELS
++#define SSC_SAMPLE_MAX UKE_SSC_VALUES_MAX
+ #define SSC_ACCEL_BATCH_NS (2 * NSEC_PER_MSEC)
+ #define SSC_QTIMER_FREQUENCY 19200000U
+ 
+@@ -68,7 +68,7 @@ module_param(ssc_timestamp_trial, bool, 0444);
+ MODULE_PARM_DESC(ssc_timestamp_trial, "Try acquisition timestamps on BOOTTIME gravity and game rotation buffers");
+ #endif
+ /* IIO repeat4 s64 elements require a 32-byte-aligned 64-byte scan. */
+-#define SSC_SCAN_MAX 8
++#define SSC_SCAN_MAX (SSC_SAMPLE_MAX + 1)
+ #define SSC_FRONT_LIGHT 3
+ #define SSC_REAR_LIGHT 4
+ 
+@@ -90,7 +90,8 @@ enum ssc_stream_user {
+ enum ssc_kind { SSC_ACCEL, SSC_GYRO, SSC_MAG, SSC_LIGHT, SSC_PROXIMITY, SSC_SAR,
+ 		SSC_TEMPERATURE, SSC_GRAVITY, SSC_QUATERNION, SSC_COLOR_TEMPERATURE,
+ 		SSC_FLICKER, SSC_STEPS, SSC_ORIENT, SSC_TILT, SSC_SIGNIFICANT,
+-		SSC_PERSIST_MOTION, SSC_PERSIST_STILL };
++		SSC_PERSIST_MOTION, SSC_PERSIST_STILL,
++		SSC_SCREEN_DOWN, SSC_EQM, SSC_AMD, SSC_MODE, SSC_MATRIX, SSC_DELTA };
+ struct ssc_description {
+ 	const char *datatype, *api, *name;
+ 	enum ssc_kind kind;
+@@ -131,10 +132,18 @@ static const struct ssc_description ssc_descriptions[SSC_SENSOR_COUNT] = {
+ 	  "uke-ssc-persist-motion", SSC_PERSIST_MOTION, IIO_COUNT, 1, 1 },
+ 	{ "persist_stationary_detect", "sns_persist_stationary_detect.proto",
+ 	  "uke-ssc-persist-still", SSC_PERSIST_STILL, IIO_COUNT, 1, 1 },
++	{ "screen_down", "sns_screen_down.proto", "uke-ssc-screen-down", SSC_SCREEN_DOWN, IIO_COUNT, 2, 1 },
++	{ "eqm", "sns_eqm.proto", "uke-ssc-eqm", SSC_EQM, IIO_COUNT, 16, 1 },
++	{ "amd", "sns_amd.proto", "uke-ssc-amd", SSC_AMD, IIO_COUNT, 1, 1 },
++	{ "device_mode", "sns_device_mode.proto", "uke-ssc-device-mode", SSC_MODE, IIO_COUNT, 9, 1 },
++	{ "gyro_rot_matrix", "sns_gyro_rot_matrix.proto", "uke-ssc-gyro-matrix", SSC_MATRIX, IIO_COUNT, 9, 1 },
++	{ "delta_angle", "sns_delta_angle.proto", "uke-ssc-delta-angle", SSC_DELTA, IIO_COUNT, 3, 1 },
+ };
+ 
+ static unsigned int ssc_sample_channels(const struct ssc_description *d)
+ {
++	if (d->kind >= SSC_SCREEN_DOWN)
++		return d->dimensions;
+ 	if (d->kind == SSC_FLICKER)
+ 		return SSC_FLICKER_CHANNELS;
+ 	return d->kind == SSC_QUATERNION ? 4 :
+@@ -180,7 +189,7 @@ struct ssc_sensor {
+ 	bool heading_registered, heading_buffered, heading_fault;
+ 	struct ssc_stream_stats stats;
+ 	bool input_registered, input_open;
+-	struct iio_chan_spec channel[SSC_SAMPLE_MAX + 1];
++	struct iio_chan_spec channel[SSC_FLICKER_CHANNELS + 1];
+ 	union ssc_flicker_wave_scan *wave_scan;
+ 	struct uke_ssc_flicker_sink *camera_flicker;
+ 	u64 wave_ticks;
+@@ -517,6 +526,11 @@ static DEVICE_ATTR(ssc_time_reference, 0400, ssc_time_reference_show, NULL);
+ static ssize_t ssc_features_show(struct device *, struct device_attribute *, char *);
+ static ssize_t ssc_features_store(struct device *, struct device_attribute *, const char *, size_t);
+ static ssize_t ssc_feature_samples_show(struct device *, struct device_attribute *, char *);
++static ssize_t ssc_algorithms_show(struct device *, struct device_attribute *, char *);
++static ssize_t ssc_algorithm_samples_show(struct device *, struct device_attribute *, char *);
++static struct device_attribute dev_attr_ssc_algorithms =
++	__ATTR(ssc_algorithms, 0600, ssc_algorithms_show, ssc_features_store);
++static DEVICE_ATTR_ADMIN_RO(ssc_algorithm_samples);
+ static DEVICE_ATTR_RW(ssc_features);
+ static DEVICE_ATTR_ADMIN_RO(ssc_feature_samples);
+ static ssize_t ssc_sar_frame_show(struct device *, struct device_attribute *, char *);
+@@ -526,6 +540,8 @@ static DEVICE_ATTR_ADMIN_RO(ssc_sar_algo_frame);
+ 
+ static struct attribute *ssc_observation_attrs[] = {
+ 	&dev_attr_ssc_features.attr,
++	&dev_attr_ssc_algorithms.attr,
++	&dev_attr_ssc_algorithm_samples.attr,
+ 	&dev_attr_ssc_feature_samples.attr,
+ 	&dev_attr_ssc_sar_frame.attr,
+ 	&dev_attr_ssc_sar_algo_frame.attr,
+@@ -805,7 +821,7 @@ static void ssc_publish_locked(struct ssc_sensor *s, const s64 value[SSC_SAMPLE_
+ 	s->sample_sequence++;
+ 	s->error = 0;
+ 	/* Retain a consumed single-output result until explicitly disarmed. */
+-	if (s->description->kind >= SSC_SIGNIFICANT)
++	if (s->description->kind >= SSC_SIGNIFICANT && s->description->kind < SSC_SCREEN_DOWN)
+ 		s->stream_active = false;
+ 	if (push) {
+ 		s64 scan[SSC_SCAN_MAX] = {};
+@@ -1084,6 +1100,69 @@ static int ssc_sar_standard(struct ssc_sensor *s, const struct uke_ssc_event *ev
+ 	return 0;
+ }
+ 
++/*
++ * Uke QSH decodes screen_down and eqm as standard sensor vectors.
++ * Do not treat an EQM descriptor as sixteen independent scalar events.
++ * Expose raw finite words without interpreting vendor units.
++ */
++static int ssc_algorithm_event(const struct ssc_description *d,
++			       const struct uke_ssc_event *event, s64 *out)
++{
++	struct uke_ssc_view p = event->payload;
++	struct uke_ssc_sample sample;
++	unsigned int i;
++	u32 id;
++	int ret;
++
++	switch (d->kind) {
++	case SSC_AMD:
++		if (event->message != 772)
++			return -ENOMSG;
++		if (p.size != 2 || p.data[0] != 8 || p.data[1] > 2)
++			return -EBADMSG;
++		out[0] = p.data[1];
++		return 0;
++	case SSC_MODE:
++		if (event->message != 772)
++			return -ENOMSG;
++		if (!p.size || p.size % 6 || p.size > 54)
++			return -EBADMSG;
++		/* Repeated mode_spec. Absent modes differ from inactive modes. */
++		for (i = 0; i < 9; i++)
++			out[i] = 0xffffffffU;
++		for (i = 0; i < p.size; i += 6) {
++			const u8 *m = p.data + i;
++
++			if (m[0] != 10 || m[1] != 4 || m[2] != 8 || m[4] != 16 ||
++			    m[3] > 8 || m[5] > 2 || out[m[3]] != 0xffffffffU)
++				return -EBADMSG;
++			out[m[3]] = m[5];
++		}
++		return 0;
++	case SSC_SCREEN_DOWN:
++		id = 1025;
++		break;
++	case SSC_EQM:
++		id = 1058;
++		break;
++	case SSC_MATRIX:
++		id = 1024;
++		break;
++	default:
++		return -ENOMSG;
++	}
++	if (event->message != id)
++		return -ENOMSG;
++	ret = uke_ssc_decode_sample(p, d->dimensions, &sample);
++	if (ret)
++		return ret;
++	if (!sample.status)
++		return -EAGAIN;
++	for (i = 0; i < d->dimensions; i++)
++		out[i] = sample.value[i];
++	return 0;
++}
++
+ static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *event,
+ 			     s64 value[SSC_SAMPLE_MAX])
+ {
+@@ -1093,6 +1172,8 @@ static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *e
+ 	unsigned int i;
+ 	int ret;
+ 
++	if (d->kind >= SSC_SCREEN_DOWN)
++		return ssc_algorithm_event(d, event, value);
+ 	if (d->kind >= SSC_STEPS)
+ 		return ssc_feature_event(d->kind, event, value);
+ 	if (s->standard_sar || (d->kind == SSC_SAR && event->message == 1025))
+@@ -1204,6 +1285,19 @@ static bool ssc_attributes_usable(const struct ssc_description *description,
+ 		!strcmp(description->datatype, "ambient_light_back") &&
+ 		!strcmp(attributes->name, "sip1328 back ambient");
+ 
++	if (description->kind >= SSC_SCREEN_DOWN) {
++		if (!attributes->available || attributes->hlos_incompatible)
++			return false;
++		switch (description->kind) {
++		case SSC_MATRIX:
++			return !attributes->stream_type && ssc_rate(attributes);
++		case SSC_DELTA:
++			/* No verified public event schema. Discovery only. */
++			return false;
++		default:
++			return attributes->stream_type == 1;
++		}
++	}
+ 	if (description->kind >= SSC_STEPS)
+ 		return attributes->available && !attributes->hlos_incompatible &&
+ 		       attributes->stream_type == (description->kind >= SSC_SIGNIFICANT ? 2 : 1);
+@@ -1233,6 +1327,8 @@ static int ssc_sensor_attributes(struct ssc_sensor *s, struct uke_ssc_view wire,
+ 
+ 	s->standard_sar = false;
+ 	ret = uke_ssc_decode_attributes(wire, d->datatype, d->api, out);
++	if (ret == -ENOMSG && (d->kind == SSC_SCREEN_DOWN || d->kind == SSC_EQM))
++		return uke_ssc_decode_attributes(wire, d->datatype, "sns_std_sensor.proto", out);
+ 	if (ret != -ENOMSG || d->kind != SSC_SAR || strcmp(d->datatype, "sar_algo"))
+ 		return ret;
+ 
+@@ -1791,9 +1887,61 @@ static int ssc_stream_put(struct ssc_sensor *s, unsigned int user)
+ 	return remaining ? 0 : ssc_stop(s);
+ }
+ 
++/* Keep the original feature list and scalar ABI stable for older clients. */
++static ssize_t ssc_algorithms_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct ssc_controller *c = dev_get_drvdata(dev);
++	unsigned long flags;
++	unsigned int i;
++	ssize_t n = 0;
++
++	spin_lock_irqsave(&c->state, flags);
++	for (i = 0; i < SSC_SENSOR_COUNT; i++) {
++		struct ssc_sensor *s = &c->sensor[i];
++		bool ready = ssc_current(c) && s->ready && !s->need_stop;
++
++		if (s->description->kind < SSC_SCREEN_DOWN)
++			continue;
++		n += sysfs_emit_at(buf, n, "%s %u %u %u %u %d %llu\n",
++				   s->description->datatype, ready,
++				   !!(s->stream_users & SSC_STREAM_FEATURE),
++				   ready && s->stream_active, s->have_suid, s->error,
++				   s->stats.malformed);
++	}
++	spin_unlock_irqrestore(&c->state, flags);
++	return n;
++}
++
++static ssize_t ssc_algorithm_samples_show(struct device *dev,
++					  struct device_attribute *attr, char *buf)
++{
++	struct ssc_controller *c = dev_get_drvdata(dev);
++	unsigned long flags;
++	unsigned int i, j;
++	ssize_t n = 0;
++
++	spin_lock_irqsave(&c->state, flags);
++	for (i = 0; i < SSC_SENSOR_COUNT; i++) {
++		struct ssc_sensor *s = &c->sensor[i];
++
++		if (s->description->kind < SSC_SCREEN_DOWN || !ssc_current(c) ||
++		    !s->ready || !s->stream_active || s->need_stop || s->error ||
++		    !s->ticks || !(s->stream_users & SSC_STREAM_FEATURE))
++			continue;
++		n += sysfs_emit_at(buf, n, "%s %llu %llu", s->description->datatype,
++				   s->sample_sequence, s->ticks);
++		for (j = 0; j < s->description->dimensions; j++)
++			n += sysfs_emit_at(buf, n, " %08x", (u32)s->sample[j]);
++		n += sysfs_emit_at(buf, n, "\n");
++	}
++	spin_unlock_irqrestore(&c->state, flags);
++	return n;
++}
++
+ static bool ssc_feature(const struct ssc_sensor *s)
+ {
+-	return s->description->kind == SSC_SAR || s->description->kind >= SSC_STEPS;
++	return s->description->kind == SSC_SAR ||
++	       (s->description->kind >= SSC_STEPS && s->description->kind < SSC_SCREEN_DOWN);
+ }
+ 
+ static ssize_t ssc_features_show(struct device *dev, struct device_attribute *attr, char *buf)
+@@ -1862,7 +2010,8 @@ static ssize_t ssc_features_store(struct device *dev, struct device_attribute *a
+ 		bool held;
+ 		int ret = 0;
+ 
+-		if (!ssc_feature(s) || strlen(name) != len - 2 || memcmp(buf, name, len - 2))
++		if ((attr == &dev_attr_ssc_algorithms ? s->description->kind < SSC_SCREEN_DOWN :
++		     !ssc_feature(s)) || strlen(name) != len - 2 || memcmp(buf, name, len - 2))
+ 			continue;
+ 		mutex_lock(&c->control);
+ 		spin_lock_irqsave(&c->state, flags);
+diff --git a/drivers/soc/qcom/uke-dcvs-fp.h b/drivers/soc/qcom/uke-dcvs-fp.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6dcbada117d28503b957084a250b61e4cfef479b
+--- /dev/null
++++ b/drivers/soc/qcom/uke-dcvs-fp.h
+@@ -0,0 +1,236 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Uke's dedicated APPS DRV2 fast TCS. Command layout and vote units
++ * follow MiCode drivers/soc/qcom/dcvs/{dcvs_fp,dcvs}.c. The native LLCC
++ * monitor is the sole consumer. No userspace clock or register interface.
++ */
++#include <linux/of_platform.h>
++#include <linux/unaligned.h>
++#include <soc/qcom/cmd-db.h>
++#include <soc/qcom/rpmh-uke.h>
++#include <dt-bindings/soc/qcom,rpmh-rsc.h>
++#include "rpmh-uke-internal.h"
++
++struct uke_fp {
++	struct device *dev;
++	struct tcs_cmd cmd[2];
++	struct mutex lock;
++	u32 width, unit, table[6], khz;
++	u64 changes, failures;
++};
++
++static int uke_fp_encode(const struct uke_fp *fp, u32 khz, u32 *vote)
++{
++	unsigned int i;
++	u64 raw;
++
++	if (!fp->unit || !fp->width)
++		return -EINVAL;
++	if (khz) {
++		for (i = 0; i < ARRAY_SIZE(fp->table); i++)
++			if (fp->table[i] == khz)
++				break;
++		if (i == ARRAY_SIZE(fp->table))
++			return -ERANGE;
++	}
++	raw = div_u64((u64)khz * fp->width, fp->unit);
++	if (raw > BCM_TCS_CMD_VOTE_MASK || (khz && !raw))
++		return -ERANGE;
++	*vote = raw;
++	return 0;
++}
++
++static int uke_fp_llcc(struct uke_fp *fp, u32 khz)
++{
++	u32 vote;
++	int ret;
++
++	ret = uke_fp_encode(fp, khz, &vote);
++	if (ret)
++		return ret;
++	mutex_lock(&fp->lock);
++	if (khz != fp->khz) {
++		fp->cmd[1].data = BCM_TCS_CMD(1, 1, 0, vote);
++		ret = rpmh_update_fast_path(fp->dev, fp->cmd, ARRAY_SIZE(fp->cmd), BIT(1));
++		if (ret) {
++			fp->failures++;
++		} else {
++			fp->khz = khz;
++			fp->changes++;
++		}
++	}
++	mutex_unlock(&fp->lock);
++	return ret;
++}
++
++static ssize_t fast_path_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct uke_fp *fp = dev_get_drvdata(dev);
++	ssize_t n;
++
++	mutex_lock(&fp->lock);
++	n = sysfs_emit(buf, "llcc_khz=%u changes=%llu errors=%llu\n",
++		       fp->khz, fp->changes, fp->failures);
++	mutex_unlock(&fp->lock);
++	return n;
++}
++static DEVICE_ATTR_RO(fast_path);
++static struct attribute *uke_fp_attrs[] = { &dev_attr_fast_path.attr, NULL };
++ATTRIBUTE_GROUPS(uke_fp);
++
++static int uke_fp_resource(struct uke_fp *fp, unsigned int index)
++{
++	const char *prop = index ? "qcom,llcc-bcm-name" : "qcom,ddr-bcm-name";
++	const char *name;
++	const u8 *data;
++	size_t size;
++
++	if (of_property_read_string(fp->dev->of_node, prop, &name) ||
++	    strcmp(name, index ? "SH5" : "MC4") ||
++	    cmd_db_read_slave_id(name) != CMD_DB_HW_BCM)
++		return -ENODEV;
++	fp->cmd[index].addr = cmd_db_read_addr(name);
++	data = cmd_db_read_aux_data(name, &size);
++	if (!fp->cmd[index].addr || IS_ERR_OR_NULL(data) || size != 8 ||
++	    !get_unaligned_le32(data) || !get_unaligned_le16(data + 4) ||
++	    data[6] != index || data[7])
++		return -EINVAL;
++	if (index) {
++		fp->unit = get_unaligned_le32(data) / 1000;
++		fp->width = get_unaligned_le16(data + 4);
++	}
++	fp->cmd[index].data = BCM_TCS_CMD(1, 1, 0, 0);
++	return 0;
++}
++
++static int uke_fp_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct rsc_drv *drv;
++	struct tcs_group *tcs;
++	struct uke_fp *fp;
++	struct device_node *hw, *path, *voter, *table;
++	unsigned int i;
++	u32 id, val;
++	int ret;
++
++	if (!of_machine_is_compatible("xiaomi,uke") ||
++	    !of_machine_is_compatible("qcom,sm7675") || !dev->parent ||
++	    !dev->parent->parent ||
++	    !of_device_is_compatible(dev->parent->parent->of_node, "qcom,rpmh-rsc") ||
++	    of_property_read_u32(dev->parent->of_node, "qcom,drv-id", &id) || id != 2 ||
++	    cmd_db_is_standalone())
++		return -ENODEV;
++	drv = dev_get_drvdata(dev->parent);
++	if (!drv || drv->dev != dev->parent || !drv->initialized ||
++	    drv->id != 2 || drv->num_channels != 1)
++		return -ENODEV;
++	tcs = &drv->ch[0].tcs[FAST_PATH_TCS];
++	if (tcs->num_tcs != 1 || tcs->ncpt < 2)
++		return -ENODEV;
++	fp = devm_kzalloc(dev, sizeof(*fp), GFP_KERNEL);
++	if (!fp)
++		return -ENOMEM;
++	fp->dev = dev;
++	mutex_init(&fp->lock);
++	for (i = 0; i < ARRAY_SIZE(fp->cmd); i++) {
++		ret = uke_fp_resource(fp, i);
++		if (ret)
++			return ret;
++		hw = of_find_node_by_path(i ? "/soc/qcom,dcvs/llcc" : "/soc/qcom,dcvs/ddr");
++		if (!hw)
++			return -ENODEV;
++		path = of_get_child_by_name(hw, "fp");
++		table = of_parse_phandle(hw, "qcom,freq-tbl", 0);
++		voter = path ? of_parse_phandle(path, "qcom,fp-voter", 0) : NULL;
++		if (!of_device_is_available(hw) || !path || !of_device_is_available(path) ||
++		    !of_device_is_compatible(path, "qcom,dcvs-path") ||
++		    voter != dev->of_node || !table ||
++		    of_property_read_u32(path, "qcom,dcvs-path-type", &val) || val != 1)
++			ret = -EINVAL;
++		if (!ret && i &&
++		    (of_property_count_u32_elems(table, "qcom,freq-tbl") != ARRAY_SIZE(fp->table) ||
++		     of_property_read_u32_array(table, "qcom,freq-tbl", fp->table,
++						ARRAY_SIZE(fp->table))))
++			ret = -EINVAL;
++		of_node_put(table);
++		of_node_put(voter);
++		of_node_put(path);
++		of_node_put(hw);
++		if (ret)
++			return ret;
++	}
++	if (fp->cmd[0].addr == fp->cmd[1].addr)
++		return -EINVAL;
++	for (i = 0; i < ARRAY_SIZE(fp->table); i++)
++		if (!fp->table[i] || (i && fp->table[i] <= fp->table[i - 1]) ||
++		    uke_fp_encode(fp, fp->table[i], &val))
++			return -ERANGE;
++
++	/* Match OEM sleep/wake handling. Never trigger an active DDR request
++	 * from LLCC demand or substitute a guessed DDR monitor.
++	 */
++	ret = rpmh_init_fast_path(dev, fp->cmd, ARRAY_SIZE(fp->cmd));
++	if (!ret)
++		ret = rpmh_write_async(dev, RPMH_SLEEP_STATE, fp->cmd, ARRAY_SIZE(fp->cmd));
++	if (ret)
++		return ret;
++	for (i = 0; i < ARRAY_SIZE(fp->cmd); i++)
++		fp->cmd[i].data = BCM_TCS_CMD(1, 1, 0, 1);
++	ret = rpmh_write_async(dev, RPMH_WAKE_ONLY_STATE, fp->cmd, ARRAY_SIZE(fp->cmd));
++	if (ret)
++		return ret;
++	for (i = 0; i < ARRAY_SIZE(fp->cmd); i++)
++		fp->cmd[i].data = BCM_TCS_CMD(1, 1, 0, 0);
++	platform_set_drvdata(pdev, fp);
++	return 0;
++}
++
++static const struct of_device_id uke_fp_match[] = {
++	{ .compatible = "qcom,dcvs-fp" }, { }
++};
++static struct platform_driver uke_fp_driver = {
++	.probe = uke_fp_probe,
++	.driver = {
++		.name = "uke-dcvs-fp",
++		.of_match_table = uke_fp_match,
++		.dev_groups = uke_fp_groups,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(uke_fp_driver);
++
++/* The APPS controller is built in and the DT is fixed. A consumer link
++ * orders teardown. Keep the normal ICC path if no qualified voter binds.
++ */
++static struct uke_fp *uke_fp_get(struct device *dev)
++{
++	struct device_node *grp, *path, *voter;
++	struct platform_device *supplier;
++	struct uke_fp *fp = NULL;
++
++	grp = of_get_child_by_name(dev->of_node, "llcc");
++	if (!grp)
++		return NULL;
++	path = of_parse_phandle(grp, "qcom,sampling-path", 0);
++	of_node_put(grp);
++	if (!path)
++		return NULL;
++	if (!of_node_name_eq(path->parent, "llcc") || !of_device_is_available(path)) {
++		of_node_put(path);
++		return NULL;
++	}
++	voter = of_parse_phandle(path, "qcom,fp-voter", 0);
++	of_node_put(path);
++	if (!voter)
++		return NULL;
++	supplier = of_find_device_by_node(voter);
++	of_node_put(voter);
++	if (!supplier)
++		return NULL;
++	if (supplier->dev.driver == &uke_fp_driver.driver &&
++	    device_link_add(dev, &supplier->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
++		fp = platform_get_drvdata(supplier);
++	put_device(&supplier->dev);
++	return fp;
++}
+diff --git a/drivers/soc/qcom/uke-memlat.c b/drivers/soc/qcom/uke-memlat.c
+index f8246d56e17f488fd85b07d600935f49597af943..d16183030c80d727fece3d43054a3309e10004ba 100644
+--- a/drivers/soc/qcom/uke-memlat.c
++++ b/drivers/soc/qcom/uke-memlat.c
+@@ -21,6 +21,13 @@
+ #include <linux/smp.h>
+ #include <linux/workqueue.h>
+ #include "uke-memlat-policy.h"
++#if IS_ENABLED(CONFIG_QCOM_RPMH_UKE)
++#include "uke-dcvs-fp.h"
++#else
++struct uke_fp;
++static struct uke_fp *uke_fp_get(struct device *dev) { return NULL; }
++static int uke_fp_llcc(struct uke_fp *fp, u32 khz) { return -ENODEV; }
++#endif
+ 
+ #define UKE_MEMLAT_MONITORS 7
+ #define UKE_MEMLAT_SAMPLE_MS 8
+@@ -39,6 +46,7 @@ struct uke_memlat_monitor {
+ };
+ 
+ struct uke_memlat {
++	struct uke_fp *fp;
+ 	struct device *dev;
+ 	struct mutex lock;
+ 	struct delayed_work work;
+@@ -151,7 +159,10 @@ static int uke_memlat_commit(struct uke_memlat *p, const u32 vote[2])
+ 				p->l3_limited_votes++;
+ 			continue;
+ 		}
+-		ret = icc_set_bw(p->path[i], 0, target * width[i]);
++		if (!i && p->fp)
++			ret = uke_fp_llcc(p->fp, target);
++		else
++			ret = icc_set_bw(p->path[i], 0, target * width[i]);
+ 		if (i == 1 && target && ret == -ERANGE) {
+ 			u32 next;
+ 
+@@ -422,6 +433,7 @@ static int uke_memlat_probe(struct platform_device *pdev)
+ 		if (!p->path[i])
+ 			return -ENODEV;
+ 	}
++	p->fp = uke_fp_get(p->dev);
+ 	p->queue = alloc_workqueue("uke-memlat", WQ_FREEZABLE | WQ_UNBOUND, 1);
+ 	if (!p->queue)
+ 		return -ENOMEM;
+diff --git a/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c b/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+index 758da50ef688b079edf68b11b62814a471e0d798..0cbea1d7c37882330e92b155321ada2a84dc566f 100644
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+@@ -28,6 +28,9 @@
+ #define UKE_FS19XX_DEVICE_SCENARIO 0xffffffffU /* APM_PROP_ID_DONT_CARE */
+ 
+ struct q6apm_fs19xx {
++	u64 attempts, prepared, failed;
++	int prepare_error;
++	bool vi_map_ack, tx_ack, rx_ack;
+ 	struct mutex lock;
+ 	struct q6apm *apm;
+ 	struct delayed_work bsg_work;
+@@ -48,6 +51,32 @@ struct q6apm_fs19xx {
+ };
+ 
+ #include "uke-fs19xx-initial-ready.h"
++/* Observe only existing, synchronous SET_CFG completions. No new DSP
++ * command, payload, calibration or writable control is exposed here.
++ */
++static ssize_t fs19xx_dsp_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct q6apm *apm = dev_get_drvdata(dev);
++	struct q6apm_fs19xx *fs = apm ? apm->fs19xx : NULL;
++	bool live;
++
++	if (!fs)
++		return -ENODEV;
++	guard(mutex)(&fs->lock);
++	if (!fs->admitted || fs->removing)
++		return -ENODEV;
++	live = fs->owner && fs->data.calibrated &&
++		(fs->data.status == UKE_FS_PREPARED || fs->data.status == UKE_FS_RUNNING);
++	return sysfs_emit(buf,
++			  "attempts=%llu prepared=%llu failed=%llu running=%u vi_map_ack=%u tx_ack=%u rx_ack=%u last_error=%d\n",
++			  fs->attempts, fs->prepared, fs->failed,
++			  live && fs->data.status == UKE_FS_RUNNING,
++			  live && fs->vi_map_ack, live && fs->tx_ack,
++			  live && fs->rx_ack, fs->prepare_error);
++}
++static DEVICE_ATTR_ADMIN_RO(fs19xx_dsp);
++static struct attribute *fs19xx_dsp_attrs[] = { &dev_attr_fs19xx_dsp.attr, NULL };
++static const struct attribute_group fs19xx_dsp_group = { .attrs = fs19xx_dsp_attrs };
+ 
+ /* No pointer into a removable APM device is exposed to an amplifier. */
+ static DEFINE_MUTEX(fs19xx_listeners_lock);
+@@ -413,6 +442,8 @@ int q6apm_fs19xx_init(struct q6apm *apm)
+ 	if (ret)
+ 		return admitted ? ret : 0;
+ 	apm->fs19xx = fs;
++	if (admitted && devm_device_add_group(apm->dev, &fs19xx_dsp_group))
++		dev_warn(apm->dev, "DSP status unavailable\n");
+ 	return 0;
+ }
+ 
+@@ -836,6 +867,15 @@ static int fs19xx_send(void *context, u32 instance, u32 parameter, const u8 *dat
+ 	header->error_code = 0;
+ 	memcpy(header + 1, data, bytes);
+ 	ret = q6apm_send_cmd_sync(graph->apm, pkt, 0);
++	if (!ret && bytes == 4) {
++		struct q6apm_fs19xx *fs = graph->apm->fs19xx;
++
++		lockdep_assert_held(&fs->lock);
++		if (instance == UKE_FS19XX_TX_IID && parameter == 0x11111601)
++			fs->tx_ack = data[0] == 1;
++		if (instance == UKE_FS19XX_RX_IID && parameter == 0x11111611)
++			fs->rx_ack = data[0] == 1;
++	}
+ 	memzero_explicit(header + 1, bytes);
+ 	kfree(pkt);
+ 	return ret;
+@@ -853,11 +893,18 @@ int q6apm_fs19xx_prepare(struct q6apm_graph *graph)
+ 	if (!q6apm_fs19xx_bsg_reusable())
+ 		return -EBUSY;
+ 	fs19xx_gate(0);
++	fs->attempts++;
++	fs->tx_ack = fs->rx_ack = false;
+ 	ret = fs19xx_send(graph, 0x4960, 0x0800108a, vi_map, sizeof(vi_map));
++	fs->vi_map_ack = !ret;
+ 	if (fs->data.status == UKE_FS_PREPARED)
+ 		fs->data.status = UKE_FS_READY;
+ 	if (!ret) ret = uke_fs19xx_prepare(&fs->data, fs19xx_send, graph);
++	fs->prepare_error = ret;
++	if (!ret)
++		fs->prepared++;
+ 	if (ret) {
++		fs->failed++;
+ 		uke_fs19xx_erase(&fs->data);
+ 		fs->data.status = UKE_FS_FAULT;
+ 	}
