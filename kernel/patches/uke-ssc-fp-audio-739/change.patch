@@ -1,5 +1,5 @@
 diff --git a/drivers/iio/common/uke-ssc/uke-ssc-iio.c b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
-index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..af049eef14109ec5e07f51e293c94b4f38777e92 100644
+index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c202301d32dd359f9c9cbe77908e0f9699c11740 100644
 --- a/drivers/iio/common/uke-ssc/uke-ssc-iio.c
 +++ b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
 @@ -51,14 +51,14 @@
@@ -73,7 +73,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..af049eef14109ec5e07f51e293c94b4f
 +static ssize_t ssc_algorithms_show(struct device *, struct device_attribute *, char *);
 +static ssize_t ssc_algorithm_samples_show(struct device *, struct device_attribute *, char *);
 +static struct device_attribute dev_attr_ssc_algorithms =
-+	__ATTR(ssc_algorithms, 0600, ssc_algorithms_show, ssc_features_store);
++	__ATTR(ssc_algorithms, 0644, ssc_algorithms_show, ssc_features_store);
 +static DEVICE_ATTR_ADMIN_RO(ssc_algorithm_samples);
  static DEVICE_ATTR_RW(ssc_features);
  static DEVICE_ATTR_ADMIN_RO(ssc_feature_samples);
