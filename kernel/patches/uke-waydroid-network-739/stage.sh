@@ -9,8 +9,9 @@ test ! -e waydroid
 test "$(grep -Fc ' "$@"' apply.sh)" = 1
 mkdir waydroid
 install -m 644 "$src/../../configs/profiles/waydroid-network.config" waydroid/
+install -m 644 "$src"/{netd-before.config,netd-after.config,resolved-network.sh} waydroid/
 install -m 755 "$src/build-with-layer.sh" "$src/../../tests/check-waydroid-network.sh" waydroid/
-(cd waydroid && sha256sum build-with-layer.sh check-waydroid-network.sh waydroid-network.config > SHA256SUMS)
+(cd waydroid && sha256sum netd-before.config netd-after.config resolved-network.sh build-with-layer.sh check-waydroid-network.sh waydroid-network.config > SHA256SUMS)
 sed -i 's| "\$@"$| bash "$d/waydroid/build-with-layer.sh" "${4:?missing Kbuild output directory}" "$@"|' apply.sh
 grep -Fq '"$d/waydroid/build-with-layer.sh"' apply.sh
 sed -i '/^bash .*waydroid\/build-with-layer/i [[ $1 == bash && $2 == */build-with-devel.sh ]] || exit 1' apply.sh
