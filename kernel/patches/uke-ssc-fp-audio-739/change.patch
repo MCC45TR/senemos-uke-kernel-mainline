@@ -1413,6 +1413,17 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  			if (cpu->id == UKE_COMPRESSED_FE) {
  				const struct snd_soc_pcm_stream *playback = &cpu->driver->playback;
  
+@@ -230,6 +248,10 @@
+ 			continue;
+ 		if (!rtd->pcm)
+ 			break;
++		/* Keep card->driver_name as the firmware alias. Select the
++		 * parallel-safe UCM revision only on the fitted full card.
++		 */
++		strscpy(card->snd_card->driver, "uke7_3_9-65u");
+ 		ret = uke_dp_eld_to_frontend(card->snd_card, rtd->pcm->device);
+ 		if (ret)
+ 			dev_warn(card->dev, "DP ELD frontend mapping unavailable: %d\n", ret);
 --- a/sound/soc/codecs/hdmi-codec.c
 +++ b/sound/soc/codecs/hdmi-codec.c
 @@ -535,6 +535,25 @@

@@ -8,5 +8,5 @@ b7f38d95318df75137171dacb71455c5ee0bb910d19234322dc06b88bb670a07  sound/soc/qcom
 92e91d56e0098936b9a532f6b1f2feb4f02307b16add68f709310aa67521db8b  include/linux/ktz8866-uke.h
 2894850f06946779e970465671863ad131bbc0adca9a2b955b7d0b47a2fd3e2d  sound/soc/qcom/qdsp6/audioreach.c
 e10c0aad9329f936e2587109db117c83a36069887dd1615b76aa3dbb2cc2217b  sound/soc/qcom/qdsp6/q6apm-dai.c
-5bcb3b2811e1e4520d7cb1fb9aa3af83ee60dbc122e464c4a5efcbec6433ebc5  sound/soc/qcom/uke-audio-card.c
+1d1863976482d95d773689958ac7c92528dec2deeba723dfaaa23365d4619eb1  sound/soc/qcom/uke-audio-card.c
 6aae744ef38e1e186681c73a3f3bf220c039db3949c97eda5e95da4a923c6b09  sound/soc/codecs/hdmi-codec.c

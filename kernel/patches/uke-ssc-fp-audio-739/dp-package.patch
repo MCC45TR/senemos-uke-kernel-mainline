@@ -1,0 +1,9 @@
+--- a/senemos-uke-linux-kernel-mainline-dev.spec
++++ b/senemos-uke-linux-kernel-mainline-dev.spec
+@@ -4277,1 +4277,2 @@
+ bash native-profile/packaging/native/prepare-pcm-surround-full733.sh "$PWD" %{_uke_out} install '%{buildroot}'
++bash native-generated/layer/algorithms/install-dp.sh '%{buildroot}' '%{uke_audio_driver}'
+@@ -4531,1 +4532,3 @@
+ /usr/share/alsa/ucm2/conf.d/%{uke_audio_driver}/
++/usr/share/alsa/ucm2/Qualcomm/uke7_3_9-65u/
++/usr/share/alsa/ucm2/conf.d/uke7_3_9-65u/
