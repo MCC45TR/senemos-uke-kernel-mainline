@@ -50,3 +50,73 @@ for cc in gcc clang; do
     gcc -fsanitize=undefined check.o -o check
     ./check
 done
+
+# Compile the exact admission functions against the matching UAPI and ELD header.
+{
+cat <<'C'
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+typedef uint8_t u8;
+#define BIT(n) (1U << (n))
+#define MAX_ELD_BYTES 128
+#include "uapi/sound/compress_params.h"
+#include "drm/drm_eld.h"
+C
+sed -n '/^static bool uke_compr_valid(/,/^}/p' "$root/sound/soc/qcom/qdsp6/q6apm-dai.c"
+sed -n '/^static bool uke_dp_lpcm(/,/^}/p' "$root/sound/soc/codecs/hdmi-codec.c"
+cat <<'C'
+int main(void)
+{
+	struct snd_codec c = {
+		.id = SND_AUDIOCODEC_AAC, .sample_rate = 48000,
+		.ch_in = 2, .ch_out = 2,
+		.ch_mode = SND_AUDIOMODE_AAC_LC, .format = SND_AUDIOSTREAMFORMAT_MP4ADTS,
+	};
+	u8 e[MAX_ELD_BYTES] = { [0] = 2 << 3, [2] = 6, [5] = 2 << 4,
+		[20] = 15, 4, 1, 9, 4, 1 };
+	assert(uke_compr_valid(&c));
+	c.format = SND_AUDIOSTREAMFORMAT_RAW;
+	assert(!uke_compr_valid(&c));
+	c.format = c.ch_mode = 0;
+	assert(uke_compr_valid(&c));
+	c.ch_in = 6;
+	assert(!uke_compr_valid(&c));
+	c.ch_in = 2;
+	c.id = SND_AUDIOCODEC_FLAC;
+	assert(!uke_compr_valid(&c));
+	c.options.flac_d.min_blk_size = 16;
+	c.options.flac_d.max_blk_size = 65535;
+	assert(uke_compr_valid(&c));
+	c.options.flac_d.sample_size = 24;
+	assert(uke_compr_valid(&c));
+	c.options.flac_d.min_frame_size = 500;
+	c.options.flac_d.max_frame_size = 200;
+	assert(!uke_compr_valid(&c));
+	assert(uke_dp_lpcm(e, 8, 0x13));
+	assert(uke_dp_lpcm(e, 6, 0x0b));
+	assert(!uke_dp_lpcm(e, 8, 0x0b));
+	e[21] = 2;
+	assert(!uke_dp_lpcm(e, 6, 0x0b));
+	e[21] = 4;
+	e[22] = 4;
+	assert(!uke_dp_lpcm(e, 8, 0x13));
+	e[22] = 1;
+	e[20] = 0x15;
+	assert(!uke_dp_lpcm(e, 6, 0x0b));
+	e[20] = 13;
+	assert(uke_dp_lpcm(e, 6, 0x0b));
+	assert(!uke_dp_lpcm(e, 8, 0x13));
+	e[2] = 4;
+	assert(!uke_dp_lpcm(e, 6, 0x0b));
+	puts("Uke AAC/FLAC and DisplayPort LPCM admission passed");
+}
+C
+} >check.c
+for cc in gcc clang; do
+    "$cc" -iquote "$root/include" -Wall -Wextra -Werror -O2 -fsanitize=undefined -fno-sanitize-recover=all -c check.c -o check.o
+    gcc -fsanitize=undefined check.o -o check
+    ./check
+done

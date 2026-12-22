@@ -1241,3 +1241,176 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  static inline int ktz8866_uke_panel_power(struct backlight_device *bd, bool on)
  {
  	return on ? backlight_enable(bd) : backlight_disable(bd);
+--- a/sound/soc/qcom/qdsp6/audioreach.c
++++ b/sound/soc/qcom/qdsp6/audioreach.c
+@@ -2,6 +2,7 @@
+ // Copyright (c) 2020, Linaro Limited
+ 
+ #include <linux/kernel.h>
++#include <linux/of.h>
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/apr.h>
+ #include <sound/soc.h>
+@@ -977,7 +978,9 @@
+ 		p = p + sizeof(*media_fmt_hdr);
+ 		aac_cfg = p;
+ 		aac_cfg->aac_fmt_flag = 0;
+-		aac_cfg->audio_obj_type = 5;
++		/* ADTS AAC-LC uses MPEG-4 Audio Object Type 2. */
++		aac_cfg->audio_obj_type = mcfg->codec.ch_mode == SND_AUDIOMODE_AAC_LC ||
++			(!mcfg->codec.ch_mode && of_machine_is_compatible("xiaomi,uke")) ? 2 : 5;
+ 		aac_cfg->num_channels = mcfg->num_channels;
+ 		aac_cfg->total_size_of_PCE_bits = 0;
+ 		aac_cfg->sample_rate = mcfg->sample_rate;
+@@ -1038,6 +1041,12 @@
+ 	int iid = graph->shm_iid;
+ 	int payload_size = sizeof(struct apm_sh_module_media_fmt_cmd);
+ 
++	/* A gapless update carries the same typed body as initial setup. */
++	if (mcfg->fmt == SND_AUDIOCODEC_FLAC)
++		payload_size = sizeof(*header) + sizeof(struct payload_media_fmt_flac_t);
++	else if (mcfg->fmt == SND_AUDIOCODEC_AAC)
++		payload_size = sizeof(*header) + sizeof(struct payload_media_fmt_aac_t);
++
+ 	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_cmd_pkt(payload_size,
+ 					DATA_CMD_WR_SH_MEM_EP_MEDIA_FORMAT,
+ 					0, graph->port->id, iid);
+@@ -1460,6 +1469,9 @@
+ 
+ 	/* Compressed descriptors include their own channel information. */
+ 	switch (mcfg->fmt) {
++	case SND_AUDIOCODEC_AAC:
++		payload_size = ALIGN(sizeof(*header) + sizeof(struct payload_media_fmt_aac_t), 8);
++		break;
+ 	case SND_AUDIOCODEC_OPUS_RAW:
+ 		payload_size = ALIGN(sizeof(*header) + sizeof(struct payload_media_fmt_opus_t), 8);
+ 		break;
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -985,6 +985,28 @@
+ 					  struct snd_compr_stream *stream,
+ 					  struct snd_compr_codec_caps *codec)
+ {
++	if (of_machine_is_compatible("xiaomi,uke") &&
++	    (codec->codec == SND_AUDIOCODEC_AAC || codec->codec == SND_AUDIOCODEC_FLAC)) {
++		struct snd_codec_desc *desc = &codec->descriptor[0];
++
++		memset(desc, 0, sizeof(*desc));
++		codec->num_descriptors = 1;
++		desc->max_ch = 2;
++		desc->num_sample_rates = 2;
++		desc->sample_rates[0] = 44100;
++		desc->sample_rates[1] = 48000;
++		if (codec->codec == SND_AUDIOCODEC_AAC) {
++			desc->profiles = SND_AUDIOPROFILE_AAC;
++			desc->modes = SND_AUDIOMODE_AAC_LC | SND_AUDIOMODE_AAC_HE;
++			desc->formats = SND_AUDIOSTREAMFORMAT_MP4ADTS |
++					SND_AUDIOSTREAMFORMAT_MP2ADTS;
++		} else {
++			desc->profiles = SND_AUDIOPROFILE_FLAC;
++			desc->formats = SND_AUDIOSTREAMFORMAT_FLAC;
++		}
++		return 0;
++	}
++
+ 	switch (codec->codec) {
+ 	case SND_AUDIOCODEC_MP3:
+ 		*codec = q6apm_compr_caps;
+@@ -1076,6 +1098,29 @@
+ 	return count;
+ }
+ 
++/* PipeWire can leave mode and format unset for a complete stream. */
++static bool uke_compr_valid(const struct snd_codec *c)
++{
++	const struct snd_dec_flac *flac = &c->options.flac_d;
++
++	if (c->id != SND_AUDIOCODEC_AAC && c->id != SND_AUDIOCODEC_FLAC)
++		return true;
++	if (c->ch_in != 2 || c->ch_out != 2 ||
++	    (c->sample_rate != 44100 && c->sample_rate != 48000))
++		return false;
++
++	if (c->id == SND_AUDIOCODEC_AAC)
++		return (!c->format || c->format == SND_AUDIOSTREAMFORMAT_MP2ADTS ||
++			c->format == SND_AUDIOSTREAMFORMAT_MP4ADTS) &&
++		       (!c->ch_mode || c->ch_mode == SND_AUDIOMODE_AAC_LC ||
++			c->ch_mode == SND_AUDIOMODE_AAC_HE);
++
++	return (!c->format || c->format == SND_AUDIOSTREAMFORMAT_FLAC) &&
++	       (!flac->sample_size || flac->sample_size == 16 || flac->sample_size == 24) &&
++	       flac->min_blk_size >= 16 && flac->min_blk_size <= flac->max_blk_size &&
++	       (!flac->max_frame_size || flac->min_frame_size <= flac->max_frame_size);
++}
++
+ static int q6apm_dai_compr_set_params(struct snd_soc_component *component,
+ 				      struct snd_compr_stream *stream,
+ 				      struct snd_compr_params *params)
+@@ -1092,6 +1137,9 @@
+ 	if (!pdata)
+ 		return -EINVAL;
+ 
++	if (of_machine_is_compatible("xiaomi,uke") && !uke_compr_valid(codec))
++		return -EINVAL;
++
+ 	if (runtime->buffer_size > prtd->dma_buffer.bytes)
+ 		return -EINVAL;
+ 
+--- a/sound/soc/qcom/uke-audio-card.c
++++ b/sound/soc/qcom/uke-audio-card.c
+@@ -54,8 +54,14 @@
+ 	struct snd_interval *channels = hw_param_interval(params, SNDRV_PCM_HW_PARAM_CHANNELS);
+ 	struct snd_mask *format = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
+ 
++	/* Keep the negotiated LPCM width. The codec checks the live ELD. */
++	if (channels->min != channels->max ||
++	    (channels->min != 2 && channels->min != 6 && channels->min != 8))
++		return -EINVAL;
++	if (channels->min > 2 && (params_rate(params) != 48000 ||
++				  params_format(params) != SNDRV_PCM_FORMAT_S16_LE))
++		return -EINVAL;
+ 	rate->min = rate->max = 48000;
+-	channels->min = channels->max = 2;
+ 	snd_mask_none(format);
+ 	snd_mask_set_format(format, SNDRV_PCM_FORMAT_S16_LE);
+ 	return 0;
+--- a/sound/soc/codecs/hdmi-codec.c
++++ b/sound/soc/codecs/hdmi-codec.c
+@@ -535,6 +535,25 @@
+ 	hcp->busy = false;
+ }
+ 
++/* Match one LPCM SAD, never combine channels and rates across SADs. */
++static bool uke_dp_lpcm(const u8 *eld, unsigned int channels, u8 allocation)
++{
++	const u8 *sad = drm_eld_sad(eld);
++	int i, count = drm_eld_sad_count(eld);
++
++	if (!sad || drm_eld_size(eld) > MAX_ELD_BYTES ||
++	    drm_eld_calc_baseline_block_size(eld) + DRM_ELD_HEADER_BLOCK_SIZE > drm_eld_size(eld))
++		return false;
++	if (!((channels == 6 && allocation == 0x0b) ||
++	      (channels == 8 && allocation == 0x13)))
++		return false;
++	for (i = 0; i < count; i++, sad += 3)
++		if ((sad[0] >> 3) == 1 && (sad[0] & 7) + 1U >= channels &&
++		    (sad[1] & BIT(2)) && (sad[2] & BIT(0)))
++			return true;
++	return false;
++}
++
+ static int hdmi_codec_fill_codec_params(struct snd_soc_dai *dai,
+ 					unsigned int sample_width,
+ 					unsigned int sample_rate,
+@@ -560,6 +579,11 @@
+ 		ca_id = hdmi_codec_channel_alloc[idx].ca_id;
+ 	}
+ 
++	if (channels > 2 && of_machine_is_compatible("xiaomi,uke") &&
++	    (!pcm_audio || sample_width != 16 || sample_rate != 48000 ||
++	     !uke_dp_lpcm(hcp->eld, channels, ca_id)))
++		return -EINVAL;
++
+ 	memset(hp, 0, sizeof(*hp));
+ 
+ 	hdmi_audio_infoframe_init(&hp->cea);
