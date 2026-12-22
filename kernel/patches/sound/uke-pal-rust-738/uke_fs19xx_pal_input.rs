@@ -144,3 +144,34 @@ pub unsafe extern "C" fn uke_fs19xx_pal_r25(
     // ALSA order: unavailable, neither, staged only, preset only, both.
     (all & 1) + (all >> 1)
 }
+
+/// Classify how much a four-word reply can distinguish. The result
+/// neither identifies physical channels nor authorizes a DSP write.
+///
+/// # Safety
+///
+/// The caller holds the provisioning mutex over the same masks, records
+/// and authenticated 5360-byte preset as uke_fs19xx_pal_r25.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uke_fs19xx_pal_separation(
+    positions: *const u32,
+    records: *const u8,
+    tuning: *const u8,
+) -> u32 {
+    // SAFETY: All three inputs are borrowed under the provisioning lock.
+    let Some([a, b, c, d]) = (unsafe { fields::checked(positions, records) }) else {
+        return 0;
+    };
+    // SAFETY: The locked preset is fixed-size and byte-aligned.
+    let p = unsafe { &*tuning.cast::<[u8; 5360]>() };
+    if !fields::initial_model(p) {
+        return 0;
+    }
+    let overlaps = (a.q12 == p[2988..2992])
+        | (b.q12 == p[3576..3580])
+        | (c.q12 == p[4164..4168])
+        | (d.q12 == p[4752..4756]);
+    let repeated = (a.q12 == b.q12) | (a.q12 == c.q12) | (a.q12 == d.q12)
+        | (b.q12 == c.q12) | (b.q12 == d.q12) | (c.q12 == d.q12);
+    if overlaps { 1 } else if repeated { 2 } else { 3 }
+}

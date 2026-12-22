@@ -46,3 +46,8 @@ grep -Eq ' [tT] q6apm_fs19xx_prepare$' "$tmp/module.nm"
 if grep -E 'uke_fs19xx_pal_(check_send|encode)' "$tmp/module.nm"; then
     exit 1
 fi
+grep -E ' [tT] uke_fs19xx_pal_separation$' "$tmp/module.nm"
+grep -E ' [tT] q6apm_fs19xx_prepared_r25$' "$tmp/module.nm"
+grep -aqF 'FS19xx Factory R25 Separation' "$p/snd-q6apm.ko"
+grep -aqF 'FS19xx Prepared R25 Match' "$p/snd-q6apm.ko"
+grep -aqF 'FS19xx Probe Next Prepare' "$p/snd-q6apm.ko"

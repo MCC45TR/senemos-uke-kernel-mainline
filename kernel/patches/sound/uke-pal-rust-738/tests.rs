@@ -397,3 +397,31 @@ fn profile_reload_does_not_grant_another_attempt() {
     }
     assert_eq!(attempted, 1);
 }
+
+#[test]
+fn classify_reference_separation() {
+    let mut preset = model_preset();
+    let check = |words, tuning: &[u8; 5360]| {
+        let src = records(words);
+        // SAFETY: The fixture owns every complete immutable input.
+        unsafe { input::uke_fs19xx_pal_separation(MASKS.as_ptr(), src.as_ptr(), tuning.as_ptr()) }
+    };
+    for mask in 0..16 {
+        let host = core::array::from_fn(|i| if mask & (1 << i) == 0 {
+            0x3000 + i as u32
+        } else {
+            VALUES[i]
+        });
+        assert_eq!(check(host, &preset), if mask == 0 { 3 } else { 1 });
+    }
+    for i in 0..4 {
+        for j in 0..4 {
+            let mut host = [0x3000, 0x3100, 0x3200, 0x3300];
+            host[i] = host[j];
+            assert_eq!(check(host, &preset), if i == j { 3 } else { 2 });
+        }
+    }
+    assert_eq!(check([0; 4], &preset), 0);
+    preset[42] ^= 1;
+    assert_eq!(check(VALUES, &preset), 0);
+}

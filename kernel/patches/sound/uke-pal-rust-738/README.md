@@ -60,3 +60,14 @@ An incomplete reply, a timeout or a change of protection generation gives
 
 This query checks reference values only. It cannot establish physical
 speaker routing, verify the applied trim or qualify a gain change.
+
+The privileged `FS19xx Factory R25 Separation` reports whether any
+staged word equals its corresponding preset word, or any two staged
+words coincide. Distinct targets cannot establish physical wiring.
+When idle and provisioned, setting `FS19xx Probe Next Prepare` to one
+requests one fixed reference GET after graph preparation and successful
+protected mute. Zero cancels a pending request. During that playback,
+`FS19xx Prepared R25 Match` reports the pre-START result. Compare with
+`FS19xx DSP R25 Match` for a fresh running observation. The controls
+do not export samples or reference words, change calibration or admit
+a higher gain. A missing or stale result is unavailable.

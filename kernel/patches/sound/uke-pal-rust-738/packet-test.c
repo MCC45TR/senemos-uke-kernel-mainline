@@ -16,6 +16,9 @@ struct q6apm_fs19xx {
 	u8 pal_attempted;
 	uke_fs_generation model_generation;
 	u32 model_match;
+	uke_fs_generation probe_generation;
+	u32 prepared_match;
+	bool probe_armed;
 };
 struct q6apm { struct q6apm_fs19xx *fs19xx; };
 struct q6apm_graph { struct q6apm *apm; void *ar_graph; };
@@ -307,6 +310,76 @@ static void exercise_enable_reply(void)
 			assert(!q.temperature.r25_match);
 		}
 	}
+}
+
+static void exercise_probe(void)
+{
+	struct snd_soc_component component = { &apm };
+	struct snd_kcontrol ctl = { .chip = &component };
+	struct snd_ctl_elem_value v = {};
+	unsigned int before = reads;
+
+	reset_fixture();
+	fs.admitted = true;
+	fs.owner = NULL;
+	fs19xx_guard.mode = 0;
+	rawio = false;
+	v.value.integer.value[0] = 1;
+	assert(fs19xx_probe_put(&ctl, &v) == -EPERM);
+	assert(!fs19xx_separation_get(&ctl, &v) && !v.value.enumerated.item[0]);
+	rawio = true;
+	assert(!fs19xx_separation_get(&ctl, &v) && v.value.enumerated.item[0] == 1);
+	v.value.integer.value[0] = 2;
+	assert(fs19xx_probe_put(&ctl, &v) == -EINVAL);
+	v.value.integer.value[0] = 1;
+	fs19xx_guard.faulted = true;
+	assert(fs19xx_probe_put(&ctl, &v) == -EIO);
+	fs19xx_guard.faulted = false;
+	assert(fs19xx_probe_put(&ctl, &v) == 1);
+	assert(fs19xx_probe_put(&ctl, &v) == 0);
+	assert(!fs19xx_probe_get(&ctl, &v) && v.value.integer.value[0] == 1);
+	fs.owner = graph.ar_graph;
+	assert(fs19xx_probe_put(&ctl, &v) == -EBUSY);
+	fs.data.status = UKE_FS_PREPARED;
+	fs19xx_guard.mode = 1;
+	memset(wire, 0, sizeof(wire));
+	uke_rb_put(wire + 4, UKE_FS19XX_RX_IID);
+	uke_rb_put(wire + 8, UKE_FS19XX_RE25_PARAM);
+	uke_rb_put(wire + 12, 36);
+	wire[22] = 4;
+	for (int i = 0; i < 4; i++)
+		uke_rb_put(wire + 28 + 8 * i, uke_rb_word(fs.data.re25 + 24 * i));
+	fs19xx_probe_prepared(&graph);
+	assert(!fs.probe_armed && fs.prepared_match == 2 && reads == before + 1);
+	assert(!fs19xx_prepared_match_get(&ctl, &v) && !v.value.enumerated.item[0]);
+	fs.data.status = UKE_FS_RUNNING;
+	fs19xx_guard.mode = 2;
+	assert(!fs19xx_prepared_match_get(&ctl, &v) && v.value.enumerated.item[0] == 2);
+	rawio = false;
+	assert(!fs19xx_prepared_match_get(&ctl, &v) && !v.value.enumerated.item[0]);
+	rawio = true;
+	fs19xx_guard.generation++;
+	assert(!fs19xx_prepared_match_get(&ctl, &v) && !v.value.enumerated.item[0]);
+	fs.data.status = UKE_FS_PREPARED;
+	fs19xx_guard.mode = 1;
+	fs19xx_probe_prepared(&graph);
+	assert(!fs.prepared_match && reads == before + 1);
+	fs.probe_armed = true;
+	fs19xx_probe_prepared(&graph);
+	assert(!fs.prepared_match && !fs.probe_armed && reads == before + 1);
+	fs.probe_generation = fs19xx_guard.generation;
+	fs.probe_armed = true;
+	change_generation = true;
+	fs19xx_probe_prepared(&graph);
+	change_generation = false;
+	assert(!fs.prepared_match && !fs.probe_armed && reads == before + 2);
+	fs.probe_generation = fs19xx_guard.generation;
+	fs.probe_armed = true;
+	wire[22] = 3;
+	fs19xx_probe_prepared(&graph);
+	assert(!fs.prepared_match && !fs.probe_armed && reads == before + 3);
+	assert(!allocated && !sent && !oob && !fs.pal_attempted);
+	fs19xx_guard.mode = 0;
 }
 
 static void exercise_r25(void)
@@ -612,6 +685,7 @@ void exercise_prepare(void)
 	exercise_enable_reply();
 	exercise_r25();
 	exercise_retention();
+	exercise_probe();
 
 	reset_fixture();
 	reusable = false;
