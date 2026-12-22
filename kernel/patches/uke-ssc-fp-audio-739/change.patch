@@ -1287,7 +1287,28 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  		break;
 --- a/sound/soc/qcom/qdsp6/q6apm-dai.c
 +++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
-@@ -985,6 +985,28 @@
+@@ -612,6 +612,20 @@
+ 		}
+ 	}
+ 
++	if (graph_id == 0 && substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
++	    of_machine_is_compatible("xiaomi,uke") && cpu_dai->driver->name &&
++	    !strcmp(cpu_dai->driver->name, "MultiMedia1 Playback")) {
++		static const unsigned int channels[] = { 2, 6, 8 };
++		static const struct snd_pcm_hw_constraint_list dp = {
++			.count = ARRAY_SIZE(channels),
++			.list = channels,
++		};
++
++		ret = snd_pcm_hw_constraint_list(runtime, 0, SNDRV_PCM_HW_PARAM_CHANNELS, &dp);
++		if (ret < 0)
++			goto err;
++	}
++
+ 	ret = uke_surround_fe_open(substream, graph_id);
+ 	if (ret < 0)
+ 		goto err;
+@@ -985,6 +999,27 @@
  					  struct snd_compr_stream *stream,
  					  struct snd_compr_codec_caps *codec)
  {
@@ -1298,9 +1319,8 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
 +		memset(desc, 0, sizeof(*desc));
 +		codec->num_descriptors = 1;
 +		desc->max_ch = 2;
-+		desc->num_sample_rates = 2;
-+		desc->sample_rates[0] = 44100;
-+		desc->sample_rates[1] = 48000;
++		desc->num_sample_rates = 1;
++		desc->sample_rates[0] = 48000;
 +		if (codec->codec == SND_AUDIOCODEC_AAC) {
 +			desc->profiles = SND_AUDIOPROFILE_AAC;
 +			desc->modes = SND_AUDIOMODE_AAC_LC | SND_AUDIOMODE_AAC_HE;
@@ -1316,7 +1336,7 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  	switch (codec->codec) {
  	case SND_AUDIOCODEC_MP3:
  		*codec = q6apm_compr_caps;
-@@ -1076,6 +1098,29 @@
+@@ -1076,6 +1111,29 @@
  	return count;
  }
  
@@ -1328,7 +1348,7 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
 +	if (c->id != SND_AUDIOCODEC_AAC && c->id != SND_AUDIOCODEC_FLAC)
 +		return true;
 +	if (c->ch_in != 2 || c->ch_out != 2 ||
-+	    (c->sample_rate != 44100 && c->sample_rate != 48000))
++	    c->sample_rate != 48000)
 +		return false;
 +
 +	if (c->id == SND_AUDIOCODEC_AAC)
@@ -1346,7 +1366,7 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  static int q6apm_dai_compr_set_params(struct snd_soc_component *component,
  				      struct snd_compr_stream *stream,
  				      struct snd_compr_params *params)
-@@ -1092,6 +1137,9 @@
+@@ -1092,6 +1150,9 @@
  	if (!pdata)
  		return -EINVAL;
  
@@ -1374,6 +1394,25 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  	snd_mask_none(format);
  	snd_mask_set_format(format, SNDRV_PCM_FORMAT_S16_LE);
  	return 0;
+@@ -182,6 +188,18 @@
+ 			    cpu->id > (data->microphones ? UKE_COMPRESSED_FE : 1) ||
+ 			    (fe_seen & BIT(cpu->id)))
+ 				return -EINVAL;
++			/* The legacy topology advertises stereo for the dedicated DP FE.
++			 * Only expand that per-card DAI. The codec checks the current
++			 * ELD before accepting a 5.1 or 7.1 stream.
++			 */
++			if (cpu->id == 0 && cpu->driver->name &&
++			    !strcmp(cpu->driver->name, "MultiMedia1 Playback") &&
++			    cpu->driver->playback.channels_min == 2 &&
++			    cpu->driver->playback.channels_max == 2 &&
++			    cpu->driver->playback.rate_min == 48000 &&
++			    cpu->driver->playback.rate_max == 48000 &&
++			    cpu->driver->playback.formats == SNDRV_PCM_FMTBIT_S16_LE)
++				cpu->driver->playback.channels_max = 8;
+ 			if (cpu->id == UKE_COMPRESSED_FE) {
+ 				const struct snd_soc_pcm_stream *playback = &cpu->driver->playback;
+ 
 --- a/sound/soc/codecs/hdmi-codec.c
 +++ b/sound/soc/codecs/hdmi-codec.c
 @@ -535,6 +535,25 @@
