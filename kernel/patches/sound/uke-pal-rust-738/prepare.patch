@@ -8,12 +8,12 @@
  	uke_fs_generation provision_generation;
  };
  
-@@ -710,18 +711,48 @@
+@@ -710,18 +711,49 @@
  	return ret;
  }
  
 +/* Build-only composite. Only the synthetic transport defines the final call. */
-+extern bool uke_fs19xx_pal_encode(const u32 *positions, const u8 *records,
++extern bool uke_fs19xx_pal_encode(const u32 *positions, const u8 *records, const u8 *tuning,
 +				 u8 *body, u8 *attempted);
 +extern typeof(q6apm_send_cmd_sync) uke_fs19xx_pal_check_send;
 +
@@ -32,6 +32,7 @@
 +	static_assert(sizeof(*header) == 16);
 +	static_assert(ALIGN(UKE_PAL_BODY_BYTES, 8) == UKE_PAL_STORAGE_BYTES);
 +	static_assert(sizeof(fs->data.re25) == 96);
++	static_assert(sizeof(fs->data.tuning) == 5360);
 +	static_assert(sizeof(fs->data.positions) == 4 * sizeof(u32));
 +
  	if (!bytes || bytes > 5360)
@@ -58,7 +59,7 @@
  	if (IS_ERR(pkt))
  		return PTR_ERR(pkt);
  	header = (void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE;
-@@ -729,9 +760,18 @@
+@@ -729,9 +761,18 @@
  	header->param_id = parameter;
  	header->param_size = bytes;
  	header->error_code = 0;
@@ -66,7 +67,7 @@
 -	ret = q6apm_send_cmd_sync(graph->apm, pkt, 0);
 -	memzero_explicit(header + 1, bytes);
 +	if (fs) {
-+		if (!uke_fs19xx_pal_encode(fs->data.positions, data, (u8 *)(header + 1),
++		if (!uke_fs19xx_pal_encode(fs->data.positions, data, fs->data.tuning, (u8 *)(header + 1),
 +					   &fs->pal_attempted)) {
 +			ret = -EINVAL;
 +			goto wipe;
@@ -80,7 +81,7 @@
  	kfree(pkt);
  	return ret;
  }
-@@ -748,7 +788,10 @@
+@@ -748,7 +789,10 @@
  	if (!q6apm_fs19xx_bsg_reusable())
  		return -EBUSY;
  	fs19xx_gate(0);
