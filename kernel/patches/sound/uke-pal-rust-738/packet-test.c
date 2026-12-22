@@ -40,6 +40,7 @@ static size_t payload;
 static bool fail_alloc, fail_send;
 static u32 order[6];
 static bool muted, reusable;
+static u32 synthetic_rx[4];
 
 static struct gpr_pkt *audioreach_alloc_apm_cmd_pkt(size_t bytes, u32 opcode, u32 token)
 {
@@ -95,6 +96,7 @@ int uke_fs19xx_pal_check_send(struct q6apm *a, const struct gpr_pkt *pkt, u32 to
 		for (int i = 0; i < 4; i++) {
 			assert(!uke_fs19xx_word(body + 4 + i * 8));
 			assert(uke_fs19xx_word(body + 8 + i * 8) == 0x2100U + i * 0x101U);
+			synthetic_rx[i] = uke_fs19xx_word(body + 8 + i * 8);
 		}
 		assert(!uke_fs19xx_word(body + 36));
 		if (fail_send)
@@ -127,6 +129,7 @@ static void reset_fixture(void)
 	static const u32 labels[] = {2, 1, 8, 4};
 
 	memset(&fs, 0, sizeof(fs));
+	memset(synthetic_rx, 0, sizeof(synthetic_rx));
 	fs.owner = graph.ar_graph;
 	fs.lock = true;
 	fs.data.status = UKE_FS_READY;
@@ -254,7 +257,7 @@ static int uke_rb_read(struct q6apm *a, unsigned int first, unsigned int count,
 
 #include "r25.inc"
 #include "model.inc"
-static void expect_r25(unsigned int expected, unsigned int requests)
+static void check_r25(unsigned int expected, unsigned int requests)
 {
 	struct snd_soc_component component = { &apm };
 	struct snd_kcontrol ctl = { .chip = &component };
@@ -265,7 +268,13 @@ static void expect_r25(unsigned int expected, unsigned int requests)
 	assert(!fs19xx_r25_get(&ctl, &value));
 	assert(value.value.enumerated.item[0] == expected);
 	assert(!value.value.enumerated.item[1] && fs.model_match == 0x403);
-	assert(reads == before + requests && !allocated && !sent && !oob && !fs.pal_attempted);
+	assert(reads == before + requests);
+}
+
+static void expect_r25(unsigned int expected, unsigned int requests)
+{
+	check_r25(expected, requests);
+	assert(!allocated && !sent && !oob && !fs.pal_attempted);
 }
 
 /* Enable words are strict Booleans. A mode flag is not equivalent to 1.
@@ -538,6 +547,61 @@ static int submit(void)
 	return q6apm_fs19xx_prepare(&graph);
 }
 
+/* Exercise the packet and mixer paths together. A successful transport
+ * can still leave an old reference in any lane. A later profile change
+ * can replace any subset without changing the host graph generation.
+ */
+static void exercise_retention(void)
+{
+	for (unsigned int pair = 0; pair < 4096; pair++) {
+		unsigned int retained = pair & 15;
+		unsigned int identical = pair >> 8;
+
+		reset_fixture();
+		for (int i = 0; i < 4; i++) {
+			u32 host = uke_rb_word(fs.data.re25 + 24 * i);
+
+			uke_rb_put(fs.data.tuning + 2988 + 588 * i,
+				   (identical & (1U << i)) ? host : 0x5000U + i);
+		}
+		assert(!submit() && fs.data.status == UKE_FS_PREPARED);
+		fs.model_match = 0x403;
+		fs.admitted = rawio = true;
+		fs19xx_guard.mode = 2;
+		check_r25(0, 0);
+		fs.data.status = UKE_FS_RUNNING;
+		memset(wire, 0, sizeof(wire));
+		uke_rb_put(wire + 4, UKE_FS19XX_RX_IID);
+		uke_rb_put(wire + 8, UKE_FS19XX_RE25_PARAM);
+		uke_rb_put(wire + 12, 36);
+		wire[22] = 4;
+		for (int pass = 0; pass < 2; pass++) {
+			bool staged, preset;
+
+			if (pass)
+				retained &= ~((pair >> 4) & 15);
+			for (int i = 0; i < 4; i++) {
+				u32 seed = uke_rb_word(fs.data.tuning + 2988 + 588 * i);
+
+				assert(synthetic_rx[i] == uke_rb_word(fs.data.re25 + 24 * i));
+				uke_rb_put(wire + 28 + 8 * i,
+					   (retained & (1U << i)) ? synthetic_rx[i] : seed);
+			}
+			/* Equal words cannot attest a write to that lane. */
+			staged = (retained | identical) == 15;
+			preset = !(retained & ~identical);
+			check_r25(1 + staged + 2 * preset, 1);
+		}
+		change_generation = true;
+		check_r25(0, 1);
+		change_generation = false;
+		fs.data.status = UKE_FS_READY;
+		assert(submit() == -EALREADY && fs.data.status == UKE_FS_FAULT);
+		assert(fs.pal_attempted == 1 && setters == 1 && sent == 6 && oob == 1);
+		assert(allocated == 6 && freed == 6);
+	}
+}
+
 void exercise_prepare(void)
 {
 	const u32 rx = UKE_FS19XX_RX_IID, id = UKE_FS19XX_RE25_PARAM;
@@ -547,6 +611,7 @@ void exercise_prepare(void)
 	exercise_model();
 	exercise_enable_reply();
 	exercise_r25();
+	exercise_retention();
 
 	reset_fixture();
 	reusable = false;
