@@ -1039,10 +1039,10 @@ index 758da50ef688b079edf68b11b62814a471e0d798..0cbea1d7c37882330e92b155321ada2a
  		fs->data.status = UKE_FS_FAULT;
  	}
 diff --git a/drivers/iio/common/uke-ssc/uke-ssc-dual-light.h b/drivers/iio/common/uke-ssc/uke-ssc-dual-light.h
-index a5b615234609ac239eaa6ac2ab1295552c48d774..774202995f7da0889d59b3bede5cec40f6c12071 100644
+index a5b615234609ac239eaa6ac2ab1295552c48d774..2fac9e96587432fd3dff7b2651b26dead3c8afd7 100644
 --- a/drivers/iio/common/uke-ssc/uke-ssc-dual-light.h
 +++ b/drivers/iio/common/uke-ssc/uke-ssc-dual-light.h
-@@ -5,6 +5,103 @@
+@@ -5,6 +5,104 @@
  #include <linux/errno.h>
  #include <linux/types.h>
  
@@ -1095,7 +1095,8 @@ index a5b615234609ac239eaa6ac2ab1295552c48d774..774202995f7da0889d59b3bede5cec40
 +
 +	noise = h->output / 25 + 250000;
 +	limit = h->output / 4 + 2000000;
-+	corroborated = rear_ok && h->reference_valid && h->rear > h->reference &&
++	corroborated = front > h->front && front - h->front > noise &&
++		rear_ok && h->reference_valid && h->rear > h->reference &&
 +		h->rear - h->reference > h->reference / 10 + 500000;
 +	if (code < h->code) {
 +		h->rise_until = 0;
@@ -1146,7 +1147,7 @@ index a5b615234609ac239eaa6ac2ab1295552c48d774..774202995f7da0889d59b3bede5cec40
  /* Measurement reduction only. The owner serializes access and admits SSC ACK,
   * metadata, sample status and channel units before calling these functions.
   * Acquisition epochs must advance across every stop/restart, including one
-@@ -36,11 +133,10 @@ static inline int uke_ssc_light_result(struct uke_ssc_light_pair *pair, s64 *out
+@@ -36,11 +134,10 @@ static inline int uke_ssc_light_result(struct uke_ssc_light_pair *pair, s64 *out
  
  	if (!pair->active)
  		return -ENODEV;

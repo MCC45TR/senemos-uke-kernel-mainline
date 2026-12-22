@@ -45,6 +45,12 @@ static void feedback(void)
 	assert(uke_front_sample(&h, 1300, b, LX(23)) == LX(20));
 	assert(uke_front_sample(&h, 1800, b, LX(24)) == LX(20));
 	assert(uke_front_sample(&h, 3500, b, LX(24)) == LX(20));
+	uke_rear_sample(&h, 3520, LX(5000));
+	assert(uke_front_sample(&h, 3530, b, LX(24)) == LX(20));
+	for (int i = 1; i <= 10000; i++) {
+		uke_rear_sample(&h, 3540, LX(i * 10));
+		assert(uke_front_sample(&h, 3540, b, LX(24)) == LX(20));
+	}
 	assert(uke_front_sample(&h, 3600, b, LX(80)) == LX(80));
 	assert(uke_front_sample(&h, 3700, b, LX(81)) == LX(80));
 	assert(uke_front_sample(&h, 3800, b, 0) == LX(80));
