@@ -24,6 +24,34 @@ static void matrix_limits(void)
 	}
 }
 
+static void screen_limits(void)
+{
+	const struct ssc_description *d = &ssc_descriptions[22];
+	s64 out[16] = {};
+	u8 data[68] = {10, 64, 0, 0, 128, 63, 0, 0, 128, 63, 0, 0, 128, 191};
+	struct uke_ssc_event e = {1025, 1, {data, sizeof(data)}};
+	unsigned int i;
+
+	data[66] = 16;
+	data[67] = 3;
+	assert(!ssc_algorithm_event(d, &e, out));
+	assert(out[0] == 0x3f800000 && out[1] == 0x3f800000 && out[2] == 0xbf800000U);
+	data[64] = 0x80;
+	data[65] = 0x7f;
+	assert(ssc_algorithm_event(d, &e, out) == -EBADMSG);
+	memset(data + 2, 0, 66);
+	for (i = 1; i <= 16; i++) {
+		data[1] = i * 4;
+		data[2 + i * 4] = 16;
+		data[3 + i * 4] = 3;
+		e.payload.size = i * 4 + 4;
+		assert((ssc_algorithm_event(d, &e, out) == 0) == (i == 2 || i == 16));
+		if (i == 2)
+			assert(out[2] == -1 && !out[15]);
+		data[2 + i * 4] = data[3 + i * 4] = 0;
+	}
+}
+
 static void vector(unsigned int index, unsigned int id, unsigned int count)
 {
 	const struct ssc_description *desc = &ssc_descriptions[index];
@@ -32,7 +60,8 @@ static void vector(unsigned int index, unsigned int id, unsigned int count)
 	struct uke_ssc_event e = {id, 1, {data, 4 * count + 4}};
 	unsigned int i;
 
-	assert(desc->dimensions == count || (index == 26 && count == 10));
+	assert(desc->dimensions == count || (index == 26 && count == 10) ||
+	       (index == 22 && count == 16));
 	for (i = 0; i < count; i++) {
 		data[2 + 4 * i] = i;
 		data[5 + 4 * i] = 0x40;
@@ -126,6 +155,8 @@ int main(void)
 	a.rate_count = 1;
 	assert(ssc_attributes_usable(&ssc_descriptions[26], &a));
 	vector(22, 1025, 2);
+	vector(22, 1025, 16);
+	screen_limits();
 	vector(23, 1058, 16);
 	vector(26, 1024, 9);
 	vector(26, 1024, 10);

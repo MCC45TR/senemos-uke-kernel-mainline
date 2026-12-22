@@ -1,5 +1,5 @@
 diff --git a/drivers/iio/common/uke-ssc/uke-ssc-iio.c b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
-index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f70834480b 100644
+index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36a89243db 100644
 --- a/drivers/iio/common/uke-ssc/uke-ssc-iio.c
 +++ b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
 @@ -51,14 +51,14 @@
@@ -38,7 +38,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  struct ssc_description {
  	const char *datatype, *api, *name;
  	enum ssc_kind kind;
-@@ -131,10 +132,21 @@ static const struct ssc_description ssc_descriptions[SSC_SENSOR_COUNT] = {
+@@ -131,10 +132,23 @@ static const struct ssc_description ssc_descriptions[SSC_SENSOR_COUNT] = {
  	  "uke-ssc-persist-motion", SSC_PERSIST_MOTION, IIO_COUNT, 1, 1 },
  	{ "persist_stationary_detect", "sns_persist_stationary_detect.proto",
  	  "uke-ssc-persist-still", SSC_PERSIST_STILL, IIO_COUNT, 1, 1 },
@@ -52,6 +52,8 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  
  static unsigned int ssc_sample_channels(const struct ssc_description *d)
  {
++	if (d->kind == SSC_SCREEN_DOWN)
++		return UKE_SSC_VALUES_MAX;
 +	/* A tenth GRM word is preserved separately from the 3x3 ABI. */
 +	if (d->kind == SSC_MATRIX)
 +		return 10;
@@ -60,7 +62,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  	if (d->kind == SSC_FLICKER)
  		return SSC_FLICKER_CHANNELS;
  	return d->kind == SSC_QUATERNION ? 4 :
-@@ -180,12 +192,13 @@ struct ssc_sensor {
+@@ -180,12 +194,13 @@ struct ssc_sensor {
  	bool heading_registered, heading_buffered, heading_fault;
  	struct ssc_stream_stats stats;
  	bool input_registered, input_open;
@@ -76,7 +78,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  	struct uke_ssc_attributes attributes;
  	bool standard_sar;
  	struct iio_mount_matrix mount_matrix;
-@@ -364,6 +377,15 @@ static bool ssc_uid_equal(struct uke_ssc_suid a, struct uke_ssc_suid b)
+@@ -364,6 +379,15 @@ static bool ssc_uid_equal(struct uke_ssc_suid a, struct uke_ssc_suid b)
  	return a.low == b.low && a.high == b.high;
  }
  
@@ -92,7 +94,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  static bool ssc_current(struct ssc_controller *c)
  {
  	return !c->removed && !c->paused && !c->lookup_fault && c->client_open &&
-@@ -517,6 +539,13 @@ static DEVICE_ATTR(ssc_time_reference, 0400, ssc_time_reference_show, NULL);
+@@ -517,6 +541,15 @@ static DEVICE_ATTR(ssc_time_reference, 0400, ssc_time_reference_show, NULL);
  static ssize_t ssc_features_show(struct device *, struct device_attribute *, char *);
  static ssize_t ssc_features_store(struct device *, struct device_attribute *, const char *, size_t);
  static ssize_t ssc_feature_samples_show(struct device *, struct device_attribute *, char *);
@@ -101,22 +103,25 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
 +static struct device_attribute dev_attr_ssc_algorithms =
 +	__ATTR(ssc_algorithms, 0644, ssc_algorithms_show, ssc_features_store);
 +static DEVICE_ATTR_ADMIN_RO(ssc_algorithm_samples);
++static struct device_attribute dev_attr_ssc_screen_down_frame =
++	__ATTR(ssc_screen_down_frame, 0400, ssc_algorithm_samples_show, NULL);
 +static struct device_attribute dev_attr_ssc_gyro_rotation_frame =
 +	__ATTR(ssc_gyro_rotation_frame, 0400, ssc_algorithm_samples_show, NULL);
  static DEVICE_ATTR_RW(ssc_features);
  static DEVICE_ATTR_ADMIN_RO(ssc_feature_samples);
  static ssize_t ssc_sar_frame_show(struct device *, struct device_attribute *, char *);
-@@ -526,6 +555,9 @@ static DEVICE_ATTR_ADMIN_RO(ssc_sar_algo_frame);
+@@ -526,6 +559,10 @@ static DEVICE_ATTR_ADMIN_RO(ssc_sar_algo_frame);
  
  static struct attribute *ssc_observation_attrs[] = {
  	&dev_attr_ssc_features.attr,
 +	&dev_attr_ssc_algorithms.attr,
 +	&dev_attr_ssc_algorithm_samples.attr,
++	&dev_attr_ssc_screen_down_frame.attr,
 +	&dev_attr_ssc_gyro_rotation_frame.attr,
  	&dev_attr_ssc_feature_samples.attr,
  	&dev_attr_ssc_sar_frame.attr,
  	&dev_attr_ssc_sar_algo_frame.attr,
-@@ -805,7 +837,7 @@ static void ssc_publish_locked(struct ssc_sensor *s, const s64 value[SSC_SAMPLE_
+@@ -805,7 +842,7 @@ static void ssc_publish_locked(struct ssc_sensor *s, const s64 value[SSC_SAMPLE_
  	s->sample_sequence++;
  	s->error = 0;
  	/* Retain a consumed single-output result until explicitly disarmed. */
@@ -125,7 +130,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  		s->stream_active = false;
  	if (push) {
  		s64 scan[SSC_SCAN_MAX] = {};
-@@ -1084,6 +1116,79 @@ static int ssc_sar_standard(struct ssc_sensor *s, const struct uke_ssc_event *ev
+@@ -1084,6 +1121,91 @@ static int ssc_sar_standard(struct ssc_sensor *s, const struct uke_ssc_event *ev
  	return 0;
  }
  
@@ -185,19 +190,31 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
 +	/* On Uke the rotation matrix may be followed by one private
 +	 * scalar in the same packed vector. Validate the complete report.
 +	 */
-+	ret = uke_ssc_decode_sample(p, d->kind == SSC_MATRIX ? 0 : d->dimensions,
-+				    &sample);
++	ret = uke_ssc_decode_sample(p, 0, &sample);
 +	if (ret)
 +		return ret;
 +	if (d->kind == SSC_MATRIX) {
 +		if (sample.count != 9 && sample.count != 10)
 +			return -EBADMSG;
 +		/* A negative s64 cannot be a zero-extended raw u32. */
-+		out[9] = sample.count == 10 ? (s64)sample.value[9] : -1;
++		if (sample.count == 9)
++			out[9] = -1;
++	} else if (d->kind == SSC_SCREEN_DOWN) {
++		/* The HAL consumes the first two fields. Uke carries a full
++		 * 16-word event. Keep the remaining words opaque and private.
++		 */
++		if (sample.count != 2 && sample.count != 16)
++			return -EBADMSG;
++		if (sample.count == 2) {
++			memset(out + 2, 0, 14 * sizeof(*out));
++			out[2] = -1;
++		}
++	} else if (sample.count != d->dimensions) {
++		return -EBADMSG;
 +	}
 +	if (!sample.status)
 +		return -EAGAIN;
-+	for (i = 0; i < d->dimensions; i++)
++	for (i = 0; i < sample.count; i++)
 +		out[i] = sample.value[i];
 +	return 0;
 +}
@@ -205,7 +222,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *event,
  			     s64 value[SSC_SAMPLE_MAX])
  {
-@@ -1093,6 +1198,8 @@ static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *e
+@@ -1093,6 +1215,8 @@ static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *e
  	unsigned int i;
  	int ret;
  
@@ -214,7 +231,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  	if (d->kind >= SSC_STEPS)
  		return ssc_feature_event(d->kind, event, value);
  	if (s->standard_sar || (d->kind == SSC_SAR && event->message == 1025))
-@@ -1204,6 +1311,23 @@ static bool ssc_attributes_usable(const struct ssc_description *description,
+@@ -1204,6 +1328,23 @@ static bool ssc_attributes_usable(const struct ssc_description *description,
  		!strcmp(description->datatype, "ambient_light_back") &&
  		!strcmp(attributes->name, "sip1328 back ambient");
  
@@ -238,7 +255,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  	if (description->kind >= SSC_STEPS)
  		return attributes->available && !attributes->hlos_incompatible &&
  		       attributes->stream_type == (description->kind >= SSC_SIGNIFICANT ? 2 : 1);
-@@ -1233,6 +1357,8 @@ static int ssc_sensor_attributes(struct ssc_sensor *s, struct uke_ssc_view wire,
+@@ -1233,6 +1374,8 @@ static int ssc_sensor_attributes(struct ssc_sensor *s, struct uke_ssc_view wire,
  
  	s->standard_sar = false;
  	ret = uke_ssc_decode_attributes(wire, d->datatype, d->api, out);
@@ -247,7 +264,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  	if (ret != -ENOMSG || d->kind != SSC_SAR || strcmp(d->datatype, "sar_algo"))
  		return ret;
  
-@@ -1444,23 +1570,33 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+@@ -1444,23 +1587,33 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
  			s64 scan[SSC_SCAN_MAX] = {};
  
  			if (is_lookup) {
@@ -283,7 +300,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  					s->suid = suids.suid[0];
  					s->have_suid = s->need_metadata = true;
  					s->ready = s->stream_active = false;
-@@ -1480,6 +1616,20 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+@@ -1480,6 +1633,20 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
  				if (i == SSC_FRONT_LIGHT || i == SSC_REAR_LIGHT)
  					ssc_dual_reset_locked(c, -EAGAIN);
  				ret = ssc_sensor_attributes(s, event->payload, &attributes);
@@ -304,7 +321,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  				s->ready = false;
  				s->error = ret ? ret : -ENODEV;
  				if (!ret) {
-@@ -1791,9 +1941,66 @@ static int ssc_stream_put(struct ssc_sensor *s, unsigned int user)
+@@ -1791,9 +1958,68 @@ static int ssc_stream_put(struct ssc_sensor *s, unsigned int user)
  	return remaining ? 0 : ssc_stop(s);
  }
  
@@ -349,15 +366,17 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
 +		    !s->ready || !s->stream_active || s->need_stop || s->error ||
 +		    !s->ticks || !(s->stream_users & SSC_STREAM_FEATURE))
 +			continue;
++		if (attr == &dev_attr_ssc_screen_down_frame &&
++		    (s->description->kind != SSC_SCREEN_DOWN || s->sample[2] < 0))
++			continue;
 +		if (attr == &dev_attr_ssc_gyro_rotation_frame &&
 +		    (s->description->kind != SSC_MATRIX || s->sample[9] < 0))
 +			continue;
 +		n += sysfs_emit_at(buf, n, "%s %llu %llu", s->description->datatype,
 +				   s->sample_sequence, s->ticks);
-+		for (j = 0; j < s->description->dimensions; j++)
++		for (j = 0; j < (attr == &dev_attr_ssc_algorithm_samples ?
++				 s->description->dimensions : ssc_sample_channels(s->description)); j++)
 +			n += sysfs_emit_at(buf, n, " %08x", (u32)s->sample[j]);
-+		if (attr == &dev_attr_ssc_gyro_rotation_frame)
-+			n += sysfs_emit_at(buf, n, " %08x", (u32)s->sample[9]);
 +		n += sysfs_emit_at(buf, n, "\n");
 +	}
 +	spin_unlock_irqrestore(&c->state, flags);
@@ -372,7 +391,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..ca0f1799509ed290627c2d9f39b546f7
  }
  
  static ssize_t ssc_features_show(struct device *dev, struct device_attribute *attr, char *buf)
-@@ -1862,7 +2069,8 @@ static ssize_t ssc_features_store(struct device *dev, struct device_attribute *a
+@@ -1862,7 +2088,8 @@ static ssize_t ssc_features_store(struct device *dev, struct device_attribute *a
  		bool held;
  		int ret = 0;
  
