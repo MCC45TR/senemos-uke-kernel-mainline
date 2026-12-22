@@ -132,6 +132,15 @@ static void reset_fixture(void)
 	fs.data.status = UKE_FS_READY;
 	fs.data.calibrated = true;
 	memcpy(fs.data.positions, labels, sizeof(labels));
+	static const u8 classes[] = {1, 11, 36, 34, 7};
+	fs.data.tuning[32] = 4;
+	for (unsigned int i = 0; i < sizeof(classes); i++)
+		fs.data.tuning[48 + 2 * i] = classes[i];
+	uke_fs19xx_put_word(fs.data.tuning + 80, 5);
+	uke_fs19xx_put_word(fs.data.tuning + 84, 0x10001);
+	uke_fs19xx_put_word(fs.data.tuning + 1736, 0x1000b);
+	uke_fs19xx_put_word(fs.data.tuning + 5096, 0x10022);
+	uke_fs19xx_put_word(fs.data.tuning + 5340, 0x10024);
 	memset(fs.data.tuning + 42, 0x29, 4);
 	uke_fs19xx_put_word(fs.data.tuning + 2716, 0x10007);
 	for (int i = 0; i < 4; i++) {

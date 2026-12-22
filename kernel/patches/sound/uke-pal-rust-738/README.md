@@ -14,7 +14,10 @@ and a separate 36-byte encoder using synthetic records. The encoder writes
 the parameter and its four alignment bytes directly into the test packet.
 Before reserving the only attempt it checks the family, model class,
 coefficient, divisor and initial resistance range on all four lanes.
-These checks cover the authenticated staged preset only.
+The isolated encoder also checks the four-channel class registration
+order and the five initial parameter block headers. These checks cover
+the authenticated staged preset only. A later readback that differs
+from the initial one cannot authorize another attempt.
 The candidate caller owns allocation, synchronous submission and erasure.
 It reserves one attempt per APM object before publication.
 

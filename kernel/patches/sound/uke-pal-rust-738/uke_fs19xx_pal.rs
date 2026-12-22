@@ -6,6 +6,22 @@
 #[path = "uke_fs19xx_pal_fields.rs"]
 mod fields;
 
+// Registration order sets up the class callbacks. The parameter blocks
+// have a different order and each must participate in the initial load.
+// Check the pinned four-channel layout before reserving an attempt. This
+// proves nothing about which callbacks ran on a live DSP.
+#[inline(always)]
+fn playback_layout(p: &[u8; 5360]) -> bool {
+    p[32..34] == [4, 0]
+        && p[48..60] == [1, 0, 11, 0, 36, 0, 34, 0, 7, 0, 0, 0]
+        && p[80..84] == [5, 0, 0, 0]
+        && p[84..88] == [1, 0, 1, 0]
+        && p[1736..1740] == [11, 0, 1, 0]
+        // The shared initial_model check covers class 7 at offset 2716.
+        && p[5096..5100] == [34, 0, 1, 0]
+        && p[5340..5344] == [36, 0, 1, 0]
+}
+
 /// Fill the final 36-byte body and its four alignment bytes in place.
 ///
 /// # Safety
@@ -31,7 +47,8 @@ pub unsafe extern "C" fn uke_fs19xx_pal_encode(
     }
 
     // SAFETY: The locked, immutable input arrays satisfy the contract above.
-    if !fields::initial_model(unsafe { &*tuning.cast::<[u8; 5360]>() }) {
+    let preset = unsafe { &*tuning.cast::<[u8; 5360]>() };
+    if !playback_layout(preset) || !fields::initial_model(preset) {
         return false;
     }
     // SAFETY: The caller also holds the masks and records under this lock.

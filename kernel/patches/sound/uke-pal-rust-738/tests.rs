@@ -215,6 +215,15 @@ fn distinguish_temperature_consistency_from_equality() {
 
 fn model_preset() -> [u8; 5360] {
     let mut p = [0; 5360];
+    p[32..34].copy_from_slice(&4u16.to_le_bytes());
+    for (i, id) in [1u16, 11, 36, 34, 7].into_iter().enumerate() {
+        p[48 + 2 * i..50 + 2 * i].copy_from_slice(&id.to_le_bytes());
+    }
+    p[80..84].copy_from_slice(&5u32.to_le_bytes());
+    for (off, id) in [(84, 1u16), (1736, 11), (5096, 34), (5340, 36)] {
+        p[off..off + 2].copy_from_slice(&id.to_le_bytes());
+        p[off + 2] = 1;
+    }
     p[42..46].fill(0x29);
     p[2716..2720].copy_from_slice(&[7, 0, 1, 0]);
     for i in 0..4 {
@@ -236,7 +245,17 @@ fn check_all_bootstrap_lanes_before_reserving() {
         let start = 2744 + 588 * i;
         (start + 232..start + 236).chain(start + 240..start + 244)
     });
-    for offset in (42..46).chain(2716..2720).chain(lanes) {
+    let headers = [
+        32..34,
+        42..46,
+        48..60,
+        80..88,
+        1736..1740,
+        2716..2720,
+        5096..5100,
+        5340..5344,
+    ];
+    for offset in headers.into_iter().flatten().chain(lanes) {
         for bit in 0..8 {
             preset[offset] ^= 1 << bit;
             // SAFETY: The five fixed-size buffers are disjoint and live.
@@ -322,4 +341,59 @@ fn compare_direct_reference_reply() {
             if values == host { 2 } else { 1 }
         );
     }
+}
+
+#[test]
+fn profile_reload_does_not_grant_another_attempt() {
+    let src = records([0x3400, 0x3500, 0x3600, 0x3700]);
+    let preset = model_preset();
+    let mut attempted = 0;
+    let mut packet = [0; 40];
+    let mut encode = |dst: &mut [u8; 40]| {
+        // SAFETY: All inputs have fixed sizes and disjoint storage.
+        unsafe {
+            pal::uke_fs19xx_pal_encode(
+                MASKS.as_ptr(),
+                src.as_ptr(),
+                preset.as_ptr(),
+                dst.as_mut_ptr(),
+                &mut attempted,
+            )
+        }
+    };
+    assert!(encode(&mut packet));
+    let observe = |reply: &[u8; 40]| {
+        // SAFETY: The reader borrows only the first 36 bytes.
+        unsafe {
+            input::uke_fs19xx_pal_r25(
+                MASKS.as_ptr(),
+                src.as_ptr(),
+                preset.as_ptr(),
+                reply.as_ptr(),
+            )
+        }
+    };
+    // A later read can differ even with the same immutable host inputs.
+    // Simulate every subset replaced by preset values across two reads.
+    for mask in 0..16 {
+        let mut reply = packet;
+        assert_eq!(observe(&reply), 2);
+        for (i, v) in VALUES.iter().enumerate() {
+            if (mask & (1 << i)) != 0 {
+                reply[8 + 8 * i..12 + 8 * i].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        assert_eq!(
+            observe(&reply),
+            match mask {
+                0 => 2,
+                15 => 3,
+                _ => 1,
+            }
+        );
+        let mut next = [0xa5; 40];
+        assert!(!encode(&mut next));
+        assert_eq!(next, [0xa5; 40]);
+    }
+    assert_eq!(attempted, 1);
 }
