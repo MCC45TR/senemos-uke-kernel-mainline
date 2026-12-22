@@ -1,8 +1,16 @@
 diff --git a/drivers/iio/common/uke-ssc/uke-ssc-iio.c b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
-index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36a89243db 100644
+index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..1470a106bc1f1ca18180a8b2db197eddbfedc21b 100644
 --- a/drivers/iio/common/uke-ssc/uke-ssc-iio.c
 +++ b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
-@@ -51,14 +51,14 @@
+@@ -14,6 +14,7 @@
+ #include <linux/input.h>
+ #include <linux/jiffies.h>
+ #include <linux/kstrtox.h>
++#include <linux/ktz8866-uke.h>
+ #include <linux/math64.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -51,14 +52,14 @@
  #include "uke-ssc-heading.h"
  
  #define SSC_LEGACY_COUNT 14
@@ -19,7 +27,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  #define SSC_ACCEL_BATCH_NS (2 * NSEC_PER_MSEC)
  #define SSC_QTIMER_FREQUENCY 19200000U
  
-@@ -68,7 +68,7 @@ module_param(ssc_timestamp_trial, bool, 0444);
+@@ -68,7 +69,7 @@ module_param(ssc_timestamp_trial, bool, 0444);
  MODULE_PARM_DESC(ssc_timestamp_trial, "Try acquisition timestamps on BOOTTIME gravity and game rotation buffers");
  #endif
  /* IIO repeat4 s64 elements require a 32-byte-aligned 64-byte scan. */
@@ -28,7 +36,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  #define SSC_FRONT_LIGHT 3
  #define SSC_REAR_LIGHT 4
  
-@@ -90,7 +90,8 @@ enum ssc_stream_user {
+@@ -90,7 +91,8 @@ enum ssc_stream_user {
  enum ssc_kind { SSC_ACCEL, SSC_GYRO, SSC_MAG, SSC_LIGHT, SSC_PROXIMITY, SSC_SAR,
  		SSC_TEMPERATURE, SSC_GRAVITY, SSC_QUATERNION, SSC_COLOR_TEMPERATURE,
  		SSC_FLICKER, SSC_STEPS, SSC_ORIENT, SSC_TILT, SSC_SIGNIFICANT,
@@ -38,7 +46,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  struct ssc_description {
  	const char *datatype, *api, *name;
  	enum ssc_kind kind;
-@@ -131,10 +132,23 @@ static const struct ssc_description ssc_descriptions[SSC_SENSOR_COUNT] = {
+@@ -131,10 +133,23 @@ static const struct ssc_description ssc_descriptions[SSC_SENSOR_COUNT] = {
  	  "uke-ssc-persist-motion", SSC_PERSIST_MOTION, IIO_COUNT, 1, 1 },
  	{ "persist_stationary_detect", "sns_persist_stationary_detect.proto",
  	  "uke-ssc-persist-still", SSC_PERSIST_STILL, IIO_COUNT, 1, 1 },
@@ -62,7 +70,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  	if (d->kind == SSC_FLICKER)
  		return SSC_FLICKER_CHANNELS;
  	return d->kind == SSC_QUATERNION ? 4 :
-@@ -180,12 +194,13 @@ struct ssc_sensor {
+@@ -180,12 +195,13 @@ struct ssc_sensor {
  	bool heading_registered, heading_buffered, heading_fault;
  	struct ssc_stream_stats stats;
  	bool input_registered, input_open;
@@ -78,7 +86,19 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  	struct uke_ssc_attributes attributes;
  	bool standard_sar;
  	struct iio_mount_matrix mount_matrix;
-@@ -364,6 +379,15 @@ static bool ssc_uid_equal(struct uke_ssc_suid a, struct uke_ssc_suid b)
+@@ -218,6 +234,11 @@ struct ssc_dual_light {
+ 	struct device_node *lid_node;
+ 	struct input_handler lid_handler;
+ 	struct uke_ssc_light_pair pair;
++	struct uke_front_history history;
++	struct delayed_work dim_work;
++	struct kernfs_node *rear_attr;
++	s64 rear_notified;
++	bool rear_seen;
+ 	u64 epoch, lid_revision, front_floor_sequence;
+ 	wait_queue_head_t sample_wait;
+ 	u64 result_sequence;
+@@ -364,6 +385,15 @@ static bool ssc_uid_equal(struct uke_ssc_suid a, struct uke_ssc_suid b)
  	return a.low == b.low && a.high == b.high;
  }
  
@@ -94,7 +114,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  static bool ssc_current(struct ssc_controller *c)
  {
  	return !c->removed && !c->paused && !c->lookup_fault && c->client_open &&
-@@ -517,6 +541,15 @@ static DEVICE_ATTR(ssc_time_reference, 0400, ssc_time_reference_show, NULL);
+@@ -517,6 +547,15 @@ static DEVICE_ATTR(ssc_time_reference, 0400, ssc_time_reference_show, NULL);
  static ssize_t ssc_features_show(struct device *, struct device_attribute *, char *);
  static ssize_t ssc_features_store(struct device *, struct device_attribute *, const char *, size_t);
  static ssize_t ssc_feature_samples_show(struct device *, struct device_attribute *, char *);
@@ -110,7 +130,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  static DEVICE_ATTR_RW(ssc_features);
  static DEVICE_ATTR_ADMIN_RO(ssc_feature_samples);
  static ssize_t ssc_sar_frame_show(struct device *, struct device_attribute *, char *);
-@@ -526,6 +559,10 @@ static DEVICE_ATTR_ADMIN_RO(ssc_sar_algo_frame);
+@@ -526,6 +565,10 @@ static DEVICE_ATTR_ADMIN_RO(ssc_sar_algo_frame);
  
  static struct attribute *ssc_observation_attrs[] = {
  	&dev_attr_ssc_features.attr,
@@ -121,7 +141,18 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  	&dev_attr_ssc_feature_samples.attr,
  	&dev_attr_ssc_sar_frame.attr,
  	&dev_attr_ssc_sar_algo_frame.attr,
-@@ -805,7 +842,7 @@ static void ssc_publish_locked(struct ssc_sensor *s, const s64 value[SSC_SAMPLE_
+@@ -555,6 +598,10 @@ static void ssc_dual_reset_locked(struct ssc_controller *c, int error)
+ {
+ 	struct ssc_dual_light *d = &c->dual;
+ 
++	if (error == -ENOTCONN || error == -EREMOTEIO) {
++		d->history = (struct uke_front_history){};
++		d->rear_seen = false;
++	}
+ 	uke_ssc_light_end(&d->pair);
+ 	d->reset_pending = true;
+ 	d->result_valid = false;
+@@ -805,7 +852,7 @@ static void ssc_publish_locked(struct ssc_sensor *s, const s64 value[SSC_SAMPLE_
  	s->sample_sequence++;
  	s->error = 0;
  	/* Retain a consumed single-output result until explicitly disarmed. */
@@ -130,7 +161,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  		s->stream_active = false;
  	if (push) {
  		s64 scan[SSC_SCAN_MAX] = {};
-@@ -1084,6 +1121,91 @@ static int ssc_sar_standard(struct ssc_sensor *s, const struct uke_ssc_event *ev
+@@ -1084,6 +1131,91 @@ static int ssc_sar_standard(struct ssc_sensor *s, const struct uke_ssc_event *ev
  	return 0;
  }
  
@@ -222,7 +253,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *event,
  			     s64 value[SSC_SAMPLE_MAX])
  {
-@@ -1093,6 +1215,8 @@ static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *e
+@@ -1093,6 +1225,8 @@ static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *e
  	unsigned int i;
  	int ret;
  
@@ -231,7 +262,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  	if (d->kind >= SSC_STEPS)
  		return ssc_feature_event(d->kind, event, value);
  	if (s->standard_sar || (d->kind == SSC_SAR && event->message == 1025))
-@@ -1204,6 +1328,23 @@ static bool ssc_attributes_usable(const struct ssc_description *description,
+@@ -1204,6 +1338,23 @@ static bool ssc_attributes_usable(const struct ssc_description *description,
  		!strcmp(description->datatype, "ambient_light_back") &&
  		!strcmp(attributes->name, "sip1328 back ambient");
  
@@ -255,7 +286,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  	if (description->kind >= SSC_STEPS)
  		return attributes->available && !attributes->hlos_incompatible &&
  		       attributes->stream_type == (description->kind >= SSC_SIGNIFICANT ? 2 : 1);
-@@ -1233,6 +1374,8 @@ static int ssc_sensor_attributes(struct ssc_sensor *s, struct uke_ssc_view wire,
+@@ -1233,6 +1384,8 @@ static int ssc_sensor_attributes(struct ssc_sensor *s, struct uke_ssc_view wire,
  
  	s->standard_sar = false;
  	ret = uke_ssc_decode_attributes(wire, d->datatype, d->api, out);
@@ -264,7 +295,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  	if (ret != -ENOMSG || d->kind != SSC_SAR || strcmp(d->datatype, "sar_algo"))
  		return ret;
  
-@@ -1444,23 +1587,33 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+@@ -1444,23 +1597,33 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
  			s64 scan[SSC_SCAN_MAX] = {};
  
  			if (is_lookup) {
@@ -300,7 +331,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  					s->suid = suids.suid[0];
  					s->have_suid = s->need_metadata = true;
  					s->ready = s->stream_active = false;
-@@ -1480,6 +1633,20 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+@@ -1480,6 +1643,20 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
  				if (i == SSC_FRONT_LIGHT || i == SSC_REAR_LIGHT)
  					ssc_dual_reset_locked(c, -EAGAIN);
  				ret = ssc_sensor_attributes(s, event->payload, &attributes);
@@ -321,7 +352,18 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  				s->ready = false;
  				s->error = ret ? ret : -ENODEV;
  				if (!ret) {
-@@ -1791,9 +1958,68 @@ static int ssc_stream_put(struct ssc_sensor *s, unsigned int user)
+@@ -1510,8 +1687,8 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+ 				if (i == SSC_FRONT_LIGHT || i == SSC_REAR_LIGHT) {
+ 					ssc_dual_reset_locked(c, -EREMOTEIO);
+ 					/* A failed front sensor does not own rear-only mode. */
+-					if (i == SSC_REAR_LIGHT ||
+-					    !c->dual.lid_known || !c->dual.lid_closed)
++					if ((i == SSC_REAR_LIGHT) ==
++					    (c->dual.lid_known && c->dual.lid_closed))
+ 						c->dual.buffer_fault |= c->dual.buffered;
+ 				}
+ 				s->ready = false;
+@@ -1791,9 +1968,68 @@ static int ssc_stream_put(struct ssc_sensor *s, unsigned int user)
  	return remaining ? 0 : ssc_stop(s);
  }
  
@@ -391,7 +433,7 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  }
  
  static ssize_t ssc_features_show(struct device *dev, struct device_attribute *attr, char *buf)
-@@ -1862,7 +2088,8 @@ static ssize_t ssc_features_store(struct device *dev, struct device_attribute *a
+@@ -1862,7 +2098,8 @@ static ssize_t ssc_features_store(struct device *dev, struct device_attribute *a
  		bool held;
  		int ret = 0;
  
@@ -401,6 +443,202 @@ index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..c16f6f510e04e6d49403bfabc412aa36
  			continue;
  		mutex_lock(&c->control);
  		spin_lock_irqsave(&c->state, flags);
+@@ -2664,6 +2901,9 @@ static void ssc_reconcile(struct work_struct *work)
+ 				ssc_record_failure(c, generation, SSC_FAILURE_REGISTRATION, ret);
+ 				continue;
+ 			}
++			if (i == SSC_REAR_LIGHT && c->dual.iio)
++				c->dual.rear_attr = sysfs_get_dirent(s->iio->dev.kobj.sd,
++								    "in_illuminance_raw");
+ 			spin_lock_irqsave(&c->state, flags);
+ 			s->registered = true;
+ 			spin_unlock_irqrestore(&c->state, flags);
+@@ -2866,12 +3106,53 @@ static int ssc_allocate_iio(struct ssc_controller *c, struct ssc_sensor *s)
+ /* All pair state and buffer publication use c->state, like the raw channels.
+  * No input callback or indication waits for QMI or takes c->control.
+  */
++static void ssc_dual_publish_locked(struct ssc_dual_light *d, s64 value)
++{
++	s64 scan[2] = {};
++
++	if (d->result_valid && d->result == value)
++		return;
++	d->result = value;
++	d->result_valid = true;
++	d->error = 0;
++	d->result_sequence++;
++	if (d->buffered && d->registered) {
++		scan[0] = value;
++		iio_push_to_buffers_with_ts(d->iio, scan, sizeof(scan), iio_get_time_ns(d->iio));
++	}
++	wake_up_all(&d->sample_wait);
++}
++
++static void ssc_dual_dim(struct work_struct *work)
++{
++	struct ssc_dual_light *d = container_of(to_delayed_work(work),
++						struct ssc_dual_light, dim_work);
++	struct ssc_controller *c = container_of(d, struct ssc_controller, dual);
++	unsigned long flags;
++	u64 now;
++
++	spin_lock_irqsave(&c->state, flags);
++	now = ktime_to_ms(ktime_get_boottime());
++	if (ssc_current(c) && d->buffered && !d->buffer_fault && d->pair.active &&
++	    !d->reset_pending && (d->pair.valid & 1U) && d->history.dim_until &&
++	    !(d->lid_known && d->lid_closed)) {
++		if (now < d->history.dim_until)
++			mod_delayed_work(c->workqueue, &d->dim_work,
++					 msecs_to_jiffies(d->history.dim_until - now));
++		else
++			ssc_dual_publish_locked(d, uke_front_sample(&d->history, now,
++						ktz8866_uke_light_state(), d->pair.micro_lux[0]));
++	}
++	spin_unlock_irqrestore(&c->state, flags);
++}
++
+ static void ssc_dual_feed_locked(struct ssc_sensor *s)
+ {
+ 	struct ssc_controller *c = s->controller;
+ 	struct ssc_dual_light *d = &c->dual;
+ 	unsigned int side;
+-	s64 value, scan[2] = {};
++	u64 now;
++	s64 value;
+ 	int ret;
+ 
+ 	if (s == &c->sensor[SSC_FRONT_LIGHT])
+@@ -2889,19 +3170,49 @@ static void ssc_dual_feed_locked(struct ssc_sensor *s)
+ 			return;
+ 		d->front_needs_fresh = false;
+ 	}
++	if (s->ticks <= d->pair.ticks[side] || s->sample[0] < 0)
++		return;
++	now = ktime_to_ms(ktime_get_boottime());
+ 	ret = uke_ssc_light_update(&d->pair, d->epoch, side, s->ticks,
+ 				   s->sample[0], &value);
+-	if (ret != 1)
++	if (!(d->lid_known && d->lid_closed)) {
++		if (side == UKE_SSC_LIGHT_REAR) {
++			s64 rear = s->sample[0];
++
++			uke_rear_sample(&d->history, now, rear);
++			/* A face-down tablet can drive an external monitor.
++			 * Signal meaningful rear changes without raising DSI lux.
++			 */
++			if (!d->rear_seen || uke_light_distance(rear, d->rear_notified) >
++			    d->rear_notified / 10 + 500000) {
++				d->rear_notified = rear;
++				d->rear_seen = true;
++				if (d->rear_attr)
++					sysfs_notify_dirent(d->rear_attr);
++			}
++			return;
++		}
++		if (ret < 0)
++			return;
++		value = uke_front_sample(&d->history, now, ktz8866_uke_light_state(),
++					 s->sample[0]);
++		if (d->buffered && d->history.dim_until > now)
++			mod_delayed_work(c->workqueue, &d->dim_work,
++					 msecs_to_jiffies(d->history.dim_until - now));
++	} else if (ret != 1) {
+ 		return;
+-	d->result = value;
+-	d->result_valid = true;
+-	d->error = 0;
+-	d->result_sequence++;
+-	if (d->buffered && d->registered) {
+-		scan[0] = value;
+-		iio_push_to_buffers_with_ts(d->iio, scan, sizeof(scan), iio_get_time_ns(d->iio));
+ 	}
+-	wake_up_all(&d->sample_wait);
++	ssc_dual_publish_locked(d, value);
++}
++
++static unsigned int ssc_dual_streams(struct ssc_controller *c)
++{
++	struct ssc_sensor *rear = &c->sensor[SSC_REAR_LIGHT];
++
++	lockdep_assert_held(&c->state);
++	if (c->dual.lid_known && c->dual.lid_closed)
++		return 2U;
++	return rear->ready && rear->registered && !rear->need_stop ? 3U : 1U;
+ }
+ 
+ /* Called with control held. Each blocking request is surrounded by current
+@@ -2921,7 +3232,7 @@ static int ssc_dual_reconcile(struct ssc_controller *c)
+ 	if (!d->iio)
+ 		return 0;
+ 	spin_lock_irqsave(&c->state, flags);
+-	required = d->lid_known && d->lid_closed ? 2U : 3U;
++	required = ssc_dual_streams(c);
+ 	ready = ssc_current(c);
+ 	for (i = 0; i < 2; i++)
+ 		if (required & BIT(i))
+@@ -2938,7 +3249,7 @@ static int ssc_dual_reconcile(struct ssc_controller *c)
+ 	}
+ 	spin_lock_irqsave(&c->state, flags);
+ 	wanted = d->direct || (d->buffered && !d->buffer_fault);
+-	required = d->lid_known && d->lid_closed ? 2U : 3U;
++	required = ssc_dual_streams(c);
+ 	revision = d->lid_revision;
+ 	ready = ssc_current(c);
+ 	for (i = 0; i < 2; i++)
+@@ -3009,8 +3320,10 @@ static int ssc_dual_reconcile(struct ssc_controller *c)
+ 			d->reset_pending = false;
+ 			d->result_valid = false;
+ 			d->error = -EAGAIN;
+-			ssc_dual_feed_locked(&c->sensor[SSC_FRONT_LIGHT]);
+-			ssc_dual_feed_locked(&c->sensor[SSC_REAR_LIGHT]);
++			if (required & 2U)
++				ssc_dual_feed_locked(&c->sensor[SSC_REAR_LIGHT]);
++			if (required & 1U)
++				ssc_dual_feed_locked(&c->sensor[SSC_FRONT_LIGHT]);
+ 		} else {
+ 			d->error = ret;
+ 			wake_up_all(&d->sample_wait);
+@@ -3162,6 +3475,8 @@ static void ssc_dual_lid_locked(struct ssc_controller *c, bool known, bool close
+ 	d->lid_known = known;
+ 	d->lid_closed = closed;
+ 	d->lid_revision++;
++	d->history = (struct uke_front_history){};
++	d->rear_seen = false;
+ 	if (was_closed && !(known && closed)) {
+ 		d->front_needs_fresh = true;
+ 		d->front_floor_sequence = c->sensor[SSC_FRONT_LIGHT].sample_sequence;
+@@ -3333,6 +3648,7 @@ static int ssc_suspend(struct device *dev)
+ 	ssc_invalidate_locked(c);
+ 	spin_unlock_irqrestore(&c->state, flags);
+ 	cancel_work_sync(&c->reconcile);
++	cancel_delayed_work_sync(&c->dual.dim_work);
+ 	mutex_lock(&c->control);
+ 	ssc_close_client(c);
+ 	mutex_unlock(&c->control);
+@@ -3470,6 +3786,7 @@ static void ssc_shutdown(struct ssc_controller *c)
+ 	}
+ 	qmi_handle_release(&c->lookup);
+ 	cancel_work_sync(&c->reconcile);
++	cancel_delayed_work_sync(&c->dual.dim_work);
+ 	mutex_lock(&c->control);
+ 	ssc_close_client(c);
+ 	mutex_unlock(&c->control);
+@@ -3477,6 +3794,7 @@ static void ssc_shutdown(struct ssc_controller *c)
+ 	ssc_proximity_unregister(c);
+ 	if (c->dual.registered)
+ 		iio_device_unregister(c->dual.iio);
++	sysfs_put(c->dual.rear_attr);
+ 	for (i = 0; i < SSC_SENSOR_COUNT; i++) {
+ 		if (c->sensor[i].heading_registered)
+ 			iio_device_unregister(c->sensor[i].heading_iio);
+@@ -3519,6 +3837,7 @@ static int ssc_probe(struct platform_device *pdev)
+ 	mutex_init(&c->control);
+ 	spin_lock_init(&c->state);
+ 	init_waitqueue_head(&c->dual.sample_wait);
++	INIT_DELAYED_WORK(&c->dual.dim_work, ssc_dual_dim);
+ 	INIT_LIST_HEAD(&c->endpoints);
+ 	INIT_WORK(&c->reconcile, ssc_reconcile);
+ 	for (i = 0; i < SSC_SENSOR_COUNT; i++) {
 diff --git a/drivers/iio/common/uke-ssc/uke-ssc-protocol.c b/drivers/iio/common/uke-ssc/uke-ssc-protocol.c
 index a927374674326924b516f5c85606093afdb812d5..5607aae8263aebb0775c522cb7a06c1c01ef4c1e 100644
 --- a/drivers/iio/common/uke-ssc/uke-ssc-protocol.c
@@ -800,3 +1038,205 @@ index 758da50ef688b079edf68b11b62814a471e0d798..0cbea1d7c37882330e92b155321ada2a
  		uke_fs19xx_erase(&fs->data);
  		fs->data.status = UKE_FS_FAULT;
  	}
+diff --git a/drivers/iio/common/uke-ssc/uke-ssc-dual-light.h b/drivers/iio/common/uke-ssc/uke-ssc-dual-light.h
+index a5b615234609ac239eaa6ac2ab1295552c48d774..774202995f7da0889d59b3bede5cec40f6c12071 100644
+--- a/drivers/iio/common/uke-ssc/uke-ssc-dual-light.h
++++ b/drivers/iio/common/uke-ssc/uke-ssc-dual-light.h
+@@ -5,6 +5,103 @@
+ #include <linux/errno.h>
+ #include <linux/types.h>
+ 
++/* The direct reader opens a new SSC epoch for each read. Keep short-lived
++ * optical history separate from sample validity. Never produce a value
++ * without an admitted front measurement. All lux values are millionths.
++ */
++struct uke_front_history {
++	u64 sampled_ms, rise_until, dim_until, rear_ms;
++	s64 output, front, rear, reference, reflected;
++	unsigned int code;
++	bool valid, reference_valid;
++};
++
++static inline s64 uke_light_distance(s64 a, s64 b)
++{
++	return a > b ? a - b : b - a;
++}
++
++static inline void uke_rear_sample(struct uke_front_history *h, u64 now, s64 rear)
++{
++	if (h->valid && !h->reference_valid && now >= h->sampled_ms &&
++	    now - h->sampled_ms <= 500) {
++		h->reference = rear;
++		h->reference_valid = true;
++	}
++	h->rear = rear;
++	h->rear_ms = now;
++}
++
++/* The thresholds are noise/settling policy, not optical calibration.
++ * Admit a large front-only step immediately. Suppress only a bounded
++ * increase following a confirmed increase in the applied panel code.
++ */
++static inline s64 uke_front_sample(struct uke_front_history *h, u64 now,
++				   u64 panel, s64 front)
++{
++	u64 changed = panel >> 16;
++	unsigned int code = panel & 0xffff;
++	bool rear_ok = h->rear_ms && now >= h->rear_ms && now - h->rear_ms <= 3000;
++	s64 value = front, noise, limit;
++	bool corroborated;
++
++	if (!h->valid || now < h->sampled_ms || now - h->sampled_ms > 5000 ||
++	    !code || !h->code) {
++		h->reflected = 0;
++		h->rise_until = h->dim_until = 0;
++		goto accept;
++	}
++
++	noise = h->output / 25 + 250000;
++	limit = h->output / 4 + 2000000;
++	corroborated = rear_ok && h->reference_valid && h->rear > h->reference &&
++		h->rear - h->reference > h->reference / 10 + 500000;
++	if (code < h->code) {
++		h->rise_until = 0;
++		h->reflected = 0;
++	} else if (code > h->code && changed >= h->sampled_ms && changed <= now) {
++		h->rise_until = changed + 2000;
++	}
++
++	if (corroborated || front < h->output ||
++	    (now > h->rise_until && uke_light_distance(front, h->front) > noise) ||
++	    (front > h->output && front - h->output > limit)) {
++		h->reflected = 0;
++		h->rise_until = 0;
++	} else if (now <= h->rise_until && rear_ok && h->reference_valid &&
++		   uke_light_distance(h->rear, h->reference) <= h->reference / 10 + 500000 &&
++		   front > h->front && front > h->output) {
++		h->reflected = front - h->output;
++	}
++	if (front >= h->reflected)
++		value -= h->reflected;
++
++	/* A hand crossing the sensor should not cause an immediate blackout.
++	 * The owner also expires the hold for on-change buffered streams.
++	 */
++	if (value < h->output / 3 && h->output > 2000000 &&
++	    !(rear_ok && h->reference_valid && h->rear < h->reference / 2)) {
++		if (!h->dim_until)
++			h->dim_until = now + 1200;
++		if (now < h->dim_until) {
++			value = h->output;
++			goto accept;
++		}
++	}
++	h->dim_until = 0;
++	if (uke_light_distance(value, h->output) <= noise)
++		value = h->output;
++accept:
++	h->front = front;
++	h->output = value;
++	h->code = code;
++	h->sampled_ms = now;
++	h->valid = true;
++	h->reference_valid = rear_ok;
++	h->reference = h->rear;
++	return value;
++}
++
+ /* Measurement reduction only. The owner serializes access and admits SSC ACK,
+  * metadata, sample status and channel units before calling these functions.
+  * Acquisition epochs must advance across every stop/restart, including one
+@@ -36,11 +133,10 @@ static inline int uke_ssc_light_result(struct uke_ssc_light_pair *pair, s64 *out
+ 
+ 	if (!pair->active)
+ 		return -ENODEV;
+-	if ((pair->valid & required) != required)
++	/* The rear stream is advisory while the cover is open. */
++	if (!(pair->valid & (required == 2U ? 2U : 1U)))
+ 		return -EAGAIN;
+-	value = pair->micro_lux[UKE_SSC_LIGHT_REAR];
+-	if (required == 3U && pair->micro_lux[UKE_SSC_LIGHT_FRONT] > value)
+-		value = pair->micro_lux[UKE_SSC_LIGHT_FRONT];
++	value = pair->micro_lux[required == 2U ? UKE_SSC_LIGHT_REAR : UKE_SSC_LIGHT_FRONT];
+ 	if (pair->have_output && pair->last_output == value)
+ 		return 0;
+ 	pair->last_output = value;
+diff --git a/drivers/video/backlight/ktz8866.c b/drivers/video/backlight/ktz8866.c
+index b58f531928705c22b6e75c28f97c3d59969f660f..aa696ec1f9254921965ae539076ddf29581f451f 100644
+--- a/drivers/video/backlight/ktz8866.c
++++ b/drivers/video/backlight/ktz8866.c
+@@ -16,9 +16,28 @@
+ #include <linux/of.h>
+ #include <linux/regmap.h>
+ #include <linux/sysfs.h>
++#include <linux/timekeeping.h>
+ 
+ #include "ktz8866-uke-levels.h"
+ 
++/* Uke has one paired panel. The SSC callback cannot sleep or read I2C.
++ * Publish the last successful code transition in one atomic snapshot.
++ */
++static atomic64_t uke_light_state = ATOMIC64_INIT(0);
++
++u64 ktz8866_uke_light_state(void)
++{
++	return atomic64_read(&uke_light_state);
++}
++EXPORT_SYMBOL_GPL(ktz8866_uke_light_state);
++
++static void ktz8866_uke_note_light(unsigned int code)
++{
++	if ((ktz8866_uke_light_state() & 0xffff) != code)
++		atomic64_set(&uke_light_state,
++			     ((u64)ktime_to_ms(ktime_get_boottime()) << 16) | code);
++}
++
+ #define DEFAULT_BRIGHTNESS 1500
+ #define MAX_BRIGHTNESS 2047
+ #define REG_MAX 0x15
+@@ -596,6 +615,10 @@ restore:
+ 		ret = rollback;
+ 	}
+ unlock:
++	if (!ret)
++		ktz8866_uke_note_light(code);
++	else if (rollback)
++		ktz8866_uke_note_light(0);
+ 	if (!ret && !backlight_is_blank(backlight_dev))
+ 		backlight_dev->props.brightness = level;
+ 	mutex_unlock(&ktz->lock);
+@@ -680,6 +703,7 @@ static int ktz8866_uke_probe(struct ktz8866 *ktz)
+ 	ktz->wake_ms = 128;
+ 	ktz->wake_linear = true;
+ 	ktz->sleep_ms = 256;
++	ktz8866_uke_note_light(ktz8866_uke_code(ret));
+ 	props.brightness = ret;
+ 	ktz->backlight = devm_backlight_device_register(&ktz->client->dev, "uke-backlight",
+ 		&ktz->client->dev, ktz, &ktz8866_uke_backlight_ops, &props);
+@@ -821,8 +845,11 @@ static void ktz8866_remove(struct i2c_client *client)
+ 	struct ktz8866 *ktz = i2c_get_clientdata(client);
+ 	struct backlight_device *backlight_dev = ktz->backlight;
+ 
+-	if (ktz->uke)
++	if (ktz->uke) {
++		if (backlight_dev)
++			ktz8866_uke_note_light(0);
+ 		return;
++	}
+ 	backlight_dev->props.brightness = 0;
+ 	backlight_update_status(backlight_dev);
+ }
+diff --git a/include/linux/ktz8866-uke.h b/include/linux/ktz8866-uke.h
+index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87aab7e3d0 100644
+--- a/include/linux/ktz8866-uke.h
++++ b/include/linux/ktz8866-uke.h
+@@ -5,7 +5,9 @@
+ 
+ #if IS_REACHABLE(CONFIG_BACKLIGHT_KTZ8866)
+ int ktz8866_uke_panel_power(struct backlight_device *bd, bool on);
++u64 ktz8866_uke_light_state(void);
+ #else
++static inline u64 ktz8866_uke_light_state(void) { return 0; }
+ static inline int ktz8866_uke_panel_power(struct backlight_device *bd, bool on)
+ {
+ 	return on ? backlight_enable(bd) : backlight_disable(bd);

@@ -45,3 +45,8 @@ for cc in gcc clang; do
     gcc -fsanitize=undefined check.o -o check
     ./check
 done
+for cc in gcc clang; do
+    "$cc" -I"$src" -Wall -Wextra -Werror -O2 -fsanitize=undefined -fno-sanitize-recover=all -c "$layer/als-test.c" -o check.o
+    gcc -fsanitize=undefined check.o -o check
+    ./check
+done

@@ -1,5 +1,8 @@
-58fbf5920ae51a4ea5fa5ac366fd31a471a283ed4715538397c69d71679cbe54  drivers/iio/common/uke-ssc/uke-ssc-iio.c
+5aaf4bae9152826ceacfc78e43a3d7f8d7f0834893cc670b2dabed234272fdc2  drivers/iio/common/uke-ssc/uke-ssc-iio.c
 c5a29fef83a1dbfb7e299b13ce9c2fcbf4b910cdb35a3b67fb3272bb1abe0420  drivers/iio/common/uke-ssc/uke-ssc-protocol.c
 e29e22fbd6e1d9df53001fac6ce03a02982880484de52ca7a29b8b7f1289cf8f  drivers/soc/qcom/uke-dcvs-fp.h
 36c65f161b9e4562acec89078c2bbc5b0841e7e9f58deb2c89dd65508979ebec  drivers/soc/qcom/uke-memlat.c
 b7f38d95318df75137171dacb71455c5ee0bb910d19234322dc06b88bb670a07  sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+0f0ed47611ab30f54a195561a736c6ea5fba2af8a5fa3f7dee2c18dc5faa1994  drivers/iio/common/uke-ssc/uke-ssc-dual-light.h
+5d70d8107fee59f5656dc2e9655f33cf53b83cecfcd0cdcc1e77409efa15aca1  drivers/video/backlight/ktz8866.c
+92e91d56e0098936b9a532f6b1f2feb4f02307b16add68f709310aa67521db8b  include/linux/ktz8866-uke.h
