@@ -2564,3 +2564,70 @@ diff --git a/arch/arm64/kernel/uke-abl.c b/arch/arm64/kernel/uke-abl.c
  	&dev_attr_dme_status.attr,
  	NULL,
  };
+diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -154,6 +154,7 @@
+ 	bool cts_rts_swap;
+ 	bool manual_flow;
+ 	bool tx_kick_enabled;
++	bool uke_bt;
+ 	struct irq_work tx_kick;
+ 	struct qcom_geni_private_data private_data;
+ 	const struct qcom_geni_device_data *dev_data;
+@@ -1915,6 +1916,7 @@
+ 
+ 	uport->dev = &pdev->dev;
+ 	port->dev_data = data;
++	port->uke_bt = false;
+ 	port->se.dev = &pdev->dev;
+ 	port->se.wrapper = dev_get_drvdata(pdev->dev.parent);
+ 
+@@ -2001,6 +2003,7 @@
+ 
+ 		device_init_wakeup(&pdev->dev, true);
+ 		bt = of_get_compatible_child(pdev->dev.of_node, "xiaomi,uke-wcn6750-bt");
++		port->uke_bt = !!bt;
+ 		/* Uke's RX wake line must be armed after the UART resources turn off. */
+ 		if (bt)
+ 			ret = dev_pm_set_dedicated_wake_irq_reverse(&pdev->dev,
+@@ -2099,6 +2102,7 @@
+ 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+ 	struct uart_port *uport = &port->uport;
+ 	struct qcom_geni_private_data *private_data = uport->private_data;
++	bool guard_irq = port->uke_bt && !uart_console(uport);
+ 	int ret;
+ 
+ 	/*
+@@ -2110,7 +2114,18 @@
+ 		geni_icc_set_bw(&port->se);
+ 	}
+ 
++	/*
++	 * serial_core sets suspended before shutdown disables the IRQ.
++	 * During that window the ISR returns IRQ_NONE and cannot clear a
++	 * pending level. Nest a temporary mask around the transition only.
++	 * shutdown keeps its own disable until startup. The dedicated RX
++	 * wake IRQ is independent of the normal GENI interrupt.
++	 */
++	if (guard_irq)
++		disable_irq(uport->irq);
+ 	ret = uart_suspend_port(private_data->drv, uport);
++	if (guard_irq)
++		enable_irq(uport->irq);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -2121,7 +2136,11 @@
+ 	if (!console_suspend_enabled && uart_console(uport))
+ 		return 0;
+ 
+-	return pm_runtime_force_suspend(dev);
++	ret = pm_runtime_force_suspend(dev);
++	if (ret && guard_irq)
++		uart_resume_port(private_data->drv, uport);
++
++	return ret;
+ }
+ 
+ static int qcom_geni_serial_resume(struct device *dev)

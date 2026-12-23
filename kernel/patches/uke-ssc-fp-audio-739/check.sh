@@ -127,3 +127,5 @@ bash "$layer/adsp-test.sh" "$root"
 bash "$layer/decoder-test.sh" "$root"
 bash "$layer/bcl-test.sh" "$root"
 bash "$layer/ipc-test.sh" "$root"
+
+bash "$layer/uart-test.sh" "$root"
