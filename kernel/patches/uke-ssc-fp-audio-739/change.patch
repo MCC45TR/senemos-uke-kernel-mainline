@@ -1464,3 +1464,277 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  	memset(hp, 0, sizeof(*hp));
  
  	hdmi_audio_infoframe_init(&hp->cea);
+diff --git a/drivers/i2c/busses/i2c-qcom-cci.c b/drivers/i2c/busses/i2c-qcom-cci.c
+--- a/drivers/i2c/busses/i2c-qcom-cci.c
++++ b/drivers/i2c/busses/i2c-qcom-cci.c
+@@ -131,6 +131,7 @@
+ 	struct clk_bulk_data *clocks;
+ 	int nclocks;
+ 	int nbus_clocks;
++	bool uke;
+ 	struct cci_master master[NUM_MASTERS];
+ };
+ 
+@@ -282,8 +283,7 @@
+ 	writel(CCI_RESET_CMD_MASK, cci->base + CCI_RESET_CMD);
+ 
+ 	/* The fitted Uke CCI controller requires a separate reset release. */
+-	if (of_machine_is_compatible("xiaomi,uke") &&
+-	    of_device_is_compatible(cci->dev->of_node, "qcom,sm7675-cci"))
++	if (cci->uke)
+ 		writel(1, cci->base + CCI_RESET_CMD);
+ 
+ 	if (!wait_for_completion_timeout(&cci->master[0].irq_complete,
+@@ -312,7 +312,9 @@
+ 					 CCI_TIMEOUT)) {
+ 		dev_err(cci->dev, "master %d queue %d timeout\n",
+ 			master, queue);
+-		cci_reset(cci);
++		/* A failed reset cannot admit a second fitted identity read. */
++		if (cci_reset(cci) && cci->uke)
++			return -EIO;
+ 		return -ETIMEDOUT;
+ 	}
+ 
+@@ -555,6 +557,9 @@
+ {
+ 	struct cci *cci = dev_get_drvdata(dev);
+ 
++	/* The ISR reads CCI registers behind the fitted CPAS clock. */
++	if (cci->uke)
++		disable_irq(cci->irq);
+ 	cci_disable_clocks(cci);
+ 	return 0;
+ }
+@@ -569,6 +574,8 @@
+ 		return ret;
+ 
+ 	cci_init(cci);
++	if (cci->uke)
++		enable_irq(cci->irq);
+ 	return 0;
+ }
+ 
+@@ -603,6 +610,8 @@
+ 		return -ENOMEM;
+ 
+ 	cci->dev = dev;
++	cci->uke = of_machine_is_compatible("xiaomi,uke") &&
++		   of_device_is_compatible(dev->of_node, "qcom,sm7675-cci");
+ 	platform_set_drvdata(pdev, cci);
+ 	cci->data = device_get_match_data(dev);
+ 	if (!cci->data)
+@@ -701,20 +710,20 @@
+ 	    (!val || val == U32_MAX)) {
+ 		ret = dev_err_probe(dev, -ENODEV,
+ 				    "CCI HW version 0x%08x unavailable\n", val);
+-		goto disable_clocks;
++		goto free_irq;
+ 	}
+ 	dev_dbg(dev, "CCI HW version = 0x%08x", val);
+ 
+ 	ret = cci_reset(cci);
+ 	if (ret < 0) {
+ 		dev_err_probe(dev, ret, "CCI HW version 0x%08x reset failed\n", val);
+-		goto disable_clocks;
++		goto free_irq;
+ 	}
+ 
+ 	pm_runtime_set_autosuspend_delay(dev, MSEC_PER_SEC);
+ 	ret = devm_pm_runtime_set_active_enabled(dev);
+ 	if (ret)
+-		goto disable_clocks;
++		goto free_irq;
+ 
+ 	pm_runtime_use_autosuspend(dev);
+ 
+@@ -741,6 +750,8 @@
+ 			i2c_del_adapter(&cci->master[i].adap);
+ 	}
+ 	pm_runtime_put_noidle(dev);
++free_irq:
++	devm_free_irq(dev, cci->irq, cci);
+ disable_clocks:
+ 	cci_disable_clocks(cci);
+ 
+diff --git a/drivers/media/i2c/uke-rear-camera-power.h b/drivers/media/i2c/uke-rear-camera-power.h
+--- a/drivers/media/i2c/uke-rear-camera-power.h
++++ b/drivers/media/i2c/uke-rear-camera-power.h
+@@ -233,6 +233,14 @@
+ 	if (ret)
+ 		return ret;
+ 	uke_rear_camera_read_ids(client, sample);
++	/* Retry only a timed-out probe read, still under the same power vote.
++	 * Never replay a write, a mismatched ID or a failed controller reset.
++	 */
++	if (sample->oem_result == -ETIMEDOUT || sample->model_result == -ETIMEDOUT) {
++		dev_warn(&client->dev, "retrying rear identity after CCI timeout\n");
++		*sample = (struct uke_rear_camera_sample){};
++		uke_rear_camera_read_ids(client, sample);
++	}
+ 	return uke_rear_camera_power_off(power);
+ }
+ 
+diff --git a/drivers/power/supply/power_supply_core.c b/drivers/power/supply/power_supply_core.c
+--- a/drivers/power/supply/power_supply_core.c
++++ b/drivers/power/supply/power_supply_core.c
+@@ -25,9 +25,53 @@
+ #include "power_supply.h"
+ #include "samsung-sdi-battery.h"
+ 
++/* Owned exclusively by changed_work, allocated only for opt-in refreshes. */
++struct power_supply_refresh {
++	u64 published;
++	int len;
++	bool comparing;
++	char data[UEVENT_BUFFER_SIZE];
++};
++
++#ifdef CONFIG_SYSFS
++static bool power_supply_same_status(struct power_supply_refresh *prev,
++				     const struct kobj_uevent_env *env, u64 now)
++{
++	if (env->buflen <= 0 || env->buflen > UEVENT_BUFFER_SIZE) {
++		prev->len = 0;
++		return false;
++	}
++	if (prev->len == env->buflen && now - prev->published < 2 * NSEC_PER_SEC &&
++	    !memcmp(prev->data, env->buf, env->buflen))
++		return true;
++
++	memcpy(prev->data, env->buf, env->buflen);
++	prev->len = env->buflen;
++	prev->published = now;
++	return false;
++}
++
++static int power_supply_class_uevent(const struct device *dev, struct kobj_uevent_env *env)
++{
++	const struct power_supply *psy = dev_to_psy(dev);
++	int ret = power_supply_uevent(dev, env);
++
++	/* Never filter sysfs reads, registration, removal or synthetic events. */
++	if (ret || current_work() != &psy->changed_work ||
++	    !psy->refresh || !psy->refresh->comparing)
++		return ret;
++
++	if (power_supply_same_status(psy->refresh, env, ktime_get_boottime_ns()))
++		return -EALREADY;
++	return 0;
++}
++#endif
++
+ static const struct class power_supply_class = {
+ 	.name = "power_supply",
+-	.dev_uevent = power_supply_uevent,
++#ifdef CONFIG_SYSFS
++	.dev_uevent = power_supply_class_uevent,
++#endif
+ };
+ 
+ static BLOCKING_NOTIFIER_HEAD(power_supply_notifier);
+@@ -103,13 +147,24 @@
+ 	 * false and it will stay false for the next call as well.
+ 	 */
+ 	if (likely(psy->changed)) {
++		bool refresh = psy->refresh_only;
++
+ 		psy->changed = false;
+ 		spin_unlock_irqrestore(&psy->changed_lock, flags);
+ 		power_supply_for_each_psy(psy, __power_supply_changed_work);
+ 		power_supply_update_leds(psy);
+ 		blocking_notifier_call_chain(&power_supply_notifier,
+ 				PSY_EVENT_PROP_CHANGED, psy);
+-		kobject_uevent(&psy->dev.kobj, KOBJ_CHANGE);
++		if (refresh && !psy->refresh)
++			psy->refresh = kzalloc(sizeof(*psy->refresh), GFP_KERNEL);
++		if (psy->refresh)
++			psy->refresh->comparing = refresh;
++		ret = kobject_uevent(&psy->dev.kobj, KOBJ_CHANGE);
++		if (psy->refresh) {
++			psy->refresh->comparing = false;
++			if (!refresh || (ret && ret != -EALREADY))
++				psy->refresh->len = 0;
++		}
+ 		spin_lock_irqsave(&psy->changed_lock, flags);
+ 	}
+ 
+@@ -147,20 +202,37 @@
+ }
+ EXPORT_SYMBOL_GPL(power_supply_for_each_psy);
+ 
+-void power_supply_changed(struct power_supply *psy)
++static void power_supply_queue_change(struct power_supply *psy, bool refresh)
+ {
+ 	unsigned long flags;
+ 
+ 	dev_dbg(&psy->dev, "%s\n", __func__);
+ 
+ 	spin_lock_irqsave(&psy->changed_lock, flags);
++	/* An ordinary change always wins when requests share a work item. */
++	if (!psy->changed || !refresh)
++		psy->refresh_only = refresh;
+ 	psy->changed = true;
+ 	pm_stay_awake(&psy->dev);
+ 	spin_unlock_irqrestore(&psy->changed_lock, flags);
+ 	schedule_work(&psy->changed_work);
+ }
++
++void power_supply_changed(struct power_supply *psy)
++{
++	power_supply_queue_change(psy, false);
++}
+ EXPORT_SYMBOL_GPL(power_supply_changed);
+ 
++/* Keep all property reads and kernel notifications for a periodic refresh.
++ * Only an identical userspace event can be elided, for at most two seconds.
++ */
++void power_supply_refresh_status(struct power_supply *psy)
++{
++	power_supply_queue_change(psy, true);
++}
++EXPORT_SYMBOL_GPL(power_supply_refresh_status);
++
+ /*
+  * Notify that power supply was registered after parent finished the probing.
+  *
+@@ -1640,6 +1712,7 @@
+ 	struct power_supply *psy = to_power_supply(dev);
+ 
+ 	dev_dbg(dev, "%s\n", __func__);
++	kfree(psy->refresh);
+ 	kfree(psy);
+ }
+ 
+diff --git a/include/linux/power_supply.h b/include/linux/power_supply.h
+--- a/include/linux/power_supply.h
++++ b/include/linux/power_supply.h
+@@ -346,6 +346,8 @@
+ 	struct delayed_work deferred_register_work;
+ 	spinlock_t changed_lock;
+ 	bool changed;
++	bool refresh_only;
++	struct power_supply_refresh *refresh;
+ 	bool update_groups;
+ 	bool initialized;
+ 	bool removing;
+@@ -887,6 +889,7 @@
+ extern bool power_supply_battery_bti_in_range(struct power_supply_battery_info *info,
+ 					      int resistance);
+ extern void power_supply_changed(struct power_supply *psy);
++extern void power_supply_refresh_status(struct power_supply *psy);
+ extern int power_supply_am_i_supplied(struct power_supply *psy);
+ int power_supply_get_property_from_supplier(struct power_supply *psy,
+ 					    enum power_supply_property psp,
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -3143,7 +3143,7 @@
+ unlock:
+ 	spin_unlock_irqrestore(&battmgr->transaction.lock, flags);
+ 	if (battery)
+-		power_supply_changed(battery);
++		power_supply_refresh_status(battery);
+ }
+ 
+ static void qcom_battmgr_uke_notify_battery_status(struct qcom_battmgr *battmgr,

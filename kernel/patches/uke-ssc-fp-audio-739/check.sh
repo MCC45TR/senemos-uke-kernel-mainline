@@ -120,3 +120,6 @@ for cc in gcc clang; do
     gcc -fsanitize=undefined check.o -o check
     ./check
 done
+
+bash "$layer/rear-test.sh" "$root"
+bash "$layer/status-test.sh" "$root"
