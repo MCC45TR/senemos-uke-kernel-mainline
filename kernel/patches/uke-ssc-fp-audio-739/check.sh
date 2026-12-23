@@ -124,3 +124,4 @@ done
 bash "$layer/rear-test.sh" "$root"
 bash "$layer/status-test.sh" "$root"
 bash "$layer/adsp-test.sh" "$root"
+bash "$layer/decoder-test.sh" "$root"

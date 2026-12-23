@@ -1243,15 +1243,105 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  	return on ? backlight_enable(bd) : backlight_disable(bd);
 --- a/sound/soc/qcom/qdsp6/audioreach.c
 +++ b/sound/soc/qcom/qdsp6/audioreach.c
-@@ -2,6 +2,7 @@
+@@ -2,6 +2,8 @@
  // Copyright (c) 2020, Linaro Limited
  
  #include <linux/kernel.h>
 +#include <linux/of.h>
++#include <linux/unaligned.h>
  #include <linux/slab.h>
  #include <linux/soc/qcom/apr.h>
  #include <sound/soc.h>
-@@ -977,7 +978,9 @@
+@@ -946,6 +948,75 @@
+ 	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
+ }
+ 
++/*
++ * Uke, AudioReach media_fmt_api_ext.h. All wire lengths exclude the
++ * common media header. Use explicit offsets even on unaligned buffers.
++ */
++static unsigned int uke_decoder_size(unsigned int id)
++{
++	switch (id) {
++	case SND_AUDIOCODEC_ALAC:
++		return 28;
++	case SND_AUDIOCODEC_APE:
++		return 32;
++	case SND_AUDIOCODEC_VORBIS:
++		return 4;
++	default:
++		return 0;
++	}
++}
++
++static int uke_decoder_format(struct media_format *h, const struct snd_codec *c)
++{
++	const struct snd_dec_alac *alac = &c->options.alac_d;
++	const struct snd_dec_ape *ape = &c->options.ape_d;
++	u8 *b = (u8 *)(h + 1);
++
++	if (c->ch_in != 2 || c->ch_out != 2 || c->sample_rate != 48000)
++		return -EINVAL;
++
++	h->data_format = DATA_FORMAT_RAW_COMPRESSED;
++	h->payload_size = uke_decoder_size(c->id);
++	switch (c->id) {
++	case SND_AUDIOCODEC_ALAC:
++		h->fmt_id = 0x09001002;
++		put_unaligned_le32(alac->frame_length, b);
++		b[4] = alac->compatible_version;
++		b[5] = 16;
++		b[6] = alac->pb;
++		b[7] = alac->mb;
++		b[8] = alac->kb;
++		b[9] = c->ch_in;
++		put_unaligned_le16(alac->max_run, b + 10);
++		put_unaligned_le32(alac->max_frame_bytes, b + 12);
++		put_unaligned_le32(c->bit_rate, b + 16);
++		put_unaligned_le32(c->sample_rate, b + 20);
++		put_unaligned_le32(0, b + 24); /* no multichannel layout */
++		break;
++	case SND_AUDIOCODEC_APE:
++		h->fmt_id = 0x09001003;
++		put_unaligned_le16(ape->compatible_version, b);
++		put_unaligned_le16(ape->compression_level, b + 2);
++		put_unaligned_le32(ape->format_flags, b + 4);
++		put_unaligned_le32(ape->blocks_per_frame, b + 8);
++		put_unaligned_le32(ape->final_frame_blocks, b + 12);
++		put_unaligned_le32(ape->total_frames, b + 16);
++		put_unaligned_le16(16, b + 20);
++		put_unaligned_le16(c->ch_in, b + 22);
++		put_unaligned_le32(c->sample_rate, b + 24);
++		put_unaligned_le32(ape->seek_table_present, b + 28);
++		break;
++	case SND_AUDIOCODEC_VORBIS:
++		h->fmt_id = 0x09001005;
++		/* Each packet is prefixed by its length. No Ogg demux. */
++		put_unaligned_le32(1, b);
++		break;
++	default:
++		return -EINVAL;
++	}
++	return 0;
++}
++
+ static int audioreach_set_compr_media_format(struct media_format *media_fmt_hdr,
+ 					     void *p,
+ 					     const struct audioreach_module_config *mcfg)
+@@ -955,6 +1026,12 @@
+ 	struct payload_media_fmt_flac_t *flac_cfg;
+ 	struct payload_media_fmt_opus_t *opus_cfg;
+ 
++	if (uke_decoder_size(mcfg->fmt)) {
++		if (mcfg->fmt != mcfg->codec.id)
++			return -EINVAL;
++		return uke_decoder_format(media_fmt_hdr, &mcfg->codec);
++	}
++
+ 	switch (mcfg->fmt) {
+ 	case SND_AUDIOCODEC_MP3:
+ 		media_fmt_hdr->data_format = DATA_FORMAT_RAW_COMPRESSED;
+@@ -977,7 +1054,9 @@
  		p = p + sizeof(*media_fmt_hdr);
  		aac_cfg = p;
  		aac_cfg->aac_fmt_flag = 0;
@@ -1262,12 +1352,16 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  		aac_cfg->num_channels = mcfg->num_channels;
  		aac_cfg->total_size_of_PCE_bits = 0;
  		aac_cfg->sample_rate = mcfg->sample_rate;
-@@ -1038,6 +1041,12 @@
+@@ -1038,6 +1117,16 @@
  	int iid = graph->shm_iid;
  	int payload_size = sizeof(struct apm_sh_module_media_fmt_cmd);
  
 +	/* A gapless update carries the same typed body as initial setup. */
-+	if (mcfg->fmt == SND_AUDIOCODEC_FLAC)
++	if (uke_decoder_size(mcfg->fmt))
++		payload_size = sizeof(*header) + uke_decoder_size(mcfg->fmt);
++	else if (mcfg->fmt == SND_AUDIOCODEC_OPUS_RAW)
++		payload_size = sizeof(*header) + sizeof(struct payload_media_fmt_opus_t);
++	else if (mcfg->fmt == SND_AUDIOCODEC_FLAC)
 +		payload_size = sizeof(*header) + sizeof(struct payload_media_fmt_flac_t);
 +	else if (mcfg->fmt == SND_AUDIOCODEC_AAC)
 +		payload_size = sizeof(*header) + sizeof(struct payload_media_fmt_aac_t);
@@ -1275,10 +1369,15 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_cmd_pkt(payload_size,
  					DATA_CMD_WR_SH_MEM_EP_MEDIA_FORMAT,
  					0, graph->port->id, iid);
-@@ -1460,6 +1469,9 @@
+@@ -1460,6 +1549,14 @@
  
  	/* Compressed descriptors include their own channel information. */
  	switch (mcfg->fmt) {
++	case SND_AUDIOCODEC_ALAC:
++	case SND_AUDIOCODEC_APE:
++	case SND_AUDIOCODEC_VORBIS:
++		payload_size = ALIGN(sizeof(*header) + uke_decoder_size(mcfg->fmt), 8);
++		break;
 +	case SND_AUDIOCODEC_AAC:
 +		payload_size = ALIGN(sizeof(*header) + sizeof(struct payload_media_fmt_aac_t), 8);
 +		break;
@@ -1308,12 +1407,26 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  	ret = uke_surround_fe_open(substream, graph_id);
  	if (ret < 0)
  		goto err;
-@@ -985,6 +999,27 @@
+@@ -977,6 +991,11 @@
+ 	caps->codecs[1] = SND_AUDIOCODEC_AAC;
+ 	caps->codecs[2] = SND_AUDIOCODEC_FLAC;
+ 	caps->codecs[3] = SND_AUDIOCODEC_OPUS_RAW;
++	if (of_machine_is_compatible("xiaomi,uke")) {
++		caps->codecs[caps->num_codecs++] = SND_AUDIOCODEC_ALAC;
++		caps->codecs[caps->num_codecs++] = SND_AUDIOCODEC_APE;
++		caps->codecs[caps->num_codecs++] = SND_AUDIOCODEC_VORBIS;
++	}
+ 
+ 	return 0;
+ }
+@@ -985,6 +1004,33 @@
  					  struct snd_compr_stream *stream,
  					  struct snd_compr_codec_caps *codec)
  {
 +	if (of_machine_is_compatible("xiaomi,uke") &&
-+	    (codec->codec == SND_AUDIOCODEC_AAC || codec->codec == SND_AUDIOCODEC_FLAC)) {
++	    (codec->codec == SND_AUDIOCODEC_AAC || codec->codec == SND_AUDIOCODEC_FLAC ||
++	     codec->codec == SND_AUDIOCODEC_ALAC || codec->codec == SND_AUDIOCODEC_APE ||
++	     codec->codec == SND_AUDIOCODEC_VORBIS)) {
 +		struct snd_codec_desc *desc = &codec->descriptor[0];
 +
 +		memset(desc, 0, sizeof(*desc));
@@ -1326,7 +1439,11 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
 +			desc->modes = SND_AUDIOMODE_AAC_LC | SND_AUDIOMODE_AAC_HE;
 +			desc->formats = SND_AUDIOSTREAMFORMAT_MP4ADTS |
 +					SND_AUDIOSTREAMFORMAT_MP2ADTS;
-+		} else {
++		} else if (codec->codec == SND_AUDIOCODEC_VORBIS) {
++			desc->profiles = SND_AUDIOPROFILE_VORBIS;
++			desc->modes = SND_AUDIOMODE_VORBIS;
++			desc->formats = 1; /* AudioReach length-prefixed packets */
++		} else if (codec->codec == SND_AUDIOCODEC_FLAC) {
 +			desc->profiles = SND_AUDIOPROFILE_FLAC;
 +			desc->formats = SND_AUDIOSTREAMFORMAT_FLAC;
 +		}
@@ -1336,7 +1453,7 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  	switch (codec->codec) {
  	case SND_AUDIOCODEC_MP3:
  		*codec = q6apm_compr_caps;
-@@ -1076,6 +1111,29 @@
+@@ -1076,6 +1122,53 @@
  	return count;
  }
  
@@ -1344,6 +1461,30 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
 +static bool uke_compr_valid(const struct snd_codec *c)
 +{
 +	const struct snd_dec_flac *flac = &c->options.flac_d;
++	const struct snd_dec_alac *alac = &c->options.alac_d;
++	const struct snd_dec_ape *ape = &c->options.ape_d;
++
++	if (c->id == SND_AUDIOCODEC_APE || c->id == SND_AUDIOCODEC_ALAC ||
++	    c->id == SND_AUDIOCODEC_VORBIS) {
++		if (c->ch_in != 2 || c->ch_out != 2 || c->sample_rate != 48000 ||
++		    c->pcm_format)
++			return false;
++		if (c->id == SND_AUDIOCODEC_VORBIS)
++			return c->format == 1 && c->profile == SND_AUDIOPROFILE_VORBIS &&
++			       c->ch_mode == SND_AUDIOMODE_VORBIS;
++		if (c->format || c->ch_mode || c->profile)
++			return false;
++		if (c->id == SND_AUDIOCODEC_ALAC)
++			return alac->frame_length == 4096 && !alac->compatible_version &&
++			       alac->pb == 40 && alac->mb == 10 && alac->kb == 14 &&
++			       alac->max_run == 255;
++		return !ape->compatible_version && !ape->format_flags &&
++		       ape->compression_level >= 1000 && ape->compression_level <= 5000 &&
++		       !(ape->compression_level % 1000) && ape->total_frames &&
++		       ape->blocks_per_frame && ape->final_frame_blocks &&
++		       ape->final_frame_blocks <= ape->blocks_per_frame &&
++		       ape->seek_table_present <= 1;
++	}
 +
 +	if (c->id != SND_AUDIOCODEC_AAC && c->id != SND_AUDIOCODEC_FLAC)
 +		return true;
@@ -1366,16 +1507,42 @@ index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87
  static int q6apm_dai_compr_set_params(struct snd_soc_component *component,
  				      struct snd_compr_stream *stream,
  				      struct snd_compr_params *params)
-@@ -1092,6 +1150,9 @@
+@@ -1092,6 +1185,11 @@
  	if (!pdata)
  		return -EINVAL;
  
-+	if (of_machine_is_compatible("xiaomi,uke") && !uke_compr_valid(codec))
++	if (of_machine_is_compatible("xiaomi,uke") &&
++	    (!uke_compr_valid(codec) ||
++	     (prtd->next_track && prtd->codec.id != codec->id)))
 +		return -EINVAL;
 +
  	if (runtime->buffer_size > prtd->dma_buffer.bytes)
  		return -EINVAL;
  
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -574,6 +574,21 @@
+ 	case SND_AUDIOCODEC_FLAC:
+ 		module_id = MODULE_ID_FLAC_DEC;
+ 		break;
++	case SND_AUDIOCODEC_ALAC:
++		if (!of_machine_is_compatible("xiaomi,uke"))
++			return -EINVAL;
++		module_id = 0x0700102b;
++		break;
++	case SND_AUDIOCODEC_APE:
++		if (!of_machine_is_compatible("xiaomi,uke"))
++			return -EINVAL;
++		module_id = 0x0700102c;
++		break;
++	case SND_AUDIOCODEC_VORBIS:
++		if (!of_machine_is_compatible("xiaomi,uke"))
++			return -EINVAL;
++		module_id = 0x07001030;
++		break;
+ 	case SND_AUDIOCODEC_OPUS_RAW:
+ 		module_id = MODULE_ID_OPUS_DEC;
+ 		break;
 --- a/sound/soc/qcom/uke-audio-card.c
 +++ b/sound/soc/qcom/uke-audio-card.c
 @@ -54,8 +54,14 @@
