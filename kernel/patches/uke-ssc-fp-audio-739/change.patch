@@ -1738,3 +1738,134 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
  }
  
  static void qcom_battmgr_uke_notify_battery_status(struct qcom_battmgr *battmgr,
+diff --git a/arch/arm64/kernel/uke-abl.c b/arch/arm64/kernel/uke-abl.c
+--- a/arch/arm64/kernel/uke-abl.c
++++ b/arch/arm64/kernel/uke-abl.c
+@@ -394,6 +394,118 @@
+ 	return node == -FDT_ERR_NOTFOUND ? 0 : node;
+ }
+ 
++/*
++ * The original Uke FastRPC provider describes the audio heap on a
++ * separate platform device. Mainline consumes this on its ADSP channel.
++ * Preserve the allocator's bounds and the two OEM recipients. A static
++ * audio PD keeps its heap across userspace restarts, so never hand it
++ * pages that Linux can still allocate from a reusable CMA pool.
++ */
++static int UKE_INIT uke_audio_cells(const void *fdt, int node, const char *name,
++				     const unsigned int *cells, int count)
++{
++	const fdt32_t *data;
++	int i, len;
++
++	data = fdt_getprop(fdt, node, name, &len);
++	if (!data || len != count * (int)sizeof(*data))
++		return 0;
++	for (i = 0; i < count; i++)
++		if (fdt32_to_cpu(data[i]) != cells[i])
++			return 0;
++	return 1;
++}
++
++static int UKE_INIT uke_audio_pd_heap(void *fdt, const char *path)
++{
++	static const unsigned int bytes[] = { 0, 0xc00000 };
++	static const unsigned int alignment[] = { 0, 0x400000 };
++	static const unsigned int bounds[] = { 0, 0, 0, 0xffffffff };
++	/* QCOM_SCM_VMID_LPASS and QCOM_SCM_VMID_ADSP_HEAP */
++	static const unsigned int recipients[] = { 0x16, 0x25 };
++	const char *owner_path = "/soc/qcom,msm-adsprpc-mem";
++	const char *pool_path = "/reserved-memory/adsp_heap_region";
++	int owner = fdt_path_offset(fdt, owner_path);
++	int provider = fdt_path_offset(fdt, "/soc/qcom,msm_fastrpc");
++	int pool = fdt_path_offset(fdt, pool_path);
++	int channel = fdt_path_offset(fdt, path);
++	unsigned int handle;
++	fdt32_t vmids[2];
++	int node, len, i, ret;
++	const fdt32_t *refs;
++
++	/* Unknown boards, pre-existing bindings and competing owners keep
++	 * their original memory policy. Sensor and root PDs stay independent.
++	 */
++	if (owner < 0 || provider < 0 || pool < 0 || channel < 0 ||
++	    fdt_node_check_compatible(fdt, owner, "qcom,msm-adsprpc-mem-region") ||
++	    fdt_node_check_compatible(fdt, provider, "qcom,msm-fastrpc-compute") ||
++	    fdt_node_check_compatible(fdt, pool, "shared-dma-pool") ||
++	    fdt_node_check_compatible(fdt, channel, "qcom,fastrpc") ||
++	    fdt_getprop(fdt, owner, "status", NULL) ||
++	    fdt_getprop(fdt, pool, "status", NULL) ||
++	    fdt_getprop(fdt, provider, "status", NULL) ||
++	    fdt_getprop(fdt, channel, "status", NULL) ||
++	    !fdt_getprop(fdt, owner, "restrict-access", &len) || len ||
++	    !fdt_getprop(fdt, provider, "qcom,fastrpc-adsp-audio-pdr", &len) || len ||
++	    !fdt_getprop(fdt, pool, "reusable", &len) || len ||
++	    fdt_getprop(fdt, pool, "reg", NULL) ||
++	    fdt_getprop(fdt, pool, "no-map", NULL) ||
++	    fdt_getprop(fdt, pool, "linux,cma-default", NULL) ||
++	    fdt_getprop(fdt, pool, "linux,dma-default", NULL) ||
++	    fdt_getprop(fdt, channel, "memory-region", NULL) ||
++	    fdt_getprop(fdt, channel, "qcom,vmids", NULL))
++		return 0;
++
++	handle = fdt_get_phandle(fdt, pool);
++	if (!handle || handle == ~0U ||
++	    !uke_audio_cells(fdt, owner, "memory-region", &handle, 1) ||
++	    !uke_audio_cells(fdt, pool, "size", bytes, 2) ||
++	    !uke_audio_cells(fdt, pool, "alignment", alignment, 2) ||
++	    !uke_audio_cells(fdt, pool, "alloc-ranges", bounds, 4) ||
++	    !uke_audio_cells(fdt, provider, "qcom,adsp-remoteheap-vmid", recipients, 2))
++		return 0;
++
++	for (node = fdt_next_node(fdt, -1, NULL); node >= 0;
++	     node = fdt_next_node(fdt, node, NULL)) {
++		if (node == owner)
++			continue;
++		refs = fdt_getprop(fdt, node, "memory-region", &len);
++		if (!refs)
++			continue;
++		for (i = 0; i < len / (int)sizeof(*refs); i++)
++			if (fdt32_to_cpu(refs[i]) == handle)
++				return 0;
++	}
++	if (node != -FDT_ERR_NOTFOUND)
++		return node;
++
++	memcpy(vmids, fdt_getprop(fdt, provider, "qcom,adsp-remoteheap-vmid", NULL),
++	       sizeof(vmids));
++	/* The caller discards the whole output FDT on a mutation failure. */
++	ret = fdt_setprop_string(fdt, owner, "status", "disabled");
++	if (ret)
++		return ret;
++	ret = fdt_delprop(fdt, owner, "memory-region");
++	if (ret)
++		return ret;
++	pool = fdt_path_offset(fdt, pool_path);
++	ret = fdt_delprop(fdt, pool, "reusable");
++	if (ret)
++		return ret;
++	ret = fdt_delprop(fdt, pool, "compatible");
++	if (ret)
++		return ret;
++	ret = fdt_setprop(fdt, pool, "no-map", NULL, 0);
++	if (ret)
++		return ret;
++	channel = fdt_path_offset(fdt, path);
++	ret = fdt_setprop(fdt, channel, "qcom,vmids", vmids, sizeof(vmids));
++	if (ret)
++		return ret;
++	return fdt_setprop_u32(fdt, channel, "memory-region", handle);
++}
++
+ static int UKE_INIT uke_sensor_fastrpc(void *fdt)
+ {
+ 	static const char * const source[] = {
+@@ -479,7 +591,7 @@
+ 		if (ret)
+ 			return ret;
+ 	}
+-	return 0;
++	return uke_audio_pd_heap(fdt, path);
+ }
+ 
+ static int UKE_INIT uke_backlight_bus(const void *fdt)
