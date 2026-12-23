@@ -2119,3 +2119,255 @@ diff --git a/arch/arm64/kernel/uke-abl.c b/arch/arm64/kernel/uke-abl.c
  }
  
  static int UKE_INIT uke_backlight_bus(const void *fdt)
+--- a/drivers/hwmon/qcom-bcl-hwmon.c
++++ b/drivers/hwmon/qcom-bcl-hwmon.c
+@@ -18,7 +18,9 @@
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/power_supply.h>
+ #include <linux/property.h>
++#include <linux/thermal.h>
+ #include <linux/regmap.h>
+ #include <linux/timekeeping.h>
+ #include <linux/workqueue.h>
+@@ -309,11 +311,195 @@
+ 	"bcl-lvl0", "bcl-lvl1", "bcl-lvl2",
+ };
+ 
+-/* Preserve the retained vendor thermal graph; admit only this measured PMIC. */
+-static bool bcl_legacy_uke_match(struct device *dev)
++/*
++ * Uke's socd channel is battery depletion in percent. It has no PMIC
++ * register bank. Follow the battery across GLINK unbind and rebind.
++ */
++struct uke_socd {
++	struct notifier_block nb;
++	struct thermal_zone_device *zone;
++};
++
++static int uke_socd_value(int error, int capacity)
++{
++	if (error || capacity < 0 || capacity > 100)
++		return THERMAL_TEMP_INVALID;
++	return 100 - capacity;
++}
++
++static int uke_socd_read(struct thermal_zone_device *zone, int *value)
++{
++	union power_supply_propval capacity = {};
++	struct power_supply *bat;
++	int ret;
++
++	bat = power_supply_get_by_name("qcom-battmgr-bat");
++	if (!bat) {
++		*value = THERMAL_TEMP_INVALID;
++		return 0;
++	}
++	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CAPACITY, &capacity);
++	power_supply_put(bat);
++	/* A transport outage must neither trip the zone nor start retry polling. */
++	*value = uke_socd_value(ret, capacity.intval);
++	return 0;
++}
++
++static int uke_socd_changed(struct notifier_block *nb, unsigned long event, void *data)
++{
++	struct uke_socd *soc = container_of(nb, struct uke_socd, nb);
++	struct power_supply *psy = data;
++
++	if (event != PSY_EVENT_PROP_CHANGED ||
++	    strcmp(psy->desc->name, "qcom-battmgr-bat"))
++		return NOTIFY_DONE;
++
++	/* The blocking notifier runs outside the supply's changed_lock. */
++	thermal_zone_device_update(soc->zone, THERMAL_EVENT_UNSPECIFIED);
++	return NOTIFY_OK;
++}
++
++static void uke_socd_unregister(void *data)
++{
++	struct uke_socd *soc = data;
++
++	power_supply_unreg_notifier(&soc->nb);
++}
++
++static int uke_socd_probe(struct device *dev)
++{
++	static const struct thermal_zone_device_ops ops = { .get_temp = uke_socd_read };
++	struct uke_socd *soc;
++	struct device_node *node;
++	u32 cells;
++	int ret;
++
++	if (!of_machine_is_compatible("xiaomi,uke") ||
++	    !of_machine_is_compatible("qcom,sm7675"))
++		return -ENODEV;
++	node = of_find_node_by_path("/soc/qcom,spmi@c42d000/qcom,pm7550ba@7/bcl-soc");
++	ret = !node || node != dev->of_node;
++	of_node_put(node);
++	if (ret || of_property_read_u32(dev->of_node, "#thermal-sensor-cells", &cells) ||
++	    cells || of_property_present(dev->of_node, "reg"))
++		return -ENODEV;
++
++	soc = devm_kzalloc(dev, sizeof(*soc), GFP_KERNEL);
++	if (!soc)
++		return -ENOMEM;
++	soc->zone = devm_thermal_of_zone_register(dev, 0, soc, &ops);
++	if (IS_ERR(soc->zone))
++		return PTR_ERR(soc->zone);
++
++	soc->nb.notifier_call = uke_socd_changed;
++	ret = power_supply_reg_notifier(&soc->nb);
++	if (ret)
++		return ret;
++	/* Unregister synchronously before devres destroys the thermal zone. */
++	ret = devm_add_action_or_reset(dev, uke_socd_unregister, soc);
++	if (!ret)
++		thermal_zone_device_update(soc->zone, THERMAL_EVENT_UNSPECIFIED);
++	return ret;
++}
++
++/*
++ * PMXR2230 supplies three digital alarms (OEM thermal IDs 5..7).
++ * No ADC conversion, threshold programming or monitor enable writes.
++ */
++struct uke_bcl_level {
++	struct regmap *map;
++	struct thermal_zone_device *zone;
++	unsigned int index;
++};
++
++static int uke_bcl_level_value(unsigned int status, unsigned int index)
++{
++	/*
++	 * OEM passive trips assert at 1 with hysteresis 1. Linux clears
++	 * strictly below the low boundary, so encode clear as -1, not 0.
++	 */
++	return status & BIT(index) ? 1 : -1;
++}
++
++static int uke_bcl_level_read(struct thermal_zone_device *zone, int *value)
++{
++	struct uke_bcl_level *level = thermal_zone_device_priv(zone);
++	unsigned int status;
++	int ret;
++
++	ret = regmap_read(level->map, 0x4700 + STATUS, &status);
++	if (ret)
++		return ret;
++	*value = uke_bcl_level_value(status, level->index);
++	return 0;
++}
++
++static irqreturn_t uke_bcl_level_irq(int irq, void *data)
++{
++	struct uke_bcl_level *level = data;
++
++	thermal_zone_device_update(level->zone, THERMAL_EVENT_UNSPECIFIED);
++	return IRQ_HANDLED;
++}
++
++static int uke_bcl_levels_probe(struct platform_device *pdev)
++{
++	static const struct thermal_zone_device_ops ops = { .get_temp = uke_bcl_level_read };
++	struct device *dev = &pdev->dev;
++	struct uke_bcl_level *levels;
++	struct regmap *map;
++	unsigned int enabled, cells;
++	int irq[ARRAY_SIZE(bcl_uke_int_names)];
++	int ret, i;
++
++	if (!of_property_present(dev->of_node, "qcom,pmic7-threshold") ||
++	    of_property_read_u32(dev->of_node, "#thermal-sensor-cells", &cells) ||
++	    cells != 1)
++		return -ENODEV;
++
++	map = dev_get_regmap(dev->parent, NULL);
++	if (!map)
++		return -ENODEV;
++	ret = regmap_read(map, 0x4700 + EN_CTL1, &enabled);
++	if (ret)
++		return ret;
++	if (!(enabled & BIT(7)))
++		return -ENODEV;
++
++	for (i = 0; i < ARRAY_SIZE(irq); i++) {
++		irq[i] = platform_get_irq_byname(pdev, bcl_uke_int_names[i]);
++		if (irq[i] < 0)
++			return irq[i];
++	}
++	levels = devm_kcalloc(dev, ARRAY_SIZE(irq), sizeof(*levels), GFP_KERNEL);
++	if (!levels)
++		return -ENOMEM;
++
++	for (i = 0; i < ARRAY_SIZE(irq); i++) {
++		struct uke_bcl_level *level = &levels[i];
++
++		level->index = i;
++		level->map = map;
++		level->zone = devm_thermal_of_zone_register(dev, 5 + i, level, &ops);
++		if (IS_ERR(level->zone))
++			return PTR_ERR(level->zone);
++		/* The SPMI domain rejects non-AP IRQ owners on activation. */
++		ret = devm_request_threaded_irq(dev, irq[i], NULL, uke_bcl_level_irq,
++						IRQF_ONESHOT | IRQF_TRIGGER_RISING,
++						bcl_uke_int_names[i], level);
++		if (ret)
++			return ret;
++		/* Catch an assertion between zone registration and IRQ activation. */
++		thermal_zone_device_update(level->zone, THERMAL_EVENT_UNSPECIFIED);
++	}
++	return 0;
++}
++
++static bool bcl_legacy_uke_match(struct device *dev, bool pmxr)
+ {
+ 	static const u32 expected_reg[] = { 0x4700, 0x100 };
+-	static const u32 expected_irqs[] = { 7, 0x47, 0, 0, 7, 0x47, 1, 0, 7, 0x47, 2, 0 };
++	const u32 sid = pmxr ? 1 : 7;
++	const u32 expected_irqs[] = { sid, 0x47, 0, 0, sid, 0x47, 1, 0, sid, 0x47, 2, 0 };
+ 	struct device_node *node;
+ 	u32 reg[2], irqs[12];
+ 	bool match;
+@@ -323,7 +509,9 @@
+ 	    !of_machine_is_compatible("qcom,sm7675") ||
+ 	    !of_device_is_compatible(dev->of_node, "qcom,bcl-v5"))
+ 		return false;
+-	node = of_find_node_by_path("/soc/qcom,spmi@c42d000/qcom,pm7550ba@7/bcl@4700");
++	node = of_find_node_by_path(pmxr ?
++		"/soc/qcom,spmi@c42d000/qcom,pmxr2230@1/bcl@4700" :
++		"/soc/qcom,spmi@c42d000/qcom,pm7550ba@7/bcl@4700");
+ 	match = node && node == dev->of_node;
+ 	of_node_put(node);
+ 	if (!match || !dev->parent || dev->parent->of_node != dev->of_node->parent ||
+@@ -333,7 +521,7 @@
+ 	    !of_device_is_compatible(dev->parent->of_node, "qcom,spmi-pmic") ||
+ 	    of_property_count_u32_elems(dev->parent->of_node, "reg") != 2 ||
+ 	    of_property_read_u32_array(dev->parent->of_node, "reg", reg, 2) ||
+-	    reg[0] != 7 || reg[1] != 0 ||
++	    reg[0] != sid || reg[1] != 0 ||
+ 	    of_property_count_u32_elems(dev->of_node, "reg") != 2 ||
+ 	    of_property_read_u32_array(dev->of_node, "reg", reg, 2) ||
+ 	    memcmp(reg, expected_reg, sizeof(reg)) ||
+@@ -1503,7 +1691,11 @@
+ 	bcl->dev = &pdev->dev;
+ 	bcl->desc = device_get_match_data(&pdev->dev);
+ 	if (!bcl->desc) {
+-		if (!bcl_legacy_uke_match(&pdev->dev))
++		if (of_device_is_compatible(pdev->dev.of_node, "qcom,msm-bcl-soc"))
++			return uke_socd_probe(&pdev->dev);
++		if (bcl_legacy_uke_match(&pdev->dev, true))
++			return uke_bcl_levels_probe(pdev);
++		if (!bcl_legacy_uke_match(&pdev->dev, false))
+ 			return -ENODEV;
+ 		bcl->desc = &pm7550ba_data;
+ 		bcl->legacy_uke = true;
+@@ -1570,6 +1762,7 @@
+ 
+ static const struct of_device_id bcl_match[] = {
+ 	{ .compatible = "qcom,bcl-v5" },
++	{ .compatible = "qcom,msm-bcl-soc" },
+ 	{
+ 		.compatible = "qcom,pm7250b-bcl",
+ 		.data = &pm7250b_data,
