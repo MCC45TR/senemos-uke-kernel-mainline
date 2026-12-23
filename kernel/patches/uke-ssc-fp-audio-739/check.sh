@@ -129,3 +129,4 @@ bash "$layer/bcl-test.sh" "$root"
 bash "$layer/ipc-test.sh" "$root"
 
 bash "$layer/uart-test.sh" "$root"
+bash "$layer/smmu-test.sh" "$root"

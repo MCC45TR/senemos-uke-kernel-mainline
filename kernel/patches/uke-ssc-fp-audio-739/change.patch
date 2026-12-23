@@ -2717,3 +2717,29 @@ diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_gen
  	if (uart_console(uport)) {
  		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ALWAYS);
  		geni_icc_set_bw(&port->se);
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+@@ -787,6 +787,23 @@
+ 	of_node_put(node);
+ 	if (match)
+ 		return true;
++	/*
++	 * The fitted ADSP sensor stream uses a distinct pair of masked
++	 * stream IDs. Keep both masks and the device identity inseparable.
++	 * Allocation still goes through the boot SMMU ACTLR checks.
++	 */
++	if (spec->ids[0] == 0x801004 && spec->ids[1] == 0x201044) {
++		u32 sid;
++
++		node = of_find_node_by_path("/soc/remoteproc-adsp@03000000/glink-edge/qcom,msm_fastrpc_rpmsg/compute-cb@4");
++		match = dev->of_node == node &&
++			!of_property_read_u32(node, "reg", &sid) && sid == 4 &&
++			of_property_read_bool(node, "dma-coherent") &&
++			!of_property_read_bool(node, "qcom,nsessions") &&
++			!of_property_read_bool(node, "qcom,secure-context-bank");
++		of_node_put(node);
++		return match;
++	}
+ 	node = of_find_node_by_path("/soc/remoteproc-adsp@03000000/glink-edge/qcom,msm_fastrpc_rpmsg/compute-cb@5");
+ 	match = dev->of_node == node && spec->ids[0] == 0x801005 && spec->ids[1] == 0x201045;
+ 	of_node_put(node);

@@ -20,3 +20,4 @@ e032274718234d3399662afb29b38ffca3302a63b62f80f86138d390da069ae6  sound/soc/qcom
 6768f4f9e1e58fcb1ab0b7aba5595661c0e780c823907d481c336d12c610f33b  drivers/hwmon/qcom-bcl-hwmon.c
 f8098975f8091cc6cac2a84e9fc8f8c8c328dcf5c081c528783136df3f65f306  drivers/media/platform/qcom/sm7675-eva-platform.c
 308d9af2cdfc1c0d86d6217feb80de1d887a76e548432caa1d30d20230e4daf7  drivers/tty/serial/qcom_geni_serial.c
+5a99d51abd01b79833e63e60c0c007a063b9eb56cef47332e2a0889e8e319f5d  drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
