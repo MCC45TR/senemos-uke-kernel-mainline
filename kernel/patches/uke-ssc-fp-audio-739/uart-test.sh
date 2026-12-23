@@ -4,7 +4,7 @@
 set -euo pipefail
 src=$1/drivers/tty/serial/qcom_geni_serial.c
 grep -Fq 'bt = of_get_compatible_child(pdev->dev.of_node, "xiaomi,uke-wcn6750-bt");' "$src"
-grep -Fq 'port->uke_bt = !!bt;' "$src"
+grep -Fq 'port->uke_bt = qcom_geni_serial_uke_bt(pdev->dev.of_node,' "$src"
 grep -Fq 'dev_pm_set_dedicated_wake_irq_reverse(' "$src"
 d=$(mktemp -d)
 trap 'rm -f "$d"/{test.c,test.o,test}; rmdir "$d"' EXIT
@@ -14,6 +14,24 @@ cat <<'C'
 #include <stdbool.h>
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
+struct device_node { bool enabled, match; struct device_node *next; };
+static bool device_uke, device_sm7675;
+static int of_machine_is_compatible(const char *name)
+{
+        if (!strcmp(name, "xiaomi,uke"))
+                return device_uke;
+        assert(!strcmp(name, "qcom,sm7675"));
+        return device_sm7675;
+}
+static int of_device_is_compatible(struct device_node *child, const char *name)
+{
+        assert(!strcmp(name, "xiaomi,uke-wcn6750-bt"));
+        return child->match;
+}
+#define for_each_available_child_of_node_scoped(np, child) \
+        for (struct device_node *child = (np); child; child = child->next) \
+                if (child->enabled)
 struct device;
 struct tty_port { bool suspended, initialized; };
 struct uart_state { struct tty_port port; };
@@ -146,6 +164,7 @@ static int pm_runtime_force_suspend(struct device *dev)
         return force_rc;
 }
 C
+sed -n '/^static bool qcom_geni_serial_uke_bt(/,/^}/p' "$src"
 sed -n '/^static int __maybe_unused qcom_geni_serial_runtime_resume(/,/^}/p' "$src"
 sed -n -e '/^static int qcom_geni_serial_restore_port(/,/^}/p' \
        -e '/^static int qcom_geni_serial_suspend(/,/^}/p' \
@@ -158,6 +177,19 @@ int main(void)
         struct qcom_geni_serial_port port = { 0 };
         struct device dev = { &port };
         port.uport = (struct uart_port){ &data, 17, &state, &dev };
+        for (unsigned x = 0; x < 128; x++) {
+                device_uke = x & 1;
+                device_sm7675 = x & 2;
+                struct device_node b = { x & 4, x & 8, NULL };
+                struct device_node a = { true, false, x & 16 ? &b : NULL };
+                int irq = x & 32 ? 17 : 0;
+                bool is_console = x & 64;
+                bool match = device_uke && device_sm7675 && b.enabled &&
+                        b.match && a.next && irq && !is_console;
+                assert(qcom_geni_serial_uke_bt(&a, irq, is_console) == match);
+                assert(!qcom_geni_serial_uke_bt(&a, -1, is_console));
+        }
+        puts("Uke Bluetooth UART match checks passed (128 cases)");
         for (unsigned x = 0; x < 2048; x++) {
                 port.uke_bt = x & 1;
                 console = x & 2;

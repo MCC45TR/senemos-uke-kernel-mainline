@@ -2575,23 +2575,38 @@ diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_gen
  	struct irq_work tx_kick;
  	struct qcom_geni_private_data private_data;
  	const struct qcom_geni_device_data *dev_data;
-@@ -1915,6 +1916,7 @@
+@@ -1877,6 +1878,21 @@
+ 	return NOTIFY_OK;
+ }
  
- 	uport->dev = &pdev->dev;
- 	port->dev_data = data;
-+	port->uke_bt = false;
- 	port->se.dev = &pdev->dev;
- 	port->se.wrapper = dev_get_drvdata(pdev->dev.parent);
++/* The PM workaround requires an enabled Bluetooth child and separate wake. */
++static bool qcom_geni_serial_uke_bt(struct device_node *np, int wake_irq, bool console)
++{
++	if (console || wake_irq <= 0 || !of_machine_is_compatible("xiaomi,uke") ||
++	    !of_machine_is_compatible("qcom,sm7675"))
++		return false;
++
++	for_each_available_child_of_node_scoped(np, child) {
++		if (of_device_is_compatible(child, "xiaomi,uke-wcn6750-bt"))
++			return true;
++	}
++
++	return false;
++}
++
+ static int qcom_geni_serial_probe(struct platform_device *pdev)
+ {
+ 	int ret = 0;
+@@ -1972,6 +1988,8 @@
  
-@@ -2001,6 +2003,7 @@
+ 	if (!data->console)
+ 		port->wakeup_irq = platform_get_irq_optional(pdev, 1);
++	port->uke_bt = qcom_geni_serial_uke_bt(pdev->dev.of_node,
++					       port->wakeup_irq, data->console);
  
- 		device_init_wakeup(&pdev->dev, true);
- 		bt = of_get_compatible_child(pdev->dev.of_node, "xiaomi,uke-wcn6750-bt");
-+		port->uke_bt = !!bt;
- 		/* Uke's RX wake line must be armed after the UART resources turn off. */
- 		if (bt)
- 			ret = dev_pm_set_dedicated_wake_irq_reverse(&pdev->dev,
-@@ -2088,17 +2091,59 @@
+ 	if (of_property_read_bool(pdev->dev.of_node, "rx-tx-swap"))
+ 		port->rx_tx_swap = true;
+@@ -2088,17 +2106,59 @@
  			return ret;
  	}
  
@@ -2653,7 +2668,7 @@ diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_gen
  	int ret;
  
  	/*
-@@ -2110,7 +2155,18 @@
+@@ -2110,7 +2170,18 @@
  		geni_icc_set_bw(&port->se);
  	}
  
@@ -2672,7 +2687,7 @@ diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_gen
  	if (ret)
  		return ret;
  
-@@ -2121,7 +2177,11 @@
+@@ -2121,7 +2192,11 @@
  	if (!console_suspend_enabled && uart_console(uport))
  		return 0;
  
@@ -2685,7 +2700,7 @@ diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_gen
  }
  
  static int qcom_geni_serial_resume(struct device *dev)
-@@ -2129,7 +2189,6 @@
+@@ -2129,7 +2204,6 @@
  	int ret;
  	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
  	struct uart_port *uport = &port->uport;
@@ -2693,7 +2708,7 @@ diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_gen
  
  	if (console_suspend_enabled || !uart_console(uport)) {
  		ret = pm_runtime_force_resume(dev);
-@@ -2143,7 +2202,7 @@
+@@ -2143,7 +2217,7 @@
  			return ret;
  	}
  
