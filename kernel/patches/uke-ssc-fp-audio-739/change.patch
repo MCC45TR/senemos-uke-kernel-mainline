@@ -1908,7 +1908,7 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
 diff --git a/arch/arm64/kernel/uke-abl.c b/arch/arm64/kernel/uke-abl.c
 --- a/arch/arm64/kernel/uke-abl.c
 +++ b/arch/arm64/kernel/uke-abl.c
-@@ -394,16 +394,163 @@
+@@ -394,6 +394,118 @@
  	return node == -FDT_ERR_NOTFOUND ? 0 : node;
  }
  
@@ -2024,98 +2024,15 @@ diff --git a/arch/arm64/kernel/uke-abl.c b/arch/arm64/kernel/uke-abl.c
 +	return fdt_setprop_u32(fdt, channel, "memory-region", handle);
 +}
 +
-+/*
-+ * Downstream PD types: root 1, sensors 3, audio 2. The native driver
-+ * allocates the first free context, so keep the same order as the
-+ * dependent root, sensors and audio listeners. Do not duplicate a SID
-+ * or import the OEM shared-cb count as additional Linux sessions.
-+ */
-+static int UKE_INIT uke_sensor_bank(const void *fdt, unsigned int smmu,
-+				    fdt32_t *map)
-+{
-+	const char *path = "/soc/qcom,msm_fastrpc/qcom,msm_fastrpc_compute_cb11";
-+	const unsigned int ids[] = { smmu, 0x1004, 0x80, smmu, 0x1044, 0x20 };
-+	const unsigned int pd = 3, shared = 8;
-+	const unsigned int pool[] = { 0x10000000, 0xf0000000 };
-+	int node = fdt_path_offset(fdt, path);
-+	const char *label;
-+	int len;
-+
-+	if (node < 0 || !smmu ||
-+	    fdt_node_check_compatible(fdt, node, "qcom,msm-fastrpc-compute-cb") ||
-+	    fdt_getprop(fdt, node, "qcom,secure-context-bank", NULL) ||
-+	    !fdt_getprop(fdt, node, "dma-coherent", &len) || len ||
-+	    !uke_audio_cells(fdt, node, "pd-type", &pd, 1) ||
-+	    !uke_audio_cells(fdt, node, "shared-cb", &shared, 1) ||
-+	    !uke_audio_cells(fdt, node, "qcom,iommu-dma-addr-pool", pool, 2) ||
-+	    !uke_audio_cells(fdt, node, "iommus", ids, 6))
-+		return 0;
-+	label = fdt_getprop(fdt, node, "label", &len);
-+	if (!label || len != sizeof("adsprpc-smd") ||
-+	    memcmp(label, "adsprpc-smd", len))
-+		return 0;
-+	memcpy(map, fdt_getprop(fdt, node, "iommus", NULL), sizeof(ids));
-+	return 1;
-+}
-+
  static int UKE_INIT uke_sensor_fastrpc(void *fdt)
  {
  	static const char * const source[] = {
- 		"/soc/qcom,msm_fastrpc/qcom,msm_fastrpc_compute_cb10",
- 		"/soc/qcom,msm_fastrpc/qcom,msm_fastrpc_compute_cb12",
- 	};
--	static const char * const names[] = { "compute-cb@3", "compute-cb@5" };
--	static const unsigned int ids[] = { 3, 5 }, pd[] = { 1, 2 };
-+	static const char * const names[] = { "compute-cb@3", "compute-cb@4", "compute-cb@5" };
-+	static const unsigned int ids[] = { 3, 4, 5 }, pd[] = { 1, 3, 2 };
- 	const char *path = "/soc/remoteproc-adsp@03000000/glink-edge/qcom,msm_fastrpc_rpmsg";
--	fdt32_t maps[2][6];
-+	fdt32_t maps[3][6];
-+	int sensor;
- 	int smmu = fdt_path_offset(fdt, "/soc/apps-smmu@15000000");
- 	unsigned int phandle = smmu < 0 ? 0 : fdt_get_phandle(fdt, smmu);
- 	int node, length, ret, i;
-@@ -419,8 +566,9 @@
- 	if (!label || length != sizeof("fastrpcglink-apps-dsp") ||
- 	    memcmp(label, "fastrpcglink-apps-dsp", length))
- 		return -FDT_ERR_BADVALUE;
--	for (i = 0; i < 2; i++) {
--		node = fdt_path_offset(fdt, source[i]);
-+	sensor = uke_sensor_bank(fdt, phandle, maps[1]);
-+	for (i = 0; i <= 2; i += 2) {
-+		node = fdt_path_offset(fdt, source[i / 2]);
- 		if (node < 0 || fdt_node_check_compatible(fdt, node, "qcom,msm-fastrpc-compute-cb"))
- 			return -FDT_ERR_BADVALUE;
- 		label = fdt_getprop(fdt, node, "label", &length);
-@@ -440,9 +588,7 @@
- 		    fdt_getprop(fdt, node, "qcom,secure-context-bank", NULL))
- 			return -FDT_ERR_BADVALUE;
- 	}
--	/* Keep OEM context banks disabled; only the root/sensor maps are copied.
--	 * No remote heap, VMID reassignment, CDSP or audio context is admitted.
--	 */
-+	/* Leave the original vendor nodes disabled. */
- 	node = fdt_path_offset(fdt, path);
- 	ret = fdt_setprop_string(fdt, node, "compatible", "qcom,fastrpc");
- 	if (ret)
-@@ -462,7 +608,10 @@
- 	ret = fdt_delprop(fdt, node, "qcom,intents");
- 	if (ret && ret != -FDT_ERR_NOTFOUND)
- 		return ret;
--	for (i = 1; i >= 0; i--) {
-+	/* libfdt inserts each new child first. */
-+	for (i = 2; i >= 0; i--) {
-+		if (i == 1 && !sensor)
-+			continue;
- 		node = fdt_add_subnode(fdt, fdt_path_offset(fdt, path), names[i]);
- 		if (node < 0)
- 			return node;
-@@ -479,7 +628,7 @@
+@@ -479,7 +591,7 @@
  		if (ret)
  			return ret;
  	}
 -	return 0;
-+	return sensor ? uke_audio_pd_heap(fdt, path) : 0;
++	return uke_audio_pd_heap(fdt, path);
  }
  
  static int UKE_INIT uke_backlight_bus(const void *fdt)
