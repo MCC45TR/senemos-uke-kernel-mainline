@@ -1,6 +1,6 @@
 #!/usr/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Extend the accepted 7.3.9-67 o82-fade archive, preserving its ADSP topology.
+# Extend the pinned 7.3.9-67 archive with the fitted FastRPC and USB layers.
 set -euo pipefail
 export LC_ALL=C
 umask 022
