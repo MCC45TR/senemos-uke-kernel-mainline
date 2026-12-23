@@ -2591,7 +2591,61 @@ diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_gen
  		/* Uke's RX wake line must be armed after the UART resources turn off. */
  		if (bt)
  			ret = dev_pm_set_dedicated_wake_irq_reverse(&pdev->dev,
-@@ -2099,6 +2102,7 @@
+@@ -2088,17 +2091,59 @@
+ 			return ret;
+ 	}
+ 
+-	if (port->se.has_opp && port->clk_rate)
+-		return dev_pm_opp_set_rate(uport->dev, port->clk_rate);
++	if (port->se.has_opp && port->clk_rate) {
++		ret = dev_pm_opp_set_rate(uport->dev, port->clk_rate);
++		if (ret && port->uke_bt && port->dev_data->power_on &&
++		    port->dev_data->power_off) {
++			int err = port->dev_data->power_off(&port->se);
++
++			if (err)
++				dev_err(dev, "Bluetooth UART power rollback failed: %d\n", err);
++		}
++		return ret;
++	}
+ 
+ 	return 0;
+ }
+ 
++static int qcom_geni_serial_restore_port(struct qcom_geni_serial_port *port)
++{
++	struct uart_port *uport = &port->uport;
++	struct qcom_geni_private_data *data = uport->private_data;
++	struct tty_port *tport;
++	int ret;
++
++	if (!port->uke_bt || uart_console(uport))
++		return uart_resume_port(data->drv, uport);
++
++	tport = &uport->state->port;
++	if (!tty_port_suspended(tport))
++		return uart_resume_port(data->drv, uport);
++
++	/*
++	 * Force-resume can defer power-up. The serial core writes mctrl
++	 * before startup takes its own runtime PM reference. Keep the
++	 * engine powered across both steps, including suspend rollback.
++	 */
++	ret = pm_runtime_resume_and_get(uport->dev);
++	if (ret < 0)
++		return ret;
++
++	ret = uart_resume_port(data->drv, uport);
++	/* uart_resume_port() can return zero after a failed startup. */
++	if (!ret && !tty_port_initialized(tport))
++		ret = -EIO;
++
++	pm_runtime_put_sync(uport->dev);
++	return ret;
++}
++
+ static int qcom_geni_serial_suspend(struct device *dev)
+ {
  	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
  	struct uart_port *uport = &port->uport;
  	struct qcom_geni_private_data *private_data = uport->private_data;
@@ -2599,7 +2653,7 @@ diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_gen
  	int ret;
  
  	/*
-@@ -2110,7 +2114,18 @@
+@@ -2110,7 +2155,18 @@
  		geni_icc_set_bw(&port->se);
  	}
  
@@ -2618,16 +2672,33 @@ diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_gen
  	if (ret)
  		return ret;
  
-@@ -2121,7 +2136,11 @@
+@@ -2121,7 +2177,11 @@
  	if (!console_suspend_enabled && uart_console(uport))
  		return 0;
  
 -	return pm_runtime_force_suspend(dev);
 +	ret = pm_runtime_force_suspend(dev);
-+	if (ret && guard_irq)
-+		uart_resume_port(private_data->drv, uport);
++	if (ret && guard_irq && qcom_geni_serial_restore_port(port))
++		dev_err(dev, "failed to restore Bluetooth UART after suspend error\n");
 +
 +	return ret;
  }
  
  static int qcom_geni_serial_resume(struct device *dev)
+@@ -2129,7 +2189,6 @@
+ 	int ret;
+ 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+ 	struct uart_port *uport = &port->uport;
+-	struct qcom_geni_private_data *private_data = uport->private_data;
+ 
+ 	if (console_suspend_enabled || !uart_console(uport)) {
+ 		ret = pm_runtime_force_resume(dev);
+@@ -2143,7 +2202,7 @@
+ 			return ret;
+ 	}
+ 
+-	ret = uart_resume_port(private_data->drv, uport);
++	ret = qcom_geni_serial_restore_port(port);
+ 	if (uart_console(uport)) {
+ 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ALWAYS);
+ 		geni_icc_set_bw(&port->se);
