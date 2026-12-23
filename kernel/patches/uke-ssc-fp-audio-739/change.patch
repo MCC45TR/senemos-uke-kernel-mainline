@@ -2371,3 +2371,189 @@ diff --git a/arch/arm64/kernel/uke-abl.c b/arch/arm64/kernel/uke-abl.c
  	{
  		.compatible = "qcom,pm7250b-bcl",
  		.data = &pm7250b_data,
+--- a/drivers/media/platform/qcom/sm7675-eva-platform.c
++++ b/drivers/media/platform/qcom/sm7675-eva-platform.c
+@@ -377,9 +377,183 @@
+ }
+ static DEVICE_ATTR_WO(selftest);
+ 
++/*
++ * IPCLite v1.0, Qualcomm synx-kernel/msm/synx/ipclite.{c,h}
++ * (Qualcomm Innovation Center, Inc., GPL-2.0-only).
++ * Never follow offsets from shared memory. Inspect only fixed metadata.
++ */
++#define EVA_IPC_BASE 0x82600000
++#define EVA_IPC_PEERS 4
++#define EVA_IPC_LINKS 7
++
++struct eva_ipc_sample {
++	u32 header[12];
++	u32 offsets[4];
++	u32 hosts;
++	u32 global[5];
++	u32 partitions[2];
++	u32 entry[EVA_IPC_LINKS][5];
++	u32 region[3];
++	u32 channel[EVA_IPC_LINKS][8];
++};
++
++static int eva_ipc_header(const struct eva_ipc_sample *s)
++{
++	u32 sum = 0;
++	int i;
++
++	if (!s->header[1])
++		return -ENODATA;
++	if (s->header[1] != 1 || s->header[2] != 1 || s->header[3] ||
++	    s->header[4] != 3 || s->header[5])
++		return -EPROTONOSUPPORT;
++	for (i = 0; i < 12; i++)
++		sum ^= s->header[i];
++	return sum == ~0U ? 0 : -EBADMSG;
++}
++
++static int eva_ipc_table(const struct eva_ipc_sample *s)
++{
++	static const u32 offsets[] = { 256, 264, 288, 296 };
++	static const u32 global[] = { 4096, 131072, 3, 254, 254 };
++	static const u32 peers[] = { 0, 5, 6, 7 };
++	int i, j, n = 0;
++	int ret = eva_ipc_header(s);
++
++	if (ret)
++		return ret;
++	if (memcmp(s->offsets, offsets, sizeof(offsets)) ||
++	    s->hosts != (BIT(0) | BIT(5) | BIT(6) | BIT(7)) ||
++	    memcmp(s->global, global, sizeof(global)) ||
++	    s->partitions[0] != EVA_IPC_LINKS || s->partitions[1] != 24)
++		return -EPROTO;
++
++	for (i = 0; i < EVA_IPC_PEERS; i++) {
++		for (j = i ? i + 1 : 0; j < EVA_IPC_PEERS; j++, n++) {
++			const u32 *p = s->entry[n];
++
++			if (p[0] != 135168U + 32768U * n || p[1] != 32768 ||
++			    p[2] != 3 || p[3] != peers[i] || p[4] != peers[j])
++				return -EPROTO;
++		}
++	}
++	return 0;
++}
++
++static int eva_ipc_snapshot(void __iomem *base, struct eva_ipc_sample *s)
++{
++	static const u32 region[] = { 255, 4096, 126976 };
++	int i, ret;
++
++	memset(s, 0, sizeof(*s));
++	memcpy_fromio(s->header, base, sizeof(s->header));
++	ret = eva_ipc_header(s);
++	if (ret)
++		return ret;
++	memcpy_fromio(s->offsets, base + 48, sizeof(s->offsets));
++	s->hosts = readl(base + 260);
++	memcpy_fromio(s->global, base + 264, sizeof(s->global));
++	memcpy_fromio(s->partitions, base + 288, sizeof(s->partitions));
++	for (i = 0; i < EVA_IPC_LINKS; i++)
++		memcpy_fromio(s->entry[i], base + 296 + 24 * i, sizeof(s->entry[i]));
++	ret = eva_ipc_table(s);
++	if (ret)
++		return ret;
++
++	memcpy_fromio(s->region, base + 4096, sizeof(s->region));
++	if (memcmp(s->region, region, sizeof(region)))
++		return -EPROTO;
++	for (i = 0; i < EVA_IPC_LINKS; i++) {
++		u32 *c = s->channel[i];
++
++		memcpy_fromio(c, base + 135168 + 32768 * i, sizeof(s->channel[i]));
++		if (c[0] != (i == 0) || c[1] != 1024 || c[2] != 3072 ||
++		    c[3] != 4096 || c[4] != 8192 ||
++		    c[5] != (i ? 12288 : 4096) || c[6] != 8192 ||
++		    c[7] > 2)
++			return -EPROTO;
++	}
++	return 0;
++}
++
++static bool eva_ipc_topology(struct device *dev)
++{
++	struct device_node *ipc __free(device_node) = of_find_node_by_path("/soc/ipclite");
++	struct device_node *mem __free(device_node) = NULL;
++	struct reserved_mem *region;
++	u32 mapping[3], major, minor, lo, hi, hosts = 0;
++
++	if (!of_machine_is_compatible("xiaomi,uke") ||
++	    !of_machine_is_compatible("qcom,sm7675") ||
++	    !of_device_is_available(ipc) || !of_device_is_compatible(ipc, "qcom,ipclite") ||
++	    of_property_read_u32(ipc, "major_version", &major) || major != 1 ||
++	    of_property_read_u32(ipc, "minor_version", &minor) || minor ||
++	    of_property_read_u32(ipc, "feature_mask_low", &lo) || lo != 3 ||
++	    of_property_read_u32(ipc, "feature_mask_high", &hi) || hi ||
++	    of_property_count_u32_elems(ipc, "memory-region") != 1 ||
++	    of_property_count_u32_elems(dev->of_node, "ipclite_mappings") != 3 ||
++	    of_property_read_u32_array(dev->of_node, "ipclite_mappings", mapping, 3) ||
++	    mapping[0] != 0xfe500000 || mapping[1] != SZ_1M || mapping[2] != EVA_IPC_BASE)
++		return false;
++
++	for_each_available_child_of_node_scoped(ipc, peer) {
++		u32 id;
++
++		if (of_property_read_u32(peer, "qcom,remote-pid", &id) ||
++		    id > 7 || (hosts & BIT(id)))
++			return false;
++		hosts |= BIT(id);
++	}
++	if (hosts != (BIT(0) | BIT(5) | BIT(6) | BIT(7)))
++		return false;
++	mem = of_parse_phandle(ipc, "memory-region", 0);
++	if (!mem || !of_property_present(mem, "no-map") ||
++	    of_property_present(mem, "reusable"))
++		return false;
++	region = of_reserved_mem_lookup(mem);
++	return region && region->base == EVA_IPC_BASE && region->size == SZ_1M;
++}
++
++static ssize_t ipclite_status_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct sm7675_eva_native *eva = dev_get_drvdata(dev);
++	struct eva_ipc_sample first, second;
++	void __iomem *base;
++	int ret;
++
++	guard(mutex)(&eva->owner_lock);
++	if (eva->held || eva->link_initialized)
++		return -EBUSY;
++	if (!eva_ipc_topology(dev))
++		return -ENODEV;
++
++	/* No TOC initialization, FIFO access, channel kicks or clock votes. */
++	base = ioremap_wc(EVA_IPC_BASE, SZ_1M);
++	if (!base)
++		return -ENOMEM;
++	ret = eva_ipc_snapshot(base, &first);
++	if (!ret) {
++		rmb();
++		ret = eva_ipc_snapshot(base, &second);
++		if (ret || memcmp(&first, &second, sizeof(first)))
++			ret = -EAGAIN;
++	}
++	iounmap(base);
++	if (ret == -ENODATA)
++		return sysfs_emit(buf, "initialized=0\n");
++	if (ret)
++		return ret;
++
++	return sysfs_emit(buf, "initialized=1 apss=%u cdsp=%u cvp=%u cam=%u\n",
++			  first.channel[0][7], first.channel[1][7],
++			  first.channel[2][7], first.channel[3][7]);
++}
++static DEVICE_ATTR_ADMIN_RO(ipclite_status);
++
+ static struct attribute *sm7675_eva_attrs[] = {
+ 	&dev_attr_selftest.attr,
+ 	&dev_attr_selftest_status.attr,
++	&dev_attr_ipclite_status.attr,
+ 	&dev_attr_dme_status.attr,
+ 	NULL,
+ };
