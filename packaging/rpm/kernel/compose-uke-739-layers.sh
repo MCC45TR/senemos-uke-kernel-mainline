@@ -22,8 +22,8 @@ verify() {
     done
 }
 verify
-# Leave all previous files and modes intact except the two declared layers.
-for pair in algorithms:uke-ssc-fp-audio-739 usb:uke-audioreach-usb-739; do
+# Leave all previous files and modes intact except the declared layers.
+for pair in algorithms:uke-ssc-fp-audio-739 usb:uke-audioreach-usb-739 eva:uke-eva-session-739; do
     name=${pair%:*}
     source=$patches/${pair#*:}
     (cd "$source" && sha256sum --strict --quiet -c SHA256SUMS)
@@ -36,11 +36,11 @@ for pair in algorithms:uke-ssc-fp-audio-739 usb:uke-audioreach-usb-739; do
     chmod 755 "$name"/{build-with-layer.sh,check.sh}
 done
 # APM/USB consumes the q6apm source produced by SPF.
-sed -i 's|bash "$d/waydroid/build-with-layer.sh"|bash "$d/usb/build-with-layer.sh" "$PWD" "$d/usb" &|' apply.sh
-[[ $(grep -Fc '"$d/spf" bash "$d/usb/build-with-layer.sh" "$PWD" "$d/usb" bash "$d/waydroid/build-with-layer.sh"' apply.sh) == 1 ]]
+sed -i 's|bash "$d/waydroid/build-with-layer.sh"|bash "$d/usb/build-with-layer.sh" "$PWD" "$d/usb" bash "$d/eva/build-with-layer.sh" "$PWD" "$d/eva" &|' apply.sh
+[[ $(grep -Fc '"$d/spf" bash "$d/usb/build-with-layer.sh" "$PWD" "$d/usb" bash "$d/eva/build-with-layer.sh" "$PWD" "$d/eva" bash "$d/waydroid/build-with-layer.sh"' apply.sh) == 1 ]]
 {
     awk '$2 != "apply.sh" && $2 != "algorithms/SHA256SUMS"' SHA256SUMS
-    sha256sum apply.sh algorithms/SHA256SUMS usb/SHA256SUMS
+    sha256sum apply.sh algorithms/SHA256SUMS usb/SHA256SUMS eva/SHA256SUMS
 } | sort -k2 > updated
 mv updated SHA256SUMS
 bash -n apply.sh
