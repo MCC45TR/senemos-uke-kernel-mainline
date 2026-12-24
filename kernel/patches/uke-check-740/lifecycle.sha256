@@ -1,0 +1,6 @@
+21c3f28ec73a271c94dce5b3151bc187242a0d5284e4155dce9a80a319062b50  drivers/remoteproc/qcom_q6v5_pas.c
+599b692fa620ccc7aa41ee34e76fb30139bb951fdc0c5f8cef3eb39eb6752454  drivers/soundwire/qcom.c
+f643d9e258dd0bd8aeed6de1076bc4be1a6949e8aa153bcaa1cdd82ab4aa8765  drivers/usb/typec/ucsi/ucsi.c
+3030065dc02fe0d1785e9419299bea853d8ad7b3a8b8a20ff2aa3aadf900d122  drivers/tty/serial/qcom_geni_serial.c
+e0f2d1f0c11af3ec52e282f99a8eae9532628592cc17e44f5e01bd8069f126a0  drivers/i2c/busses/i2c-qcom-cci.c
+39e0ad990b1f54810a16103d596d0023b1b04a32883e2274f41b9f0623ea56ff  sound/soc/codecs/hdmi-codec.c

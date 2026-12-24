@@ -7,7 +7,9 @@ installable releases.
   temporary directory. It exercises DP, QMP, Type-C, CAMSS, Iris and QDSP6 functions
   from the final kernel tree with host fixtures for their hardware interfaces.
 * `check-host.sh TREE SOURCES` takes the patched tree and existing RPM sources.
-  It checks driver digests, extracts the current functions and reuses pinned
+  It checks driver digests, extracts the current functions and runs host tests.
+  Q6V5 PAS, SoundWire, UCSI, GENI, CCI and DP LPCM checks use
+  host stubs for external calls. Other groups use the pinned
   lifecycle fixtures in a temporary directory. Select a native compiler
   with `CC`. The compiler must support the undefined behavior sanitizer.
 * `check-vm.sh DEVELOPMENT_OUTPUT` requires the cross-toolchain on PATH,

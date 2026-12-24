@@ -9,6 +9,7 @@ assets=$(realpath -e "$2")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 (cd "$assets"; sha256sum --strict -c "$here/fixtures.sha256")
+bash "$here/check-lifecycle.sh" "$kernel"
 for name in io gem; do
     layer="$here/../uke-$name-740"
     (cd "$kernel"; sha256sum --strict -c "$layer/postimage.sha256")
