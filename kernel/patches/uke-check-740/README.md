@@ -3,6 +3,9 @@
 Run host checks on the PC. Keep the development output separate from
 installable releases.
 
+* `check-drivers.sh TREE SOURCES` unpacks the pinned test inputs into a
+  temporary directory. It exercises DP, QMP, Type-C, CAMSS, Iris and QDSP6 functions
+  from the final kernel tree with host fixtures for their hardware interfaces.
 * `check-host.sh TREE SOURCES` takes the patched tree and existing RPM sources.
   It checks driver digests, extracts the current functions and reuses pinned
   lifecycle fixtures in a temporary directory. Select a native compiler
