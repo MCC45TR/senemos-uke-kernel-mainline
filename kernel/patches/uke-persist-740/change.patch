@@ -1,0 +1,247 @@
+--- a/drivers/soc/qcom/Makefile
++++ b/drivers/soc/qcom/Makefile
+@@ -78,3 +78,7 @@
+ ifeq ($(CONFIG_QCOM_UKE_ABL_DT),y)
+ obj-$(CONFIG_NVMEM_SPMI_SDAM) += uke-ocp.o
+ endif
++
++ifeq ($(CONFIG_QCOM_UKE_ABL_DT)$(CONFIG_SYSFS)$(CONFIG_BLOCK)$(CONFIG_EXT4_FS),yyyy)
++obj-y += uke-persist.o
++endif
+--- /dev/null
++++ b/drivers/soc/qcom/uke-persist.c
+@@ -0,0 +1,234 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Private, on-demand factory record access on Xiaomi Uke. */
++#include <linux/blkdev.h>
++#include <linux/capability.h>
++#include <linux/cred.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/kobject.h>
++#include <linux/magic.h>
++#include <linux/mount.h>
++#include <linux/namei.h>
++#include <linux/of.h>
++#include <linux/sizes.h>
++#include <linux/sysfs.h>
++
++#define PERSIST_ROOT "/mnt/vendor/persist"
++#define POWER_PATTERN "abnormal_poweroff_####-##-##-##:##:##.txt"
++#define READ_FLAGS (LOOKUP_NO_SYMLINKS | LOOKUP_NO_XDEV)
++
++/* Never accept a substituted device, a subdirectory bind, or a writable view. */
++static bool uke_factory_mount(const struct path *root)
++{
++	struct super_block *sb = root->dentry->d_sb;
++	struct block_device *bdev = sb->s_bdev;
++	const unsigned int flags = MNT_READONLY | MNT_NODEV | MNT_NOEXEC | MNT_NOSUID;
++	struct device *dev;
++
++	if (sb->s_magic != EXT4_SUPER_MAGIC || !sb_rdonly(sb) ||
++	    (READ_ONCE(root->mnt->mnt_flags) & flags) != flags ||
++	    root->dentry != sb->s_root || root->mnt->mnt_root != sb->s_root ||
++	    !bdev || !bdev_is_partition(bdev) || !bdev->bd_meta_info ||
++	    strcmp(bdev->bd_meta_info->volname, "persist") ||
++	    bdev_nr_bytes(bdev) != SZ_32M)
++		return false;
++
++	for (dev = disk_to_dev(bdev->bd_disk); dev; dev = dev->parent)
++		if (dev->of_node && of_device_is_compatible(dev->of_node, "qcom,ufshc") &&
++		    !strcmp(dev_name(dev), "1d84000.ufshc"))
++			return true;
++	return false;
++}
++
++/* Use the reader's credentials and a pinned mount for the entire lookup. */
++static struct file *uke_factory_open(const struct path *root, const char *name,
++				     bool directory, size_t limit)
++{
++	struct path path;
++	struct inode *inode;
++	struct file *file;
++	int err;
++
++	err = vfs_path_lookup(root->dentry, root->mnt, name, READ_FLAGS, &path);
++	if (err)
++		return ERR_PTR(err);
++	inode = d_inode(path.dentry);
++	if (path.mnt != root->mnt ||
++	    (directory ? !S_ISDIR(inode->i_mode) :
++	     (!S_ISREG(inode->i_mode) || inode->i_nlink != 1))) {
++		file = ERR_PTR(-EPERM);
++		goto out;
++	}
++	if (!directory && (u64)i_size_read(inode) > limit) {
++		file = ERR_PTR(-EFBIG);
++		goto out;
++	}
++	err = inode_permission(mnt_idmap(path.mnt), inode, MAY_READ);
++	if (err) {
++		file = ERR_PTR(err);
++		goto out;
++	}
++	file = dentry_open(&path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
++			   (directory ? O_DIRECTORY : 0), current_cred());
++out:
++	path_put(&path);
++	return file;
++}
++
++struct uke_power_scan {
++	struct dir_context ctx;
++	unsigned int visited;
++	char newest[sizeof(POWER_PATTERN)];
++};
++
++static bool uke_power_entry(struct dir_context *ctx, const char *name, int len,
++			    loff_t offset, u64 ino, unsigned int type)
++{
++	struct uke_power_scan *scan = container_of(ctx, struct uke_power_scan, ctx);
++	int i;
++
++	if (++scan->visited > 256)
++		return false;
++	if (len != sizeof(POWER_PATTERN) - 1)
++		return true;
++	for (i = 0; i < len; i++) {
++		if (POWER_PATTERN[i] == '#') {
++			if (name[i] < '0' || name[i] > '9')
++				return true;
++		} else if (name[i] != POWER_PATTERN[i]) {
++			return true;
++		}
++	}
++	if (memcmp(name, scan->newest, len) > 0)
++		memcpy(scan->newest, name, len);
++	return true;
++}
++
++static struct file *uke_latest_poweroff(const struct path *root, size_t limit)
++{
++	struct uke_power_scan scan = { .ctx.actor = uke_power_entry };
++	struct file *dir, *file;
++	loff_t prev;
++	int err;
++
++	dir = uke_factory_open(root, "stability", true, 0);
++	if (IS_ERR(dir))
++		return dir;
++	do {
++		prev = dir->f_pos;
++		err = iterate_dir(dir, &scan.ctx);
++	} while (!err && scan.visited <= 256 && dir->f_pos != prev);
++	if (scan.visited > 256)
++		err = -EOVERFLOW;
++	if (!err && !scan.newest[0])
++		err = -ENOENT;
++	file = err ? ERR_PTR(err) :
++		uke_factory_open(&dir->f_path, scan.newest, false, limit);
++	fput(dir);
++	return file;
++}
++
++struct uke_record {
++	const struct bin_attribute bin;
++	const char *path;
++	size_t limit;
++};
++
++static ssize_t uke_factory_read(struct file *reader, struct kobject *kobj,
++				const struct bin_attribute *attr, char *buf,
++				loff_t pos, size_t count)
++{
++	const struct uke_record *rec = container_of_const(attr, struct uke_record, bin);
++	struct path root;
++	struct file *file;
++	ssize_t ret;
++
++	if (!uid_eq(current_euid(), GLOBAL_ROOT_UID) || !capable(CAP_SYS_ADMIN))
++		return -EACCES;
++	if (pos < 0)
++		return -EINVAL;
++	ret = kern_path(PERSIST_ROOT, LOOKUP_DIRECTORY | LOOKUP_NO_SYMLINKS, &root);
++	if (ret)
++		return ret;
++	ret = -ENODEV;
++	if (!uke_factory_mount(&root))
++		goto out;
++	file = rec->path ? uke_factory_open(&root, rec->path, false, rec->limit) :
++			   uke_latest_poweroff(&root, rec->limit);
++	if (IS_ERR(file)) {
++		ret = PTR_ERR(file);
++		goto out;
++	}
++	if (pos >= rec->limit)
++		ret = 0;
++	else
++		ret = kernel_read(file, buf, min_t(size_t, count, rec->limit - pos), &pos);
++	fput(file);
++out:
++	path_put(&root);
++	return ret;
++}
++
++/* Exact, fixed relative names. No data or script is interpreted as a command. */
++#define RECORD(id, source, max_bytes) \
++	{ .bin = __BIN_ATTR(id, 0400, uke_factory_read, NULL, 0), \
++	  .path = source, .limit = max_bytes }
++
++static const struct uke_record uke_records[] = {
++	RECORD(device_id, "serialno/.sno", 128),
++	RECORD(product_serial, "serialno/.psno", 128),
++	RECORD(factory_id, "factory_id/.factory_id", 64),
++	RECORD(key_info, "keytemp/keyinfo.txt", SZ_1K),
++	RECORD(accel_cal, "sensors/acc_caldata.txt", SZ_1K),
++	RECORD(gyro_cal, "sensors/gyro_caldata.txt", SZ_1K),
++	RECORD(light_cal, "sensors/Lux_F_channel_data.txt", SZ_1K),
++	RECORD(proximity_cal, "sensors/PSensor3cm_ct.txt", SZ_1K),
++	RECORD(sar_cal_count, "sensors/sar_sensor_cali_times.txt", 64),
++	RECORD(sensor_list, "sensors/sensors_list.txt", SZ_16K),
++	RECORD(sensor_list_full, "sensors/fullSensorList.txt", SZ_16K),
++	RECORD(sensor_missing, "sensors/hwMisList.txt", SZ_16K),
++	RECORD(panel_info, "display/screenColorCal_panelInfo.txt", 64),
++	RECORD(lut_srgb_d65, "display/LUT_sRGB_D65_0.txt", SZ_256K),
++	RECORD(lut_srgb_d75, "display/LUT_sRGB_D75_0.txt", SZ_256K),
++	RECORD(lut_p3_d65, "display/LUT_P3_D65_0.txt", SZ_256K),
++	RECORD(lut_p3_d75, "display/LUT_P3_D75_0.txt", SZ_256K),
++	RECORD(input_xyz, "display/input_XYZ.txt", SZ_16K),
++	RECORD(validation_p3, "display/Validation_P3_Result.txt", SZ_16K),
++	RECORD(validation_p3_d75, "display/Validation_P3_Result_D75.txt", SZ_16K),
++	RECORD(speaker_rdc, "audio/fsalgo_rdc.bin", 16),
++	RECORD(speaker_rdc_text, "audio/fsalgo_rdc.txt", SZ_2K),
++	RECORD(ble_rssi_adjust, "bluetooth/adjust_ble_rssi.txt", 64),
++	RECORD(ats_1, "time/ats_1", 8),
++	RECORD(ats_2, "time/ats_2", 8),
++	RECORD(ats_16, "time/ats_16", 8),
++	RECORD(run_in_time, "runin/execute_time", SZ_1K),
++	RECORD(run_in_record, "runin/execute_record", SZ_64K),
++	RECORD(fdsd_st, "fdsd/st", SZ_64K),
++	RECORD(fdsd_tp, "fdsd/tp", SZ_4K),
++	RECORD(rfs_server_info, "rfs/shared/server_info.txt", SZ_4K),
++	RECORD(qdss_agent, "coresight/qdss.agent.sh", SZ_64K),
++	RECORD(qdss_config, "coresight/qdss.config.sh", SZ_64K),
++	RECORD(qdss_functions, "coresight/qdss.functions.sh", SZ_64K),
++	RECORD(last_abnormal_poweroff, NULL, SZ_64K),
++};
++
++static const struct bin_attribute *uke_bins[ARRAY_SIZE(uke_records) + 1];
++
++static const struct attribute_group uke_group = {
++	.name = "uke_persist",
++	.bin_attrs = uke_bins,
++};
++
++static int __init uke_persist_init(void)
++{
++	size_t i;
++
++	if (!of_machine_is_compatible("xiaomi,uke") ||
++	    !of_machine_is_compatible("qcom,sm7675"))
++		return 0;
++	for (i = 0; i < ARRAY_SIZE(uke_records); i++)
++		uke_bins[i] = &uke_records[i].bin;
++	return sysfs_create_group(firmware_kobj, &uke_group);
++}
++late_initcall(uke_persist_init);
