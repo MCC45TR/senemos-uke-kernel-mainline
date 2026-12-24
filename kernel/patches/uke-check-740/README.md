@@ -24,6 +24,9 @@ installable releases.
   * `media` uses idle Iris nodes and the Adreno Vulkan driver to pass
     alternating synthetic frames through five pipelines. It checks both
     luminance and frame order, without reading a camera.
+  * `interop` requires H.264 Iris decode into DMA-BUF and checks 24 EGL
+    imports by the FD732 driver along with the downloaded frame order.
+    It depends on the GStreamer GL upload diagnostics.
   * `ssc` observes an already active accelerometer stream.
   * `display` expects the two active test modes, host role and an authorized
     USB hub with a child. Run before and after physical attachment. Inspect

@@ -80,19 +80,32 @@ test_display() {
     return 1
 }
 export GST_REGISTRY_FORK=no MESA_SHADER_CACHE_DISABLE=true
+check_factory() {
+    # The codec-specific V4L2 elements have a read-only device property.
+    gst-inspect-1.0 "$1" | awk -v node="$2" '
+        /^  device +:/ {in_device=1; next}
+        in_device && /String.*Default:/ {gsub(/"/, "", $NF); found=($NF==node); in_device=0}
+        END {exit !found}'
+}
 run() {
     timeout -k 2 18 gst-launch-1.0 -m "$@" ! videoconvert ! video/x-raw,format=I420 ! \
-        videoanalyse ! fakesink sync=false 2>&1 | awk '
+        videoanalyse ! fakesink sync=false 2>&1 | awk -v interop="${interop:-0}" '
         /GstVideoAnalyse,.*luma-average=/ {
             sub(/^.*luma-average=\(double\)/, "")
             level = $1 + 0
             if (frames % 2 == 0 ? level < 0.13 : level > 0.84) ok++
             frames++
         }
-        /ERROR|WARNING/ {print substr($0, 1, 140); failed=1}
+        /GL_RENDERER: FD732/ {gpu=1}
+        /uploader (Direct)?Dmabuf(External)? returned 1,/ {imports++}
+        /ERROR|WARNING|CRITICAL/ {print substr($0, 1, 140); failed=1}
         /Got EOS/ {eos=1}
         END {
             printf "frames=%d expected_luma=%d eos=%d\n", frames, ok, eos
+            if (interop) {
+                printf "fd732=%d dma_buf_uploads=%d\n", gpu, imports
+                if (!gpu || imports != 24) failed=1
+            }
             exit !(eos && frames==24 && ok==24 && !failed)
         }'
     sleep 1
@@ -101,20 +114,37 @@ run() {
 case "$3" in
     ssc) test_ssc ;;
     display) test_display ;;
-    media)
+    media|interop)
         command -v fuser >/dev/null
         dec=$(grep -lx qcom-iris-decoder /sys/class/video4linux/video*/name);dec=/dev/$(basename "$(dirname "$dec")")
         enc=$(grep -lx qcom-iris-encoder /sys/class/video4linux/video*/name);enc=/dev/$(basename "$(dirname "$enc")")
         if fuser "$dec" "$enc" 2>/dev/null;then exit 1;fi
         echo "$enc -> $dec"
+        check_factory v4l2h264enc "$enc"
+        check_factory v4l2h264dec "$dec"
+        if [[ $3 == interop ]]; then
+            export GST_GL_PLATFORM=egl GST_GL_WINDOW=surfaceless GST_GL_API=gles2
+            export GST_DEBUG_NO_COLOR=1 GST_DEBUG=glupload:6,glcontext:4
+            interop=1 run videotestsrc pattern=blink num-buffers=24 ! \
+                video/x-raw,format=NV12,width=1280,height=720,framerate=30/1 ! \
+                v4l2h264enc ! h264parse ! v4l2h264dec capture-io-mode=dmabuf ! \
+                'video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=NV12' ! glupload ! \
+                'video/x-raw(memory:GLMemory)' ! glcolorconvert ! \
+                'video/x-raw(memory:GLMemory),format=RGBA' ! gldownload ! video/x-raw,format=RGBA
+            echo DMA_BUF_PASS
+            exit 0
+        fi
+        check_factory v4l2h265enc "$enc"
+        check_factory v4l2h265dec "$dec"
+        check_factory v4l2vp9dec "$dec"
         for codec in h264 h265;do
          echo "$codec"
-         run videotestsrc pattern=blink num-buffers=24 ! video/x-raw,format=NV12,width=1280,height=720,framerate=30/1 ! "v4l2${codec}enc" device="$enc" ! "${codec}parse" ! "v4l2${codec}dec" device="$dec" ! video/x-raw,format=NV12
+         run videotestsrc pattern=blink num-buffers=24 ! video/x-raw,format=NV12,width=1280,height=720,framerate=30/1 ! "v4l2${codec}enc" ! "${codec}parse" ! "v4l2${codec}dec" ! video/x-raw,format=NV12
         done
         echo IRIS_PASS
-        run videotestsrc pattern=blink num-buffers=24 ! video/x-raw,format=P010_10LE,width=1600,height=1068,framerate=60/1 ! v4l2h265enc device="$enc" ! 'video/x-h265,profile=main-10' ! h265parse ! v4l2h265dec device="$dec" ! video/x-raw,format=P010_10LE
+        run videotestsrc pattern=blink num-buffers=24 ! video/x-raw,format=P010_10LE,width=1600,height=1068,framerate=60/1 ! v4l2h265enc ! 'video/x-h265,profile=main-10' ! h265parse ! v4l2h265dec ! video/x-raw,format=P010_10LE
         echo P010_PASS
-        run videotestsrc pattern=blink num-buffers=24 ! video/x-raw,format=I420,width=640,height=480,framerate=30/1 ! vp9enc deadline=1 threads=2 ! vp9parse ! v4l2vp9dec device="$dec" ! video/x-raw,format=NV12
+        run videotestsrc pattern=blink num-buffers=24 ! video/x-raw,format=I420,width=640,height=480,framerate=30/1 ! vp9enc deadline=1 threads=2 ! vp9parse ! v4l2vp9dec ! video/x-raw,format=NV12
         echo VP9_PASS
         export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/freedreno_icd.aarch64.json
         timeout 8 vulkaninfo --summary 2>/dev/null | grep -Ei 'deviceName.*Adreno.*732'
