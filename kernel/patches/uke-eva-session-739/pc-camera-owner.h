@@ -152,7 +152,7 @@ static void owner_test(int expected)
 	int prev = writes;
 
 	memcpy(before, image, RAM);
-	assert(eva_ipc_start(&ipc_dev.dev) == expected);
+	assert(eva_ipc_start(&ipc_dev.dev, false) == expected);
 	assert(!ipc_dev.dev.locked && !cam_dev.dev.locked && !remote.lock && !refs && !maps);
 	for (unsigned i = 0; i < 2; i++)
 		assert(!locks[i].reserved && !locks[i].acquired);
@@ -169,6 +169,11 @@ static void exercise_owner(void)
 	image[(RAM - SZ_64K) / 4 + 1] = 7;
 	image[(RAM - SZ_64K) / 4 + 2] = 1;
 	memcpy(expected, image, RAM);
+	{
+		struct eva_ipc_occupancy busy;
+
+		assert(eva_ipc_blank(image, &busy, false) == -EBUSY && busy.first == 0);
+	}
 	owner_test(-EBUSY); /* no adoption of a foreign table */
 	memset(image, 0, RAM);
 	for (fault = BAD_TOPOLOGY; fault <= DSP_BUSY; fault++)
@@ -186,6 +191,16 @@ static void exercise_owner(void)
 	ipc_dev.dev.driver = &other_driver;
 	owner_test(-EBUSY);
 	ipc_dev.dev.driver = &eva_ipc_driver.driver;
+	for (unsigned int b = 0; b < RAM / 256; b = b ? b * 2 + 1 : 1) {
+		struct eva_ipc_occupancy busy;
+		unsigned int word = b * 64 + 63;
+
+		image[word] = 1;
+		assert(eva_ipc_blank(image, &busy, false) == -EBUSY && busy.first == b);
+		owner_test(-EBUSY);
+		image[word] = 0;
+	}
+	puts("IPCLite occupied blocks 0 through 4095 sampled without writes");
 	image[RAM / 4 - 1] = 1;
 	owner_test(-EBUSY);
 	image[RAM / 4 - 1] = 0;
@@ -212,7 +227,7 @@ static void exercise_owner(void)
 	owner_test(-EBADMSG);
 	image[0] ^= 1;
 	drop_status = true;
-	assert(eva_ipc_start(&ipc_dev.dev) == -EIO);
+	assert(eva_ipc_start(&ipc_dev.dev, false) == -EIO);
 	drop_status = false;
 	assert(partition(2)[7] == 2);
 	owner_test(0);
@@ -280,8 +295,45 @@ static void run_command(const char *cmd, int error)
 
 static void exercise_session_gate(void)
 {
+	static const u32 offsets[] = { 0, 4096, 8192, 135168, 364544, RAM - SZ_64K, RAM };
+	struct eva_ipc_occupancy busy;
+	struct sm7675_eva_native saved;
+	const char *check = "check-ipc";
+
 	fixture_owner.published = false;
 	writes = 0;
+	saved = trial;
+	for (unsigned int mask = 0; mask < 64; mask++) {
+		u32 first = ~0U;
+
+		for (unsigned int i = 0; i < 6; i++) {
+			if (!(mask & BIT(i)))
+				continue;
+			if (first == ~0U)
+				first = offsets[i] / 256;
+			image[offsets[i] / 4] = 1;
+			image[offsets[i + 1] / 4 - 1] = 2;
+		}
+		assert(eva_ipc_blank(image, &busy, true) == (mask ? -EBUSY : 0));
+		assert(busy.first == first && busy.regions == mask);
+		assert(selftest_store(&ipc_dev.dev, NULL, check, 9) == (mask ? -EBUSY : 9));
+		assert(!writes && !fixture_owner.published && !refs && !maps);
+		assert(!memcmp(&saved, &trial, sizeof(trial)));
+		memset(image, 0, RAM);
+	}
+	for (fault = BAD_TOPOLOGY; fault <= DSP_BUSY; fault++) {
+		assert(selftest_store(&ipc_dev.dev, NULL, check, 9) < 0);
+		assert(!writes && !fixture_owner.published && !refs && !maps);
+	}
+	fault = OK;
+	trial.held = true;
+	assert(selftest_store(&ipc_dev.dev, NULL, check, 9) == -EBUSY);
+	trial.held = false;
+	trial.link_initialized = true;
+	assert(selftest_store(&ipc_dev.dev, NULL, check, 9) == -EBUSY);
+	trial.link_initialized = false;
+	assert(!power_ons && !finishes && !sessions && !pairs && !writes);
+	puts("EVA preflight: 64 occupancy masks, owner conflicts and retained links passed");
 	run_command("run", 0);
 	assert(!writes && !fixture_owner.published && power_ons == 1);
 	fault = LOCK_BUSY;
@@ -296,6 +348,13 @@ static void exercise_session_gate(void)
 	respond = true;
 	run_command("run-session", 0);
 	assert(sessions == 1 && !pairs);
+	int before = writes;
+	assert(selftest_store(&ipc_dev.dev, NULL, check, 9) == 9);
+	assert(writes == before && partition(2)[7] == 2);
+	image[GLOBAL / 4 + 1] = 1;
+	assert(selftest_store(&ipc_dev.dev, NULL, check, 9) == -EBUSY);
+	assert(writes == before && partition(2)[7] == 2);
+	image[GLOBAL / 4 + 1] = 0;
 	respond = false;
 	run_command("run-dme-pair", -ENOLINK);
 	assert(!pairs && trial.dme_result == -ENOLINK);

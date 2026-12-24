@@ -7,11 +7,15 @@ handoff. Wait for the new CVP channel state at the SYS_INIT boundary.
 Refuse foreign or busy tables and keep ordinary SYS_INIT read-only
 with respect to APSS IPC setup.
 
+Allow root to request check-ipc before staging firmware or mapping DMA.
+This command only checks ownership and reports occupied sections. The
+normal path repeats the admission test and still rejects nonzero RAM.
+
 ---
- {a => b}/drivers/media/platform/qcom/Kconfig       |   1 +
- .../media/platform/qcom/sm7675-eva-platform.c      | 187 ++++++++++++++++++++-
- .../drivers/media/platform/qcom/uke-eva-ipc.h      | 133 +++++++++++++++
- 3 files changed, 317 insertions(+), 4 deletions(-)
+ drivers/media/platform/qcom/Kconfig               |   1 +
+ drivers/media/platform/qcom/sm7675-eva-platform.c | 199 +++++++++++++++++++++-
+ drivers/media/platform/qcom/uke-eva-ipc.h         | 160 +++++++++++++++++
+ 3 files changed, 355 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/media/platform/qcom/Kconfig b/drivers/media/platform/qcom/Kconfig
 index cfcb532..0166eab 100644
@@ -26,7 +30,7 @@ index cfcb532..0166eab 100644
  	  Bind the EVA/CVP platform device on Xiaomi Uke and reserve its
  	  control registers while the device is idle.
 diff --git a/drivers/media/platform/qcom/sm7675-eva-platform.c b/drivers/media/platform/qcom/sm7675-eva-platform.c
-index 3bdc15e..854fcb0 100644
+index 3bdc15e..ffaef0b 100644
 --- a/drivers/media/platform/qcom/sm7675-eva-platform.c
 +++ b/drivers/media/platform/qcom/sm7675-eva-platform.c
 @@ -3,6 +3,7 @@
@@ -50,7 +54,7 @@ index 3bdc15e..854fcb0 100644
  };
  
 -static int sm7675_eva_start(struct device *dev, struct sm7675_eva_native *eva)
-+static int eva_ipc_start(struct device *dev);
++static int eva_ipc_start(struct device *dev, bool check_only);
 +static int eva_ipc_ack(struct device *dev);
 +
 +static int sm7675_eva_start(struct device *dev, struct sm7675_eva_native *eva, bool session)
@@ -62,7 +66,7 @@ index 3bdc15e..854fcb0 100644
  		return ret;
  	eva->link_initialized = true;
 +	if (session) {
-+		ret = eva_ipc_start(dev);
++		ret = eva_ipc_start(dev, false);
 +		if (ret) {
 +			dev_err_ratelimited(dev, "EVA IPCLite setup failed (%d)\n", ret);
 +			return ret;
@@ -71,7 +75,21 @@ index 3bdc15e..854fcb0 100644
  
  	ret = uke_eva_power_on(&eva->power, &eva->pas);
  	if (ret)
-@@ -349,11 +361,14 @@ static ssize_t selftest_store(struct device *dev, struct device_attribute *attr,
+@@ -324,7 +336,12 @@ static ssize_t selftest_store(struct device *dev, struct device_attribute *attr,
+ 	int ret;
+ 
+ 	mutex_lock(&eva->owner_lock);
+-	if (test_dme || test_session || sysfs_streq(buf, "run")) {
++	if (sysfs_streq(buf, "check-ipc")) {
++		/* No PAS staging, DMA setup, power vote or session state change.
++		 * The actual launch must acquire and validate ownership again.
++		 */
++		ret = eva->held || eva->link_initialized ? -EBUSY : eva_ipc_start(dev, true);
++	} else if (test_dme || test_session || sysfs_streq(buf, "run")) {
+ 		if (eva->held) {
+ 			ret = -EBUSY;
+ 			goto unlock;
+@@ -349,11 +366,14 @@ static ssize_t selftest_store(struct device *dev, struct device_attribute *attr,
  			goto unlock;
  		}
  		eva->held = true;
@@ -89,7 +107,7 @@ index 3bdc15e..854fcb0 100644
  			session_result = eva->dme_result;
  		}
  		sm7675_eva_finish(eva);
-@@ -514,6 +529,169 @@ static bool eva_ipc_topology(struct device *dev)
+@@ -514,6 +534,174 @@ static bool eva_ipc_topology(struct device *dev)
  	return region && region->base == EVA_IPC_BASE && region->size == SZ_1M;
  }
  
@@ -136,13 +154,14 @@ index 3bdc15e..854fcb0 100644
 +/* Fitted hwlocks cell 11 is the IPCLite lock on the TCSR bank (base 0).
 + * Qualcomm synx_global.h assigns lock 10 to SYNX on the same bank.
 + */
-+static int eva_ipc_claim(struct platform_device *ipc)
++static int eva_ipc_claim(struct platform_device *ipc, bool check_only)
 +{
 +	struct device_node *node = ipc->dev.of_node;
 +	struct device_node *bank __free(device_node) = of_parse_phandle(node, "hwlocks", 0);
 +	struct eva_ipc_owner *owner = platform_get_drvdata(ipc);
 +	struct hwspinlock *lock, *synx;
 +	void __iomem *base;
++	struct eva_ipc_occupancy busy = {};
 +	u32 index;
 +	int ret;
 +
@@ -171,7 +190,7 @@ index 3bdc15e..854fcb0 100644
 +	if (!ret) {
 +		ret = hwspin_trylock_raw(synx);
 +		if (!ret) {
-+			ret = eva_ipc_prepare(base, &owner->published);
++			ret = eva_ipc_prepare(base, &owner->published, &busy, check_only);
 +			/* Complete shared stores before releasing either lock. */
 +			mb();
 +			hwspin_unlock_raw(synx);
@@ -183,10 +202,14 @@ index 3bdc15e..854fcb0 100644
 +	hwspin_lock_free(synx);
 +free_lock:
 +	hwspin_lock_free(lock);
++	if (busy.regions)
++		dev_err_ratelimited(&ipc->dev,
++				    "EVA IPCLite cold start refused: block=%u mask=%#x survey=%u\n",
++				    busy.first, busy.regions, check_only);
 +	return ret;
 +}
 +
-+static int eva_ipc_start(struct device *dev)
++static int eva_ipc_start(struct device *dev, bool check_only)
 +{
 +	struct device_node *node __free(device_node) = of_find_node_by_path("/soc/ipclite");
 +	struct device_node *cam __free(device_node) = of_find_node_by_path("/soc/qcom,cam-icp");
@@ -221,7 +244,7 @@ index 3bdc15e..854fcb0 100644
 +	if (icp->dev.driver || !mutex_trylock(&cdsp->lock))
 +		goto unlock_icp;
 +	if (cdsp->state == RPROC_OFFLINE && !atomic_read(&cdsp->power))
-+		ret = eva_ipc_claim(ipc);
++		ret = eva_ipc_claim(ipc, check_only);
 +	mutex_unlock(&cdsp->lock);
 +unlock_icp:
 +	device_unlock(&icp->dev);
@@ -259,7 +282,7 @@ index 3bdc15e..854fcb0 100644
  static ssize_t ipclite_status_show(struct device *dev, struct device_attribute *attr, char *buf)
  {
  	struct sm7675_eva_native *eva = dev_get_drvdata(dev);
-@@ -875,6 +1053,7 @@ static struct platform_driver sm7675_eva_driver = {
+@@ -875,6 +1063,7 @@ static struct platform_driver sm7675_eva_driver = {
  };
  
  static struct platform_driver * const sm7675_eva_drivers[] = {
@@ -267,12 +290,12 @@ index 3bdc15e..854fcb0 100644
  	&sm7675_eva_pool_driver,
  	&sm7675_eva_driver,
  };
-diff --git b/drivers/media/platform/qcom/uke-eva-ipc.h b/drivers/media/platform/qcom/uke-eva-ipc.h
+diff --git a/drivers/media/platform/qcom/uke-eva-ipc.h b/drivers/media/platform/qcom/uke-eva-ipc.h
 new file mode 100644
-index 0000000..0fb1a1b
+index 0000000..e9159fc
 --- /dev/null
 +++ b/drivers/media/platform/qcom/uke-eva-ipc.h
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,160 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Cliffs IPCLite v1 and SYNX wire layout derived from msm/synx/ipclite.{c,h}
@@ -289,18 +312,44 @@ index 0000000..0fb1a1b
 +#define EVA_IPC_STRIDE 32768U
 +#define EVA_IPC_CVP 2U
 +
-+static int eva_ipc_blank(void __iomem *base)
-+{
-+	u32 block[64];
-+	unsigned int off, i;
++struct eva_ipc_occupancy {
++	u32 first;
++	u32 regions;
++};
 +
-+	for (off = 0; off < SZ_1M; off += sizeof(block)) {
-+		memcpy_fromio(block, base + off, sizeof(block));
-+		for (i = 0; i < ARRAY_SIZE(block); i++)
-+			if (block[i])
-+				return -EBUSY;
++/* A read-only preflight reports occupied sections, never payload bytes.
++ * Stop at the first occupied block of each section. Real startup retains
++ * the early exit on the first nonzero word anywhere in the reservation.
++ */
++static int eva_ipc_blank(void __iomem *base, struct eva_ipc_occupancy *busy, bool survey)
++{
++	static const u32 boundary[] = {
++		0, 4096, EVA_IPC_GLOBAL, EVA_IPC_FIRST,
++		EVA_IPC_FIRST + EVA_IPC_LINKS * EVA_IPC_STRIDE, SZ_1M - SZ_64K, SZ_1M,
++	};
++	u32 block[64];
++	unsigned int region, off, i;
++
++	busy->regions = 0;
++	busy->first = ~0U;
++	for (region = 0; region + 1 < ARRAY_SIZE(boundary); region++) {
++		for (off = boundary[region]; off < boundary[region + 1]; off += sizeof(block)) {
++			memcpy_fromio(block, base + off, sizeof(block));
++			for (i = 0; i < ARRAY_SIZE(block); i++) {
++				if (!block[i])
++					continue;
++				if (!busy->regions)
++					busy->first = off / sizeof(block);
++				busy->regions |= BIT(region);
++				if (!survey)
++					return -EBUSY;
++				break;
++			}
++			if (busy->regions & BIT(region))
++				break;
++		}
 +	}
-+	return 0;
++	return busy->regions ? -EBUSY : 0;
 +}
 +
 +/* Only APSS and CVP participate in these unfenced sessions. Re-arm a
@@ -334,7 +383,8 @@ index 0000000..0fb1a1b
 +	return 0;
 +}
 +
-+static int eva_ipc_prepare(void __iomem *base, bool *published)
++static int eva_ipc_prepare(void __iomem *base, bool *published,
++			   struct eva_ipc_occupancy *busy, bool check_only)
 +{
 +	static const u32 offsets[] = { 256, 264, 288, 296 };
 +	static const u32 info[] = { 255, 225, 4096, 131072, 3, 254, 254, 0, 7, 24 };
@@ -349,7 +399,7 @@ index 0000000..0fb1a1b
 +		void __iomem *status = base + EVA_IPC_FIRST + EVA_IPC_CVP * EVA_IPC_STRIDE + 28;
 +
 +		ret = eva_ipc_idle(base);
-+		if (ret)
++		if (ret || check_only)
 +			return ret;
 +		/* APSS is ready. The new CVP must acknowledge this boot. */
 +		writel(1, status);
@@ -357,8 +407,8 @@ index 0000000..0fb1a1b
 +		mb();
 +		return readl(status) == 1 ? 0 : -EIO;
 +	}
-+	ret = eva_ipc_blank(base);
-+	if (ret)
++	ret = eva_ipc_blank(base, busy, check_only);
++	if (ret || check_only)
 +		return ret;
 +
 +	memcpy_toio(base + 48, offsets, sizeof(offsets));
