@@ -1,0 +1,3 @@
+86e277bf37dd45043f84ccbfac9f7081167554c57a2fbc89d8b7d79db003654d  drivers/video/backlight/ktz8866.c
+bd3971ae6bb3a371122d9a3310944fb231c0b8f4f4b406a148fbad144071db5e  drivers/gpu/drm/panel/panel-xiaomi-o82.c
+819853611148e116c3641b34256b736619ec8c9f7d662e491588d479b0f372af  Documentation/ABI/testing/sysfs-driver-ktz8866-uke

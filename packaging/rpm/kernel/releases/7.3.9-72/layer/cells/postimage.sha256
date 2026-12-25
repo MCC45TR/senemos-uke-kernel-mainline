@@ -1,0 +1,4 @@
+ff77fc4eb79dee58a48c04bd556311d17fdbd16a0c57a83e84e495bd62c74deb  drivers/power/supply/qcom_battmgr.c
+2a78e84f7de64038160b7f4f93877e1bbd2c8599fdaf499b1c116db41f775efc  drivers/remoteproc/qcom_q6v5_pas.c
+cf7ee816cc3ec642e19f754952790844f79157d0a3c69ab5f15154aff8a87444  include/linux/remoteproc/qcom_rproc.h
+745d3b83fbc2883c50836a027fe7af25b24266853e4dbdf734676b6203e3adaf  Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1

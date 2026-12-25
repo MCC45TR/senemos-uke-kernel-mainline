@@ -1,0 +1,257 @@
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -716,10 +716,98 @@
+ 		msm_dsi_manager_uke_avr_check(drm_enc, mode) ? o82_vrr_test_min_hz : 0;
+ }
+ 
++/* Keep the physical connector range and the boot parameter immutable.
++ * A slower mode must remain selectable even after a higher live request.
++ */
++static unsigned int uke_floor_for_mode(unsigned int runtime, unsigned int boot,
++				       unsigned int refresh)
++{
++	return runtime >= 30 && runtime < 144 && runtime < refresh ? runtime : boot;
++}
++
++static unsigned int uke_state_floor(const struct drm_crtc_state *state)
++{
++	return uke_floor_for_mode(to_dpu_crtc_state(state)->o82_runtime_floor,
++				  o82_vrr_test_min_hz,
++				  drm_mode_vrefresh(&state->adjusted_mode));
++}
++
++static int uke_floor_validate(unsigned int hz, unsigned int expected,
++			      unsigned int requested, unsigned int upper)
++{
++	if (hz != expected)
++		return -EAGAIN;
++	if (requested < 30 || requested > upper || requested >= 144)
++		return -ERANGE;
++	return 0;
++}
++
++/* Serialized with KWin by the connector and CRTC modeset locks. Submit a
++ * blocking atomic update. Do not change the compositor's VRR policy or
++ * touch the split interface registers outside the normal DPU commit.
++ */
++int dpu_encoder_uke_vrr_floor(struct drm_connector *connector,
++			      struct drm_modeset_acquire_ctx *ctx, unsigned int *hz,
++			      unsigned int *upper, unsigned int requested)
++{
++	struct drm_encoder *enc = connector->state->best_encoder;
++	struct drm_crtc *crtc = connector->state->crtc;
++	const struct drm_crtc_state *old = crtc->state;
++	struct drm_atomic_commit *commit;
++	struct drm_crtc_state *next;
++	unsigned int active, refresh;
++	int ret;
++
++	if (!old || !old->active || old->self_refresh_active ||
++	    old->encoder_mask != drm_encoder_mask(enc) ||
++	    !dpu_encoder_uke_vrr_min_hz(enc, &old->adjusted_mode))
++		return -EOPNOTSUPP;
++	refresh = drm_mode_vrefresh(&old->adjusted_mode);
++	active = uke_state_floor(old);
++	if (active < 30 || active >= refresh || refresh > 144)
++		return -EOPNOTSUPP;
++	*upper = refresh - 1;
++	if (!requested) {
++		if (old->vrr_enabled && !dpu_encoder_uke_avr_active(enc))
++			return -EIO;
++		*hz = active;
++		return 0;
++	}
++	ret = uke_floor_validate(active, *hz, requested, *upper);
++	if (ret || active == requested)
++		return ret;
++	if (qcom_uke_o82_avr_lines(&old->adjusted_mode, requested) <= 0)
++		return -ERANGE;
++
++	commit = drm_atomic_commit_alloc(crtc->dev);
++	if (!commit)
++		return -ENOMEM;
++	commit->acquire_ctx = ctx;
++	next = drm_atomic_get_crtc_state(commit, crtc);
++	if (IS_ERR(next)) {
++		ret = PTR_ERR(next);
++		goto out;
++	}
++	to_dpu_crtc_state(next)->o82_runtime_floor = requested;
++	/* The same reset flag as drm_atomic_helper_reset_crtc. Re-arm both
++	 * halves at the new period if VRR is in use. Otherwise latch the floor
++	 * in the CRTC state for the next VRR enable, without a modeset.
++	 */
++	if (next->vrr_enabled)
++		next->connectors_changed = true;
++	ret = drm_atomic_commit(commit);
++	if (!ret && crtc->state->vrr_enabled && !dpu_encoder_uke_avr_active(enc))
++		ret = -EIO;
++out:
++	drm_atomic_commit_put(commit);
++	return ret;
++}
++
+ bool dpu_encoder_uke_vrr_check(struct drm_encoder *drm_enc,
+ 		const struct drm_crtc_state *state)
+ {
+-	return dpu_encoder_uke_vrr_min_hz(drm_enc, &state->adjusted_mode) != 0;
++	return dpu_encoder_uke_vrr_min_hz(drm_enc, &state->adjusted_mode) != 0 &&
++		qcom_uke_o82_avr_lines(&state->adjusted_mode, uke_state_floor(state)) > 0;
+ }
+ 
+ static void dpu_encoder_uke_avr_disable(struct dpu_encoder_virt *enc)
+@@ -765,7 +853,7 @@
+ 	if (!dpu_encoder_uke_avr_active(encoder) || enc->num_phys_encs != 2 ||
+ 	    !dpu_encoder_uke_vrr_check(encoder, state))
+ 		return -EPIPE;
+-	lines = qcom_uke_o82_avr_lines(&state->adjusted_mode, o82_vrr_test_min_hz);
++	lines = qcom_uke_o82_avr_lines(&state->adjusted_mode, uke_state_floor(state));
+ 	if (lines <= 0)
+ 		return -EINVAL;
+ 	for (i = 0; i < 2; i++)
+@@ -869,7 +957,7 @@
+ 	if (!dpu_encoder_uke_vrr_check(&enc->base, state) || !enc->cur_master ||
+ 	    !dpu_encoder_uke_split_flush(enc->cur_master))
+ 		return;
+-	lines = qcom_uke_o82_avr_lines(&state->adjusted_mode, o82_vrr_test_min_hz);
++	lines = qcom_uke_o82_avr_lines(&state->adjusted_mode, uke_state_floor(state));
+ 	for (i = 0; i < enc->num_phys_encs; i++) {
+ 		struct dpu_encoder_phys *phys = enc->phys_encs[i];
+ 
+@@ -2705,7 +2793,7 @@
+ 	if (dpu_enc->avr_enabled ||
+ 	    (!dpu_enc->avr_failed && state->active && state->vrr_enabled &&
+ 	     dpu_encoder_uke_vrr_check(drm_enc, state))) {
+-		int lines = qcom_uke_o82_avr_lines(mode, o82_vrr_test_min_hz);
++		int lines = qcom_uke_o82_avr_lines(mode, uke_state_floor(state));
+ 
+ 		if (lines > 0)
+ 			timeout_ms = max_t(u64, timeout_ms,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+@@ -19,6 +19,9 @@
+ 
+ #define IDLE_TIMEOUT	(66 - 16/2)
+ 
++int dpu_encoder_uke_vrr_floor(struct drm_connector *connector,
++			      struct drm_modeset_acquire_ctx *ctx, unsigned int *hz,
++			      unsigned int *upper, unsigned int requested);
+ unsigned int dpu_encoder_uke_vrr_min_hz(struct drm_encoder *encoder,
+ 		const struct drm_display_mode *mode);
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+@@ -238,6 +238,8 @@
+  */
+ struct dpu_crtc_state {
+ 	struct drm_crtc_state base;
++	/* Zero uses the boot policy. Only the paired internal DSI consumes it. */
++	unsigned int o82_runtime_floor;
+ 	bool needs_gamma_lut;
+ 
+ 	/* DSI-only red and blue reductions, in 1/4096 units. */
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -1404,6 +1404,7 @@
+ 
+ static const struct msm_kms_funcs kms_funcs = {
+ 	.get_vrr_min_hz = dpu_encoder_uke_vrr_min_hz,
++	.uke_vrr_floor = dpu_encoder_uke_vrr_floor,
+ 	.irq_preinstall  = dpu_core_irq_preinstall,
+ 	.irq_postinstall = dpu_irq_postinstall,
+ 	.irq_uninstall   = dpu_core_irq_uninstall,
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -25,6 +25,9 @@
+  * for constructing the appropriate planes/crtcs/encoders/connectors.
+  */
+ struct msm_kms_funcs {
++	int (*uke_vrr_floor)(struct drm_connector *connector,
++			     struct drm_modeset_acquire_ctx *ctx, unsigned int *hz,
++			     unsigned int *upper, unsigned int requested);
+ 	/* Read-only mode admission; zero leaves connector VRR disabled. */
+ 	unsigned int (*get_vrr_min_hz)(struct drm_encoder *encoder,
+ 				     const struct drm_display_mode *mode);
+diff --git a/drivers/gpu/drm/msm/dsi/uke_panel.h b/drivers/gpu/drm/msm/dsi/uke_panel.h
+--- a/drivers/gpu/drm/msm/dsi/uke_panel.h
++++ b/drivers/gpu/drm/msm/dsi/uke_panel.h
+@@ -212,8 +212,74 @@
+ }
+ static DEVICE_ATTR_RO(role);
+ 
++static int uke_panel_vrr(struct device *dev, unsigned int *hz,
++			 unsigned int *upper, unsigned int requested)
++{
++	struct miscdevice *misc = dev_get_drvdata(dev);
++	struct uke_panel *p = container_of(misc, struct uke_panel, misc);
++	struct drm_device *drm = p->dsi->dev;
++	struct msm_drm_private *priv = drm->dev_private;
++	struct drm_modeset_acquire_ctx ctx;
++	int idx, ret;
++
++	if (!drm_dev_enter(drm, &idx))
++		return -ENODEV;
++
++	mutex_lock(&p->lock);
++	DRM_MODESET_LOCK_ALL_BEGIN(drm, ctx, 0, ret);
++	if (!drm->registered || !priv || !priv->kms ||
++	    !priv->kms->funcs->uke_vrr_floor)
++		ret = -ENODEV;
++	else if (p->state != UKE_DESKTOP || p->dsi->force ||
++		 p->dsi->status != connector_status_connected ||
++		 !p->dsi->state || !p->dsi->state->crtc ||
++		 !p->dsi->state->best_encoder)
++		ret = -EBUSY;
++	else
++		ret = priv->kms->funcs->uke_vrr_floor(p->dsi, &ctx, hz,
++						     upper, requested);
++	DRM_MODESET_LOCK_ALL_END(drm, ctx, ret);
++	mutex_unlock(&p->lock);
++	drm_dev_exit(idx);
++	return ret;
++}
++
++static ssize_t vrr_floor_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	unsigned int hz = 0, upper;
++	int ret = uke_panel_vrr(dev, &hz, &upper, 0);
++
++	if (ret)
++		return ret;
++	return sysfs_emit(buf, "%u %u\n", hz, upper);
++}
++
++static ssize_t vrr_floor_store(struct device *dev, struct device_attribute *attr,
++			       const char *buf, size_t count)
++{
++	unsigned int hz, requested, upper;
++	char pair[9], *second;
++	int ret;
++
++	if (!count || count >= sizeof(pair) || memchr(buf, 0, count))
++		return -EINVAL;
++	memcpy(pair, buf, count);
++	pair[count] = 0;
++	second = strchr(pair, ' ');
++	if (!second)
++		return -EINVAL;
++	*second++ = 0;
++	if (kstrtouint(pair, 10, &hz) || kstrtouint(second, 10, &requested) ||
++	    !requested)
++		return -EINVAL;
++	ret = uke_panel_vrr(dev, &hz, &upper, requested);
++	return ret ? ret : (ssize_t)count;
++}
++static DEVICE_ATTR_RW(vrr_floor);
++
+ static struct attribute *uke_panel_attrs[] = {
+ 	&dev_attr_role.attr,
++	&dev_attr_vrr_floor.attr,
+ 	NULL,
+ };
+ ATTRIBUTE_GROUPS(uke_panel);

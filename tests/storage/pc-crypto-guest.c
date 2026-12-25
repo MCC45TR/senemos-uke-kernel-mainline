@@ -256,24 +256,38 @@ static void test_volume(void)
 int main(void)
 {
 	struct utsname info;
-	int serial;
+	int serial, results;
 
 	if (getpid() != 1 || uname(&info) || strcmp(info.machine, "aarch64"))
 		return 1;
 	serial = open("/dev/ttyAMA0", O_WRONLY|O_NOCTTY);
-	if (serial < 0 || dup2(serial, 1) < 0 || dup2(serial, 2) < 0)
+	if (serial < 0 || dup2(serial, STDERR_FILENO) < 0)
 		return 2;
-	dprintf(1, "UKE_STORAGE_GUEST %s\n", info.release);
 	check_sysfs("/sys/block/vda/serial", "UKE-STORAGE-ROOT");
 	check_sysfs("/sys/block/vda/size", "462848");
 	check_sysfs("/sys/class/block/vda2/start", "196608");
 	check_sysfs("/sys/class/block/vda3/start", "327680");
 	check_sysfs("/sys/class/block/vda2/partition", "2");
+	/* Only use the private result partition of the verified test disk.
+	 * printk and userspace can interleave on the serial console.
+	 */
+	check_sysfs("/sys/class/block/vda4/partition", "4");
+	check_sysfs("/sys/class/block/vda4/start", "458752");
+	check_sysfs("/sys/class/block/vda4/size", "2048");
+	results = open("/dev/vda4", O_WRONLY | O_EXCL | O_NOFOLLOW);
+	VERIFY(results >= 0);
+	VERIFY(dup2(results, STDOUT_FILENO) == STDOUT_FILENO);
+	if (results != STDOUT_FILENO)
+		VERIFY(close(results) == 0);
+	dprintf(1, "UKE_STORAGE_GUEST %s\n", info.release);
 	test_files("inlinecrypt");
 	test_volume();
-#ifdef TEST_PERIPHERALS
+#if defined(TEST_PERIPHERALS) || defined(TEST_RTC)
 	test_memory();
+#endif
+#ifdef TEST_PERIPHERALS
 	test_peripherals();
 #endif
+	VERIFY(fsync(STDOUT_FILENO) == 0);
 	finish();
 }

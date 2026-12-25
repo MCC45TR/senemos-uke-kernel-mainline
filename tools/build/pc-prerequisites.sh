@@ -3,7 +3,7 @@
 # Check the host-side packaging and guest dependencies before a long build.
 set -Eeuo pipefail
 export LC_ALL=C
-for tool in rpm rpmkeys rpm2cpio gpg gpgconf openssl readelf strings perl modinfo cpio jq gzip zstd \
+for tool in bootconfig rpm rpmkeys rpm2cpio gpg gpgconf openssl readelf strings perl modinfo cpio jq gzip zstd \
             xz tar timeout sha256sum findmnt unshare rustc; do
     command -v "$tool" >/dev/null || { echo "Missing $tool" >&2;exit 1; }
 done
@@ -11,7 +11,7 @@ if [[ ${1:-} != --verify-production ]];then
     [[ -s $SENEMOS_HOST_SDK/lib64/libc.a || -s /usr/lib64/libc.a ]] || {
         echo "Missing host glibc-static in the host SDK or /usr/lib64" >&2;exit 1
     }
-    for tool in rpmbuild rpmsign patchelf clang ld.lld rustfmt gcc g++ newuidmap newgidmap;do
+    for tool in rpmbuild rpmsign patchelf clang ld.lld rustfmt bindgen patch gcc g++ newuidmap newgidmap;do
         command -v "$tool" >/dev/null || { echo "Missing $tool" >&2;exit 1; }
     done
 fi

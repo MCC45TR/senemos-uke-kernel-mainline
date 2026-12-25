@@ -1,0 +1,176 @@
+--- a/drivers/iio/common/uke-ssc/uke-ssc-iio.c
++++ b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
+@@ -295,6 +295,9 @@
+ 	struct ssc_sensor *pending_sensor;
+ 	struct ssc_pending_queue staged;
+ 	struct ssc_gyro_delivery gyro;
++	/* Only one physical SX937x stream is registered per controller. */
++	u32 sar_frame[UKE_SSC_VALUES_MAX];
++	u64 sar_ticks;
+ 	bool removed, paused, client_open, client_known, pending, lookup_fault;
+ 	/* Last discovery failure in this namespace generation; no payload data. */
+ 	int last_discovery_error;
+@@ -514,10 +517,13 @@
+ static ssize_t ssc_feature_samples_show(struct device *, struct device_attribute *, char *);
+ static DEVICE_ATTR_RW(ssc_features);
+ static DEVICE_ATTR_ADMIN_RO(ssc_feature_samples);
++static ssize_t ssc_sar_frame_show(struct device *, struct device_attribute *, char *);
++static DEVICE_ATTR_ADMIN_RO(ssc_sar_frame);
+ 
+ static struct attribute *ssc_observation_attrs[] = {
+ 	&dev_attr_ssc_features.attr,
+ 	&dev_attr_ssc_feature_samples.attr,
++	&dev_attr_ssc_sar_frame.attr,
+ 	&dev_attr_ssc_service_count.attr,
+ 	&dev_attr_ssc_lookup_fault.attr,
+ 	&dev_attr_ssc_suspended.attr,
+@@ -556,6 +562,8 @@
+ {
+ 	lockdep_assert_held(&s->controller->state);
+ 	s->sample_epoch++;
++	if (s->description && !strcmp(s->description->datatype, "sar_sensor"))
++		s->controller->sar_ticks = 0;
+ 	if (s->camera_flicker)
+ 		s->camera_flicker->publish(s->camera_flicker, NULL);
+ 	wake_up_all(&s->sample_wait);
+@@ -1024,22 +1032,44 @@
+ }
+ 
+ /*
+- * The fitted on-change detector advertises the standard float event.
+- * Expose only exact binary classes. Do not infer distance or RF policy.
++ * The fitted SX937x has a standard 16-float report in addition to the
++ * advertised SAR API. Its first value and the separate detector's scalar
++ * are raw firmware integers, not distances or binary proximity labels.
+  */
+-static int ssc_sar_detector_value(const struct uke_ssc_event *event, s64 *value)
++static bool ssc_sar_physical(const struct ssc_sensor *s)
++{
++	return s->description->kind == SSC_SAR && s->attributes.physical &&
++	       !s->attributes.stream_type && !strcmp(s->description->datatype, "sar_sensor") &&
++	       !strcmp(s->attributes.name, "semtech_sx937x_0");
++}
++
++static int ssc_sar_standard(struct ssc_sensor *s, const struct uke_ssc_event *event,
++			    s64 *value)
+ {
+ 	struct uke_ssc_sample sample;
++	unsigned int exponent;
++	s64 raw;
+ 	int ret;
+ 
+-	if (event->message != 1025)
++	if (event->message != 1025 || (!s->standard_sar && !ssc_sar_physical(s)))
+ 		return -ENOMSG;
+-	ret = uke_ssc_decode_sample(event->payload, 1, &sample);
++	ret = uke_ssc_decode_sample(event->payload, s->standard_sar ? 1 : 16, &sample);
+ 	if (ret || !sample.status)
+ 		return ret ? ret : -EAGAIN;
+-	if (sample.value[0] != 0 && sample.value[0] != 0x3f800000)
++
++	/* Reject fractional codes before conversion, including subnormals. */
++	exponent = (sample.value[0] >> 23) & 255;
++	if ((sample.value[0] & 0x7fffffff) &&
++	    (exponent < 127 || (exponent < 150 &&
++	     (sample.value[0] & ((1U << (150 - exponent)) - 1)))))
++		return -ERANGE;
++	if (uke_ssc_fixed(sample.value[0], 1, &raw) || raw < INT_MIN || raw > INT_MAX)
+ 		return -ERANGE;
+-	*value = !!sample.value[0];
++	if (!s->standard_sar) {
++		memcpy(s->controller->sar_frame, sample.value, sizeof(sample.value));
++		s->controller->sar_ticks = event->ticks;
++	}
++	*value = raw;
+ 	return 0;
+ }
+ 
+@@ -1054,14 +1084,16 @@
+ 
+ 	if (d->kind >= SSC_STEPS)
+ 		return ssc_feature_event(d->kind, event, value);
+-	if (s->standard_sar)
+-		return ssc_sar_detector_value(event, value);
++	if (s->standard_sar || (d->kind == SSC_SAR && event->message == 1025))
++		return ssc_sar_standard(s, event, value);
+ 	if (d->kind == SSC_PROXIMITY || d->kind == SSC_SAR) {
+ 		if (event->message != (s->attributes.stream_type ? 769 : 1031))
+ 			return -ENOMSG;
+ 		ret = uke_ssc_decode_proximity(event->payload, d->kind == SSC_SAR, &proximity);
+ 		if (ret || !proximity.status)
+ 			return ret ? ret : -EAGAIN;
++		if (d->kind == SSC_SAR && ssc_sar_physical(s))
++			s->controller->sar_ticks = 0;
+ 		value[0] = proximity.near;
+ 		return 0;
+ 	}
+@@ -1123,7 +1155,8 @@
+ 	if (!s->ready)
+ 		return false;
+ 	if (s->description->kind == SSC_PROXIMITY ||
+-	    (s->description->kind == SSC_SAR && !s->standard_sar)) {
++	    (s->description->kind == SSC_SAR && !s->standard_sar &&
++	     !(event->message == 1025 && ssc_sar_physical(s)))) {
+ 		if (event->message != (s->attributes.stream_type ? 769 : 1031))
+ 			return false;
+ 	} else if (s->description->kind < SSC_STEPS && event->message != 1025) {
+@@ -1198,6 +1231,40 @@
+ 	return ret;
+ }
+ 
++/* Preserve all sixteen raw IEEE-754 words without assigning channel units. */
++static ssize_t ssc_sar_frame_show(struct device *dev, struct device_attribute *attr,
++				  char *buf)
++{
++	struct ssc_controller *c = dev_get_drvdata(dev);
++	unsigned long flags;
++	u32 frame[UKE_SSC_VALUES_MAX];
++	u64 ticks = 0, sequence = 0;
++	unsigned int i;
++	ssize_t n;
++
++	spin_lock_irqsave(&c->state, flags);
++	for (i = 0; i < SSC_SENSOR_COUNT; i++) {
++		struct ssc_sensor *s = &c->sensor[i];
++
++		if (!s->ready || !ssc_current(c) || !ssc_sar_physical(s) || s->need_stop ||
++		    !s->stream_active || s->error || !(s->stream_users & SSC_STREAM_FEATURE) ||
++		    !s->ticks || s->ticks != c->sar_ticks)
++			continue;
++		memcpy(frame, c->sar_frame, sizeof(frame));
++		ticks = s->ticks;
++		sequence = s->sample_sequence;
++		break;
++	}
++	spin_unlock_irqrestore(&c->state, flags);
++	if (!ticks)
++		return -ENODATA;
++
++	n = sysfs_emit(buf, "1 %llu %llu", sequence, ticks);
++	for (i = 0; i < ARRAY_SIZE(frame); i++)
++		n += sysfs_emit_at(buf, n, " %08x", frame[i]);
++	return n + sysfs_emit_at(buf, n, "\n");
++}
++
+ static int ssc_read_scale(const struct ssc_description *description, int *val, int *val2)
+ {
+ 	if (description->multiplier == 1)
+--- a/drivers/soc/qcom/uke_sleepmon.c
++++ b/drivers/soc/qcom/uke_sleepmon.c
+@@ -86,7 +86,15 @@
+ 		m->late++;
+ 		goto out;
+ 	}
+-	if (version != m->version || r->result != 1 ||
++	/*
++	 * Uke Global 304 advertises v2 in HELLO but returns zero in the
++	 * DSPPM header for revision 1. Keep the negotiated v2 and exact
++	 * layout checks. A zero header alone does not establish support.
++	 */
++	if ((version != m->version &&
++	     (version || m->version != UKE_SLEEP_VERSION ||
++	      get_unaligned_le32(&r->revision) != 1)) ||
++	    r->result != 1 ||
+ 	    get_unaligned_le32(&r->count) > UKE_SLEEP_CLIENTS) {
+ 		m->bad++;
+ 		m->result = -EPROTO;

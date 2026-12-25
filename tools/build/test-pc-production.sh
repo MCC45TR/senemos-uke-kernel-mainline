@@ -12,6 +12,7 @@ cd "$scratch"
 install -m600 "$settings" pc-production.env
 # shellcheck disable=SC1091
 source ./pc-production.env
+bash "$here/test-pc-package-inputs.sh"
 state=$scratch/.senemos-arm64
 mkdir -m700 "$state" "$state/production"
 echo senemos-private-arm64-v1 >"$state/.owner"
@@ -36,6 +37,7 @@ refuse() {
 )
 run --help >usage
 grep -q -- --check-production usage
+grep -q -- --prepare-source usage
 grep -q -- --test-candidate usage
 digest=$(printf '%064d' 0)
 batch=(--test-candidate "$scratch" "$settings" "$SRPM" "$SRPM_SHA256")
@@ -79,6 +81,9 @@ chmod 755 simulated/df
     invalid=$(printf %064d 0)
     refuse --production "$SRPM" "$invalid"
     grep -Fq 'Need 44 GiB free including reserve' refused
+    export SPACE_GIB=30
+    refuse --prepare-source "$SRPM" "$invalid"
+    grep -Fq "Need 31 GiB free including reserve" refused
     export SPACE_GIB=44
     refuse --production "$SRPM" "$invalid"
     grep -Fq 'Source digest mismatch' refused
@@ -94,6 +99,8 @@ exec 8<"$state"
 flock -n 8
 refuse "${batch[@]}" "$digest"
 grep -Fq 'Build in progress' refused
+refuse --prepare-source
+grep -Fq "Build in progress" refused
 refuse --production
 grep -Fq 'Build in progress' refused
 mkdir -m700 "$state/full.abcdefgh"
@@ -108,6 +115,11 @@ run --status >status
 grep -Fxq 'Active operation: --test-candidate' status
 grep -Fxq "Active source SHA-256 (requested): $digest" status
 grep -Fxq "Default source SHA-256: $SRPM_SHA256" status
+printf "%s %s\n" --prepare-source "$digest" >"$record"
+run --status >status
+grep -Fxq "Active operation: --prepare-source" status
+SENEMOS_PREP_CACHE=0 run --status >status
+grep -Fxq "Production prep cache: disabled" status
 printf '%s %s\n' --production invalid >"$record"
 run --status >status
 if grep -q '^Active source' status;then exit 1;fi

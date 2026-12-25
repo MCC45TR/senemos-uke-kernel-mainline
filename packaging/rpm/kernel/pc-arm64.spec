@@ -3,12 +3,12 @@
 %global debug_package %{nil}
 %global __os_install_post %{nil}
 %global _build_id_links none
-%global _binary_payload w5T4.zstdio
+%global _binary_payload w5T%{?uke_rpm_jobs}%{!?uke_rpm_jobs:4}.zstdio
 %global family senemos-uke-linux-kernel-mainline-unstable-local
 %global abi %{version}-uke-local
 %global dest %{_prefix}/lib/senemos/development/%{abi}
 Name: %{family}-core
-Version: 7.3.8
+Version: 7.3.9
 Release: %{local_revision}%{?dist}
 Summary: ARM64 Senemos Uke development kernel and symbols
 License: GPL-2.0-only
@@ -74,5 +74,8 @@ test -s modules.builtin.modinfo
 %{dest}/modules.builtin.modinfo
 
 %changelog
+* Wed Dec 16 2026 Senemos Uke contributors - 7.3.9-1
+- Build local development packages for Linux 7.3.9.
+
 * Sat Dec 12 2026 Senemos Uke contributors - 7.3.8-0.local
 - Package isolated AArch64 development images and signed kernel modules.

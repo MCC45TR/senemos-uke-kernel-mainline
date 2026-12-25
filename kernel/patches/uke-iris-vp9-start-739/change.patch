@@ -1,0 +1,104 @@
+--- a/drivers/media/platform/qcom/iris/iris_instance.h
++++ b/drivers/media/platform/qcom/iris/iris_instance.h
+@@ -82,6 +82,8 @@
+  * @enc_scale_height: scale height for encoder instance
+  * @hfi_layer_type: hierarchical coding layer type
+  * @hfi_layer_count: hierarchical coding layer count
++ * @vp9_header: first VP9 source change for an early Uke CAPTURE allocation
++ * @vp9_header_pending: allow only one wait per coded input stream
+  */
+ 
+ struct iris_inst {
+@@ -135,6 +137,8 @@
+ 	u32				hfi_layer_type;
+ 	u32				hfi_layer_count;
+ 	bool				slice_mb_configured;
++	struct completion		vp9_header;
++	bool				vp9_header_pending;
+ };
+ 
+ #endif
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -102,6 +102,32 @@
+ 	return 0;
+ }
+ 
++/*
++ * A client that knows the coded size may allocate CAPTURE immediately
++ * after queuing a VP9 keyframe. Let the initial source change finish
++ * before sizing buffers or starting the second port. Otherwise firmware
++ * sees a running CAPTURE queue and reports a dynamic resolution change.
++ * The queue mutex serializes STREAMOFF. Drop the instance mutex for the
++ * IRQ thread. A partial header must still allow more input to be queued.
++ */
++static void iris_wait_vp9_header(struct iris_inst *inst, struct vb2_queue *q,
++				 unsigned int num_planes)
++{
++	if (inst->domain != DECODER || !inst->vp9_header_pending ||
++	    !V4L2_TYPE_IS_CAPTURE(q->type) || num_planes ||
++	    inst->state != IRIS_INST_INPUT_STREAMING ||
++	    inst->sub_state & ~IRIS_INST_SUB_LOAD_RESOURCES ||
++	    inst->fmt_dst->fmt.pix_mp.pixelformat != V4L2_PIX_FMT_NV12 ||
++	    !v4l2_m2m_num_src_bufs_ready(inst->m2m_ctx))
++		return;
++
++	lockdep_assert_held(&inst->ctx_q_lock);
++	mutex_unlock(&inst->lock);
++	wait_for_completion_timeout(&inst->vp9_header, DIV_ROUND_UP(HZ, DEFAULT_FPS));
++	mutex_lock(&inst->lock);
++	inst->vp9_header_pending = false;
++}
++
+ int iris_vb2_queue_setup(struct vb2_queue *q,
+ 			 unsigned int *num_buffers, unsigned int *num_planes,
+ 			 unsigned int sizes[], struct device *alloc_devs[])
+@@ -114,6 +140,7 @@
+ 	inst = vb2_get_drv_priv(q);
+ 
+ 	mutex_lock(&inst->lock);
++	iris_wait_vp9_header(inst, q, *num_planes);
+ 	if (inst->state == IRIS_INST_ERROR) {
+ 		ret = -EBUSY;
+ 		goto unlock;
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -23,6 +23,7 @@
+ 	const struct platform_inst_caps *caps = core->iris_platform_data->inst_caps;
+ 	struct v4l2_format *f;
+ 
++	init_completion(&inst->vp9_header);
+ 	inst->fmt_src = kzalloc_obj(*inst->fmt_src);
+ 	inst->fmt_dst = kzalloc_obj(*inst->fmt_dst);
+ 
+@@ -348,6 +349,11 @@
+ 	if (!vb2_is_streaming(src_q))
+ 		return;
+ 
++	if (inst->vp9_header_pending && (inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)) {
++		inst->vp9_header_pending = false;
++		complete_all(&inst->vp9_header);
++	}
++
+ 	event.type = V4L2_EVENT_SOURCE_CHANGE;
+ 	event.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION;
+ 	v4l2_event_queue_fh(&inst->fh, &event);
+@@ -380,6 +386,10 @@
+ 		return ret;
+ 
+ 	inst->frame_counter = 0;
++	inst->vp9_header_pending = inst->core->iris_platform_data == &sm7675_data &&
++				   inst->codec == V4L2_PIX_FMT_VP9;
++	if (inst->vp9_header_pending)
++		reinit_completion(&inst->vp9_header);
+ 
+ 	return iris_process_streamon_input(inst);
+ }
+@@ -389,6 +399,7 @@
+ 	const struct iris_hfi_session_ops *hfi_ops = inst->hfi_session_ops;
+ 	int ret;
+ 
++	inst->vp9_header_pending = false;
+ 	ret = hfi_ops->session_set_config_params(inst, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+ 	if (ret)
+ 		return ret;

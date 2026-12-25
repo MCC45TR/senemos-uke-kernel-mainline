@@ -1,0 +1,90 @@
+--- a/drivers/iio/common/uke-ssc/uke-ssc-iio.c
++++ b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
+@@ -187,6 +187,7 @@
+ 	bool waveform_buffer;
+ 	struct uke_ssc_suid suid;
+ 	struct uke_ssc_attributes attributes;
++	bool standard_sar;
+ 	struct iio_mount_matrix mount_matrix;
+ 	bool has_mount_matrix;
+ 	struct completion metadata_done;
+@@ -1022,6 +1023,26 @@
+ 	return 0;
+ }
+ 
++/*
++ * The fitted on-change detector advertises the standard float event.
++ * Expose only exact binary classes. Do not infer distance or RF policy.
++ */
++static int ssc_sar_detector_value(const struct uke_ssc_event *event, s64 *value)
++{
++	struct uke_ssc_sample sample;
++	int ret;
++
++	if (event->message != 1025)
++		return -ENOMSG;
++	ret = uke_ssc_decode_sample(event->payload, 1, &sample);
++	if (ret || !sample.status)
++		return ret ? ret : -EAGAIN;
++	if (sample.value[0] != 0 && sample.value[0] != 0x3f800000)
++		return -ERANGE;
++	*value = !!sample.value[0];
++	return 0;
++}
++
+ static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *event,
+ 			     s64 value[SSC_SAMPLE_MAX])
+ {
+@@ -1033,6 +1054,8 @@
+ 
+ 	if (d->kind >= SSC_STEPS)
+ 		return ssc_feature_event(d->kind, event, value);
++	if (s->standard_sar)
++		return ssc_sar_detector_value(event, value);
+ 	if (d->kind == SSC_PROXIMITY || d->kind == SSC_SAR) {
+ 		if (event->message != (s->attributes.stream_type ? 769 : 1031))
+ 			return -ENOMSG;
+@@ -1099,7 +1122,8 @@
+ 
+ 	if (!s->ready)
+ 		return false;
+-	if (s->description->kind == SSC_PROXIMITY || s->description->kind == SSC_SAR) {
++	if (s->description->kind == SSC_PROXIMITY ||
++	    (s->description->kind == SSC_SAR && !s->standard_sar)) {
+ 		if (event->message != (s->attributes.stream_type ? 769 : 1031))
+ 			return false;
+ 	} else if (s->description->kind < SSC_STEPS && event->message != 1025) {
+@@ -1157,6 +1181,23 @@
+ 	       (description->kind != SSC_COLOR_TEMPERATURE || attributes->stream_type == 1);
+ }
+ 
++static int ssc_sensor_attributes(struct ssc_sensor *s, struct uke_ssc_view wire,
++				 struct uke_ssc_attributes *out)
++{
++	const struct ssc_description *d = s->description;
++	int ret;
++
++	s->standard_sar = false;
++	ret = uke_ssc_decode_attributes(wire, d->datatype, d->api, out);
++	if (ret != -ENOMSG || d->kind != SSC_SAR || strcmp(d->datatype, "sar_algo"))
++		return ret;
++
++	ret = uke_ssc_decode_attributes(wire, d->datatype, "sns_std_sensor.proto", out);
++	if (!ret && ssc_attributes_usable(d, out))
++		s->standard_sar = true;
++	return ret;
++}
++
+ static int ssc_read_scale(const struct ssc_description *description, int *val, int *val2)
+ {
+ 	if (description->multiplier == 1)
+@@ -1340,8 +1381,7 @@
+ 			if (event->message == 128) {
+ 				if (i == SSC_FRONT_LIGHT || i == SSC_REAR_LIGHT)
+ 					ssc_dual_reset_locked(c, -EAGAIN);
+-				ret = uke_ssc_decode_attributes(event->payload, s->description->datatype,
+-							 s->description->api, &attributes);
++				ret = ssc_sensor_attributes(s, event->payload, &attributes);
+ 				s->ready = false;
+ 				s->error = ret ? ret : -ENODEV;
+ 				if (!ret) {

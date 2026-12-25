@@ -1,0 +1,106 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Run only from the shutdown ramdisk, after the old root is fully detached.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin LC_ALL=C
+umask 077
+ulimit -c 0
+
+verify_ext4() {
+    [[ $(blkid -p -s TYPE -o value "$1") == ext4 ]]
+    [[ $(blkid -p -s LABEL -o value "$1") == UKE_LINUX ]]
+    [[ $(blkid -p -s UUID -o value "$1") == "$fsid" ]]
+    e2fsck -fn "$1"
+}
+
+offline_only() {
+    local node=${1##*/} dev holders
+    dev=$(<"/sys/class/block/$node/dev")
+    [[ $(blockdev --getro "$1") == 0 && $(blockdev --getss "$1") == 4096 ]]
+    awk -v d="$dev" '$3 == d {exit 1}' /proc/self/mountinfo
+    holders=$(ls -A "/sys/class/block/$node/holders")
+    [[ -z $holders ]]
+    [[ $(wc -l </proc/swaps) == 1 ]]
+}
+
+encrypt_root() {
+    local size blocks uuid
+    "$helper" probe "$disk" "$fsid"
+    verify_ext4 "$disk"
+    size=$(blockdev --getsize64 "$disk")
+    [[ $size -gt $((96*1024*1024)) && $((size % 4096)) == 0 ]]
+    [[ $(dumpe2fs -h "$disk" | awk '/^Block size:/ {print $3}') == 4096 ]]
+    blocks=$((size/4096-8192))
+    # Leave 32 MiB outside the filesystem for cryptsetup's data shift.
+    resize2fs "$disk" "$blocks"
+    verify_ext4 "$disk"
+    [[ $(dumpe2fs -h "$disk" | awk '/^Block count:/ {print $3}') == "$blocks" ]]
+    offline_only "$disk"
+    cryptsetup reencrypt --encrypt --type luks2 --batch-mode --reduce-device-size 32M \
+        --cipher aes-xts-plain64 --key-size 512 --sector-size 4096 --pbkdf argon2id \
+        --pbkdf-memory 262144 --pbkdf-force-iterations 4 --pbkdf-parallel 2 \
+        --key-file "$key" "$disk"
+    uuid=$(cryptsetup luksUUID "$disk")
+    cryptsetup open --test-passphrase --key-slot 0 --key-file "$key" "$disk"
+    "$helper" enroll-passphrase "$disk" "$uuid" <"$key"
+    "$helper" check "$disk" "$uuid"
+    "$helper" open "$disk" "$uuid"
+    verify_ext4 /dev/mapper/uke-root
+    resize2fs /dev/mapper/uke-root
+    verify_ext4 /dev/mapper/uke-root
+    cryptsetup close uke-root
+}
+
+decrypt_root() {
+    local uuid header
+    uuid=$(cryptsetup luksUUID "$disk")
+    [[ $uuid == "$luksid" ]]
+    "$helper" check "$disk" "$uuid"
+    cryptsetup open --test-passphrase --key-slot 0 --key-file "$key" "$disk"
+    "$helper" open "$disk" "$uuid"
+    verify_ext4 /dev/mapper/uke-root
+    cryptsetup close uke-root
+    offline_only "$disk"
+    # cryptsetup exports the header here before shifting data. Keep it for
+    # interruption recovery. Never put the header on the migrating volume.
+    header="$recovery/$uuid.luks2"
+    [[ ! -e $header && ! -L $header ]]
+    cryptsetup reencrypt --decrypt --header "$header" --batch-mode --key-slot 0 \
+        --key-file "$key" "$disk"
+    sync
+    verify_ext4 "$disk"
+    resize2fs "$disk"
+    verify_ext4 "$disk"
+}
+
+[[ $# == 0 && $EUID == 0 && $PPID == 1 && ! -d /oldroot/etc ]]
+[[ $(stat -f -c %T /) == tmpfs && -c /dev/uke-hwkm-luks ]]
+source /root-policy
+read -r action part partuuid fsid luksid backup < /private/request
+key=/private/recovery
+helper=/usr/bin/uke-hwkm-luks
+[[ -s $key && $(stat -c %u:%a "$key") == 0:600 ]]
+select_root
+[[ $partition == "$part" && $(blkid -p -s PART_ENTRY_UUID -o value "$disk") == "$partuuid" ]]
+power_ready
+case "$action" in
+    encrypt)
+        offline_only "$disk"
+        encrypt_root ;;
+    decrypt)
+        select_backup
+        [[ $backup == "$backup_id" ]]
+        recovery=/recovery
+        mount -t ext4 -o nodev,nosuid,noexec,sync "$external" "$recovery"
+        [[ $(df -Pk "$recovery" | awk 'NR==2 {print $4}') -ge 131072 ]]
+        if [[ -e /dev/mapper/uke-root ]]; then
+            verify_mapping
+            cryptsetup close uke-root
+        fi
+        offline_only "$disk"
+        decrypt_root
+        umount "$recovery" ;;
+    *) exit 1 ;;
+esac
+sync
+echo UKE_ROOT_CONVERSION_VERIFIED

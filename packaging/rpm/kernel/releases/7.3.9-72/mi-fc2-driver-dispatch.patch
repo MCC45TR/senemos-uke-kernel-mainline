@@ -1,0 +1,430 @@
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index 1296d5f..387101b 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -5665,13 +5665,14 @@ static int qcom_battmgr_uke_match_supplier(struct device *dev, const void *data)
+  * PDO2 only admits discovery. The verifier still needs a fresh Xiaomi
+  * identity, UVDM connect state and a genuine response on this attachment.
+  */
+-static int qcom_battmgr_uke_mifc_preflight(struct qcom_battmgr *battmgr)
++static int qcom_battmgr_uke_mifc_preflight(struct qcom_battmgr *battmgr,
++					   struct uke_mifc_attachment *attachment)
+ {
+ 	struct qcom_battmgr_uke_transaction *tx = &battmgr->transaction;
+ 	struct qcom_battmgr_uke_observation obs;
+ 	struct qcom_battmgr_uke_protection protection;
+ 	unsigned long flags;
+-	u32 online, type, state, pdo2, fault;
++	u32 online, type, state, pdo2, fault, phase, svid, id;
+ 	int ret;
+ 
+ 	lockdep_assert_held(&battmgr->lock);
+@@ -5695,6 +5696,26 @@ static int qcom_battmgr_uke_mifc_preflight(struct qcom_battmgr *battmgr)
+ 	ret = qcom_battmgr_uke_mifc_initial_status(battmgr, &obs);
+ 	if (ret)
+ 		return ret;
++
++	if (attachment) {
++		ret = qcom_battmgr_uke_status_read(battmgr, &obs, UKE_INPUT_SUSPEND_GET,
++						  UKE_XM_UVDM_STATE, &phase);
++		if (ret)
++			return ret;
++		if (phase != UKE_XM_UVDM_CONNECT)
++			return phase ? -EACCES : -EAGAIN;
++		ret = qcom_battmgr_uke_status_read(battmgr, &obs, UKE_INPUT_SUSPEND_GET,
++						  UKE_XM_ADAPTER_SVID, &svid);
++		if (ret)
++			return ret;
++		if (svid != UKE_XM_MIFC_SVID)
++			return svid ? -EACCES : -EAGAIN;
++		ret = qcom_battmgr_uke_status_read(battmgr, &obs, UKE_INPUT_SUSPEND_GET,
++						  UKE_XM_ADAPTER_ID, &id);
++		if (ret || !id)
++			return ret ?: -EAGAIN;
++	}
++
+ 	ret = qcom_battmgr_uke_protection_read(battmgr, &protection);
+ 	if (ret || protection.moisture)
+ 		return ret ?: -EACCES;
+@@ -5712,11 +5733,17 @@ static int qcom_battmgr_uke_mifc_preflight(struct qcom_battmgr *battmgr)
+ 	if (!ret && (tx->mifc_uncertain || battmgr->protection.wet_latched ||
+ 		     battmgr->protection.faults || battmgr->protection.inhibit_uncertain))
+ 		ret = -EACCES;
++	if (!ret && attachment) {
++		attachment->instance = obs.instance;
++		attachment->firmware = obs.firmware;
++		attachment->source = obs.source;
++	}
+ 	spin_unlock_irqrestore(&tx->lock, flags);
+ 	return ret;
+ }
+ 
+-int qcom_battmgr_uke_mifc_ready(struct device *pmic)
++int qcom_battmgr_uke_mifc_ready(struct device *pmic,
++			      struct uke_mifc_attachment *attachment)
+ {
+ 	struct qcom_battmgr *battmgr;
+ 	struct device *supplier;
+@@ -5735,7 +5762,7 @@ int qcom_battmgr_uke_mifc_ready(struct device *pmic)
+ 		battmgr = dev_get_drvdata(supplier);
+ 		if (supplier->driver == &qcom_battmgr_driver.driver && battmgr &&
+ 		    battmgr->variant == QCOM_BATTMGR_UKE && mutex_trylock(&battmgr->lock)) {
+-			ret = qcom_battmgr_uke_mifc_preflight(battmgr);
++			ret = qcom_battmgr_uke_mifc_preflight(battmgr, attachment);
+ 			mutex_unlock(&battmgr->lock);
+ 		}
+ 		device_unlock(supplier);
+diff --git a/drivers/usb/typec/ucsi/ucsi.c b/drivers/usb/typec/ucsi/ucsi.c
+index eb07474..48ec887 100644
+--- a/drivers/usb/typec/ucsi/ucsi.c
++++ b/drivers/usb/typec/ucsi/ucsi.c
+@@ -13,6 +13,7 @@
+ #include <linux/delay.h>
+ #include <linux/notifier.h>
+ #include <linux/of.h>
++#include <linux/sched.h>
+ #include <linux/slab.h>
+ #include <linux/timekeeping.h>
+ #include <linux/usb/typec_dp.h>
+@@ -313,7 +314,7 @@ static int ucsi_uke_mifc_host(struct ucsi_connector *con)
+ 	    test_bit(EVENT_PENDING, &ucsi->flags))
+ 		return -EBUSY;
+ 
+-	ret = ucsi->ops->mifc_ready(con);
++	ret = ucsi->ops->mifc_ready(con, NULL);
+ 	if (ret)
+ 		return ret == -EAGAIN ? -EBUSY : 0;
+ 
+@@ -336,6 +337,88 @@ static int ucsi_uke_mifc_host(struct ucsi_connector *con)
+ 	return 0;
+ }
+ 
++static bool uke_mifc_dispatch = IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_MIFC_BROKER);
++#if IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_MIFC_BROKER)
++module_param(uke_mifc_dispatch, bool_enable_only, 0444);
++#endif
++
++static bool ucsi_uke_mifc_verify(struct ucsi_connector *con)
++{
++	return uke_mifc_dispatch && (con->ucsi->quirks & UCSI_UKE_MIPPS) &&
++	       con->num == 1 && con->partner && con->ucsi->ops->mifc_ready &&
++	       UCSI_CONSTAT(con, CONNECTED) && UCSI_CONSTAT(con, PWR_DIR) == TYPEC_SINK &&
++	       typec_get_data_role(con->port) == TYPEC_HOST &&
++	       !con->partner_altmode[0];
++}
++
++static int ucsi_uke_mifc_verify_ready(struct ucsi_connector *con,
++				     struct uke_mifc_attachment *attachment)
++{
++	struct ucsi *ucsi = con->ucsi;
++	int ret;
++
++	if (!ucsi_uke_mifc_verify(con) || !ucsi->ops->contract_online(ucsi))
++		return -ENOLINK;
++	if (!con->contract_status_ns ||
++	    !(READ_ONCE(ucsi->ntfy) & UCSI_ENABLE_NTFY_CONNECTOR_CHANGE) ||
++	    UCSI_CONSTAT(con, PWR_OPMODE) != UCSI_CONSTAT_PWR_OPMODE_PD ||
++	    test_bit(EVENT_PENDING, &ucsi->flags))
++		return -EBUSY;
++
++	ret = ucsi->ops->mifc_ready(con, attachment);
++	if (ret)
++		return ret == -EAGAIN ? -EBUSY : ret;
++
++	if (test_bit(EVENT_PENDING, &ucsi->flags) || !ucsi->ops->contract_online(ucsi))
++		return -EBUSY;
++	return 0;
++}
++
++/*
++ * Publish a request only after both providers agree on the attachment.
++ * No executable is started in the kernel security domain. The attributes
++ * disappear synchronously before the connector can reuse the snapshot.
++ */
++static const struct class uke_mifc_class = {
++	.name = "uke_mifc",
++};
++
++static ssize_t scope_show(struct device *dev, struct device_attribute *attr,
++			  char *buf)
++{
++	const struct uke_mifc_attachment *a = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%llu %u %u\n", a->instance, a->firmware, a->source);
++}
++static DEVICE_ATTR_ADMIN_RO(scope);
++
++static struct attribute *uke_mifc_attrs[] = {
++	&dev_attr_scope.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(uke_mifc);
++
++static void ucsi_uke_mifc_publish(struct ucsi_connector *con,
++				  const struct uke_mifc_attachment *attachment)
++{
++	struct device *request;
++
++	lockdep_assert_held(&con->lock);
++	if (con->uke_mifc_request)
++		return;
++
++	con->uke_mifc_scope = *attachment;
++	request = device_create_with_groups(&uke_mifc_class, con->ucsi->dev, 0,
++					    &con->uke_mifc_scope, uke_mifc_groups,
++					    "request");
++	if (IS_ERR(request)) {
++		dev_warn_ratelimited(con->ucsi->dev, "MI FC2 request failed: %ld\n",
++				     PTR_ERR(request));
++		return;
++	}
++	con->uke_mifc_request = request;
++}
++
+ struct ucsi_work {
+ 	u64 uke_partner_generation;
+ 	struct delayed_work work;
+@@ -344,17 +427,19 @@ struct ucsi_work {
+ 	unsigned int count;
+ 	struct ucsi_connector *con;
+ 	int (*cb)(struct ucsi_connector *);
++	bool verify_mifc;
+ };
+ 
+ static void ucsi_poll_worker(struct work_struct *work)
+ {
+ 	struct ucsi_work *uwork = container_of(work, struct ucsi_work, work.work);
+ 	struct ucsi_connector *con = uwork->con;
++	struct uke_mifc_attachment attachment = {};
+ 	int ret;
+ 
+ 	mutex_lock(&con->lock);
+ 
+-	if (!con->partner || (uwork->cb == ucsi_uke_mifc_host &&
++	if (!con->partner || ((uwork->verify_mifc || uwork->cb == ucsi_uke_mifc_host) &&
+ 			      uwork->uke_partner_generation != con->uke_partner_generation)) {
+ 		list_del(&uwork->node);
+ 		mutex_unlock(&con->lock);
+@@ -362,7 +447,13 @@ static void ucsi_poll_worker(struct work_struct *work)
+ 		return;
+ 	}
+ 
+-	ret = uwork->cb(con);
++	if (uwork->verify_mifc) {
++		ret = ucsi_uke_mifc_verify_ready(con, &attachment);
++		if (!ret && attachment.instance && attachment.firmware && attachment.source)
++			ucsi_uke_mifc_publish(con, &attachment);
++	} else {
++		ret = uwork->cb(con);
++	}
+ 
+ 	if (uwork->count-- && (ret == -EBUSY || ret == -ETIMEDOUT)) {
+ 		queue_delayed_work(con->wq, &uwork->work, uwork->delay);
+@@ -392,6 +483,7 @@ static int ucsi_partner_task(struct ucsi_connector *con,
+ 	uwork->delay = delay;
+ 	uwork->con = con;
+ 	uwork->cb = cb;
++	uwork->verify_mifc = !cb;
+ 	uwork->uke_partner_generation = con->uke_partner_generation;
+ 
+ 	list_add_tail(&uwork->node, &con->partner_tasks);
+@@ -1380,6 +1472,36 @@ static void ucsi_pwr_opmode_change(struct ucsi_connector *con)
+ 	}
+ }
+ 
++static void ucsi_uke_mifc_schedule(struct ucsi_connector *con)
++{
++	if (!uke_mifc_dispatch || !(con->ucsi->quirks & UCSI_UKE_MIPPS) ||
++	    con->num != 1 || !con->partner || !con->ucsi->ops->mifc_ready ||
++	    !UCSI_CONSTAT(con, CONNECTED) || UCSI_CONSTAT(con, PWR_DIR) != TYPEC_SINK)
++		return;
++
++	if (typec_get_data_role(con->port) == TYPEC_DEVICE) {
++		/* Initial connect may predate a stable PD contract and role. */
++		if (UCSI_CONSTAT(con, PWR_OPMODE) == UCSI_CONSTAT_PWR_OPMODE_PD &&
++		    !con->uke_mifc_host_queued &&
++		    (UCSI_CONSTAT(con, PARTNER_FLAGS) || con->partner_altmode[0]))
++			dev_dbg(con->ucsi->dev,
++				"MI FC2: data path reserved, flags=%#x altmode=%d\n",
++				(unsigned int)UCSI_CONSTAT(con, PARTNER_FLAGS),
++				!!con->partner_altmode[0]);
++		if (!con->uke_mifc_host_queued && con->contract_status_ns &&
++		    UCSI_CONSTAT(con, PWR_OPMODE) == UCSI_CONSTAT_PWR_OPMODE_PD &&
++		    UCSI_CONSTAT(con, PARTNER_TYPE) == UCSI_CONSTAT_PARTNER_TYPE_DFP &&
++		    !UCSI_CONSTAT(con, PARTNER_FLAGS) && !con->partner_altmode[0] &&
++		    !ucsi_partner_task(con, ucsi_uke_mifc_host, 5, msecs_to_jiffies(500)))
++			con->uke_mifc_host_queued = true;
++		return;
++	}
++
++	if (!con->uke_mifc_task_queued && ucsi_uke_mifc_verify(con) &&
++	    !ucsi_partner_task(con, NULL, 5, msecs_to_jiffies(500)))
++		con->uke_mifc_task_queued = true;
++}
++
+ static int ucsi_register_partner(struct ucsi_connector *con)
+ {
+ 	u8 pwr_opmode = UCSI_CONSTAT(con, PWR_OPMODE);
+@@ -1424,12 +1546,9 @@ static int ucsi_register_partner(struct ucsi_connector *con)
+ 
+ 	con->partner = partner;
+ 	con->uke_partner_generation++;
+-	if ((con->ucsi->quirks & UCSI_UKE_MIPPS) && con->num == 1 &&
+-	    IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_MIFC_BROKER) &&
+-	    UCSI_CONSTAT(con, PWR_DIR) == TYPEC_SINK &&
+-	    !UCSI_CONSTAT(con, PARTNER_FLAGS) &&
+-	    UCSI_CONSTAT(con, PARTNER_TYPE) == UCSI_CONSTAT_PARTNER_TYPE_DFP)
+-		ucsi_partner_task(con, ucsi_uke_mifc_host, 5, msecs_to_jiffies(500));
++	con->uke_mifc_host_queued = false;
++	con->uke_mifc_task_queued = false;
++	ucsi_uke_mifc_schedule(con);
+ 
+ 	if (con->ucsi->version >= UCSI_VERSION_3_0 &&
+ 	    UCSI_CONSTAT(con, PARTNER_FLAG_USB4_GEN4))
+@@ -1443,6 +1562,11 @@ static int ucsi_register_partner(struct ucsi_connector *con)
+ 
+ static void ucsi_unregister_partner(struct ucsi_connector *con)
+ {
++	if (con->uke_mifc_request) {
++		device_unregister(con->uke_mifc_request);
++		con->uke_mifc_request = NULL;
++	}
++
+ 	con->contract_pdos_ns = 0;
+ 	if (!con->partner)
+ 		return;
+@@ -1512,6 +1636,8 @@ static void ucsi_partner_change(struct ucsi_connector *con)
+ 	if (ret)
+ 		dev_err(con->ucsi->dev, "con:%d: failed to set usb role:%d\n",
+ 			con->num, u_role);
++	else
++		ucsi_uke_mifc_schedule(con);
+ }
+ 
+ static int ucsi_check_connection(struct ucsi_connector *con)
+@@ -1527,6 +1653,7 @@ static int ucsi_check_connection(struct ucsi_connector *con)
+ 
+ 	if (UCSI_CONSTAT(con, CONNECTED)) {
+ 		if (prev_state) {
++			ucsi_uke_mifc_schedule(con);
+ 			/* Pair the new status with PDOs after the existing recheck. */
+ 			if (con->uke_pd_contract_enabled && con->partner &&
+ 			    con->contract_status_ns &&
+@@ -1673,6 +1800,8 @@ static void ucsi_handle_connector_change(struct work_struct *work)
+ 			complete(&con->complete);
+ 	}
+ 
++	ucsi_uke_mifc_schedule(con);
++
+ 	if (change & UCSI_CONSTAT_CAM_CHANGE)
+ 		ucsi_partner_task(con, ucsi_check_altmodes, 1, HZ);
+ 
+@@ -2576,6 +2705,10 @@ EXPORT_SYMBOL_GPL(ucsi_unregister);
+ 
+ static int __init ucsi_module_init(void)
+ {
++	if (uke_mifc_dispatch && class_register(&uke_mifc_class)) {
++		pr_warn("UCSI: MI FC2 requests unavailable\n");
++		uke_mifc_dispatch = false;
++	}
+ 	ucsi_debugfs_init();
+ 	return 0;
+ }
+@@ -2584,6 +2717,8 @@ module_init(ucsi_module_init);
+ static void __exit ucsi_module_exit(void)
+ {
+ 	ucsi_debugfs_exit();
++	if (uke_mifc_dispatch)
++		class_unregister(&uke_mifc_class);
+ }
+ module_exit(ucsi_module_exit);
+ 
+diff --git a/drivers/usb/typec/ucsi/ucsi.h b/drivers/usb/typec/ucsi/ucsi.h
+index 09aee4f..806f7ef 100644
+--- a/drivers/usb/typec/ucsi/ucsi.h
++++ b/drivers/usb/typec/ucsi/ucsi.h
+@@ -8,6 +8,7 @@
+ #include <linux/completion.h>
+ #include <linux/device.h>
+ #include <linux/power_supply.h>
++#include <linux/power/uke-typec.h>
+ #include <linux/types.h>
+ #include <linux/usb/typec.h>
+ #include <linux/usb/pd.h>
+@@ -73,7 +74,9 @@ struct dentry;
+  * @connector_status: Updates connector status, called holding connector lock
+  * @add_partner_altmodes: Start mode selection
+  * @remove_partner_altmodes: Clean mode selection
+- * @mifc_ready: Check Uke PD sink and pack before requesting the data host role
++ * @mifc_ready: Check Uke PD sink and pack for the data role request. With a
++ *              non-NULL attachment, also require a live Xiaomi peer and return
++ *              the firmware and source generations for verifier dispatch.
+  * @contract_online: Reports cached transport readiness without sending a command
+  *
+  * Read and write routines for UCSI interface. @sync_write must wait for the
+@@ -96,7 +99,7 @@ struct ucsi_operations {
+ 	void (*connector_status)(struct ucsi_connector *con);
+ 	void (*add_partner_altmodes)(struct ucsi_connector *con);
+ 	void (*remove_partner_altmodes)(struct ucsi_connector *con);
+-	int (*mifc_ready)(struct ucsi_connector *con);
++	int (*mifc_ready)(struct ucsi_connector *con, struct uke_mifc_attachment *attachment);
+ 	bool (*contract_online)(struct ucsi *ucsi);
+ };
+ 
+@@ -572,6 +575,10 @@ struct ucsi_connector {
+ 	bool contract_pdos_observed;
+ 	bool uke_attach_known, uke_attached;
+ 	u64 uke_partner_generation;
++	bool uke_mifc_task_queued;
++	bool uke_mifc_host_queued;
++	struct device *uke_mifc_request;
++	struct uke_mifc_attachment uke_mifc_scope;
+ 
+ 	u32 peak_current;
+ 	u32 avg_current;
+diff --git a/drivers/usb/typec/ucsi/ucsi_glink.c b/drivers/usb/typec/ucsi/ucsi_glink.c
+index 341731b..d0399cf 100644
+--- a/drivers/usb/typec/ucsi/ucsi_glink.c
++++ b/drivers/usb/typec/ucsi/ucsi_glink.c
+@@ -359,12 +359,13 @@ static bool pmic_glink_ucsi_contract_online(struct ucsi *__ucsi)
+ 	return online;
+ }
+ 
+-static int pmic_glink_ucsi_mifc_ready(struct ucsi_connector *con)
++static int pmic_glink_ucsi_mifc_ready(struct ucsi_connector *con,
++				      struct uke_mifc_attachment *attachment)
+ {
+ 	if (con->num != 1)
+ 		return -EOPNOTSUPP;
+ 
+-	return qcom_battmgr_uke_mifc_ready(con->ucsi->dev->parent);
++	return qcom_battmgr_uke_mifc_ready(con->ucsi->dev->parent, attachment);
+ }
+ 
+ static const struct ucsi_operations pmic_glink_ucsi_ops = {
+diff --git a/include/linux/power/uke-typec.h b/include/linux/power/uke-typec.h
+index 16ec3e3..421f787 100644
+--- a/include/linux/power/uke-typec.h
++++ b/include/linux/power/uke-typec.h
+@@ -8,11 +8,19 @@
+ 
+ struct device;
+ 
++struct uke_mifc_attachment {
++	u64 instance;
++	u32 firmware;
++	u32 source;
++};
++
+ #if IS_REACHABLE(CONFIG_BATTERY_QCOM_BATTMGR) && \
+ 	IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_MIFC_BROKER)
+-int qcom_battmgr_uke_mifc_ready(struct device *pmic);
++int qcom_battmgr_uke_mifc_ready(struct device *pmic,
++			      struct uke_mifc_attachment *attachment);
+ #else
+-static inline int qcom_battmgr_uke_mifc_ready(struct device *pmic)
++static inline int qcom_battmgr_uke_mifc_ready(struct device *pmic,
++					     struct uke_mifc_attachment *attachment)
+ {
+ 	return -EOPNOTSUPP;
+ }

@@ -50,6 +50,8 @@ chown -hR 1000:1000 "$work/builddir"
 trap 'chown -hR 0:0 "$work/builddir"' EXIT
 # Clear all host compiler and shell settings. rpmbuild performs its own dependency checks.
 env -i HOME=/builddir/home USER=builder LOGNAME=builder LANG=C.UTF-8 LC_ALL=C.UTF-8 \
-    MAKEFLAGS=SHELL=/opt/pc/bin/bash PATH=/opt/pc/bin:/usr/bin:/usr/sbin TZ=UTC \
+    RUST_LIB_SRC=/usr/lib/rustlib/src/rust/library \
+    MAKEFLAGS='SHELL=/opt/pc/bin/bash RUSTC=pc-kbuild-rustc HOSTRUSTC=pc-kbuild-rustc BINDGEN=pc-bindgen HOSTCC=pc-host-clang' \
+    PATH=/opt/pc/bin:/usr/bin:/usr/sbin TZ=UTC \
     /usr/bin/chroot --userspec=1000:1000 --groups=1000 "$jail" \
     /opt/pc/bin/bash /builddir/build.sh "$jobs"

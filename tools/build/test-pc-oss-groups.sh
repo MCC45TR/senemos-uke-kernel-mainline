@@ -32,6 +32,14 @@ for option in SCSI_UFS_QCOM ATH11K QCOM_FASTRPC USB_DWC3_QCOM SND_SOC_UKE \
     sed "/^CONFIG_$option=/d" "$root/config" >copy/config
     refuse "$(printf '%02d' "$number")" "$option="
 done
+for option in SCSI_UFS_CRYPTO BLK_INLINE_ENCRYPTION QCOM_INLINE_CRYPTO_ENGINE;do
+    sed "/^CONFIG_$option=/d" "$root/config" >copy/config
+    refuse 01 "$option="
+done
+for option in USB_CONFIGFS_F_UVC USB_CONFIGFS_F_UAC2 USB_CONFIGFS_F_HID USB_CONFIGFS_RNDIS;do
+    sed "/^CONFIG_$option=/d" "$root/config" >copy/config
+    refuse 04 "$option="
+done
 sed '/^CONFIG_VIDEO_QCOM_IRIS=/d' "$root/config" >copy/config
 refuse 06 VIDEO_QCOM_IRIS=
 cp "$root/config" copy/config
@@ -42,10 +50,19 @@ while read -r id path;do
     refuse "$id" "$work/$file"
     mv withheld "$file"
 done <<'CASES'
+01 drivers/soc/qcom/qcom_ice
 01 drivers/md/dm-default-key
 01 drivers/md/dm-snapshot
 04 drivers/usb/dwc3/dwc3
 04 drivers/usb/gadget/function/usb_f_midi
+04 drivers/usb/gadget/libcomposite
+04 drivers/media/common/uvc
+04 drivers/usb/gadget/function/u_audio
+04 drivers/usb/gadget/function/u_ether
+04 drivers/usb/gadget/function/usb_f_uvc
+04 drivers/usb/gadget/function/usb_f_uac2
+04 drivers/usb/gadget/function/usb_f_hid
+04 drivers/usb/gadget/function/usb_f_rndis
 05 sound/core/snd-compress
 05 sound/soc/qcom/qdsp6/q6apm-dai
 05 sound/usb/snd-usb-audio
@@ -70,12 +87,28 @@ while read -r id path symbol;do
     refuse "$id" "$symbol"
     mv withheld "$file"
 done <<'SYMBOLS'
+01 drivers/soc/qcom/qcom_ice qcom_ice_resume
+01 drivers/soc/qcom/qcom_ice qcom_ice_suspend
+01 drivers/soc/qcom/qcom_ice qcom_ice_program_key
+01 drivers/soc/qcom/qcom_ice qcom_ice_evict_key
+04 drivers/usb/gadget/libcomposite configfs_composite_disconnect
+04 drivers/usb/gadget/function/usb_f_uvc uvc_function_unbind
+04 drivers/usb/gadget/function/usb_f_uac2 afunc_disable
+04 drivers/usb/gadget/function/usb_f_hid hidg_unbind
+04 drivers/usb/gadget/function/usb_f_rndis rndis_disable
 07 drivers/gpu/drm/msm/msm msm_gem_prime_export
 07 drivers/gpu/drm/msm/msm msm_gem_prime_import
 07 drivers/gpu/drm/msm/msm msm_gem_dmabuf_release
 08 drivers/soc/qcom/uke-cpucp-log uke_cpucp_log_receive
 08 drivers/soc/qcom/uke-cpucp-log uke_cpucp_log_publish
 SYMBOLS
+for name in uvc uac2 hid rndis;do
+    file=copy/kernel/drivers/usb/gadget/function/usb_f_$name.ko.zst
+    mv "$file" withheld
+    zstd -qdc -- withheld |sed "s/alias=usbfunc:$name/alias=badfunc:$name/" |zstd -q -c >"$file"
+    refuse 04 "usbfunc:$name"
+    mv withheld "$file"
+done
 for entry in '04 drivers/usb/dwc3/dwc3 __dwc3_set_mode' \
              '06 drivers/media/platform/qcom/iris/qcom-iris iris_vb2_buf_queue' \
              '05 sound/soc/qcom/qdsp6/q6apm-dai event_handler_compr';do
@@ -94,5 +127,5 @@ mv "$file" original
 refuse 13 "$work/$file"
 cp copy/kernel/drivers/misc/fastrpc.ko.zst "$file"
 refuse 13 uke_oem_charge_pump_snapshot_show
-[[ $negative_count == 42 ]]
+[[ $negative_count == 71 ]]
 printf 'PASS 14 package groups and %d negative checks on isolated copies\n' "$negative_count"

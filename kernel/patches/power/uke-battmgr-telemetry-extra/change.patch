@@ -1,0 +1,261 @@
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -235,6 +235,35 @@
+ 	UKE_XM_RUN_TIME = 259,
+ 	UKE_XM_MAX_TEMP_TIME = 260,
+ 	UKE_XM_QBG_CURR = 266,
++	UKE_XM_CHIP_OK = 6,
++	UKE_XM_THERMAL_SCENE = 10,
++	UKE_XM_CHARGER_USER_VALUE_MAP = 12,
++	UKE_XM_TWO_NTC_PARAMETER1 = 13,
++	UKE_XM_TWO_NTC_PARAMETER2 = 14,
++	UKE_XM_TWO_NTC_PARAMETER3 = 15,
++	UKE_XM_TWO_NTC_PARAMETER4 = 16,
++	UKE_XM_TWO_NTC_PARAMETER5 = 17,
++	UKE_XM_TWO_NTC_PARAMETER6 = 18,
++	UKE_XM_USBINTERFACE = 56,
++	UKE_XM_CID_STATUS = 128,
++	UKE_XM_HAS_DP = 246,
++	UKE_XM_LPD_CONTROL = 247,
++	UKE_XM_CALC_RVALUE = 253,
++	UKE_XM_AFP_TEMP = 125,
++	UKE_XM_FG1_TSIM = 190,
++	UKE_XM_FG1_TAMBIENT = 191,
++	UKE_XM_FG1_TREMQ = 192,
++	UKE_XM_FG1_TFULLQ = 193,
++	UKE_XM_FG1_AI = 195,
++	UKE_XM_FG2_TEMP_MAX = 199,
++	UKE_XM_PEN_HALL3 = 100,
++	UKE_XM_PEN_HALL4 = 101,
++	UKE_XM_PEN_HALL3_S = 102,
++	UKE_XM_PEN_HALL4_S = 103,
++	UKE_XM_PEN_PPE_HALL_N = 104,
++	UKE_XM_PEN_PPE_HALL_S = 105,
++	UKE_XM_TX_IOUT = 97,
++	UKE_XM_TX_VOUT = 98,
+ };
+ #define USB_CURR_MAX			4
+ #define USB_INPUT_CURR_LIMIT		5
+@@ -567,6 +596,14 @@
+ 	UKE_OBSERVE_XM_USB_LINES,
+ 	UKE_OBSERVE_XM_PAIRED_DESIGN,
+ 	UKE_OBSERVE_XM_QBG,
++	UKE_OBSERVE_XM_CHARGER_STATUS,
++	UKE_OBSERVE_XM_NTC_PARAMETERS,
++	UKE_OBSERVE_XM_CONNECTOR_STATUS,
++	UKE_OBSERVE_XM_AFP_TEMPERATURE,
++	UKE_OBSERVE_XM_GAUGE_MODEL,
++	UKE_OBSERVE_XM_SECOND_PEAK,
++	UKE_OBSERVE_XM_PEN_HALL,
++	UKE_OBSERVE_XM_PEN_TX,
+ };
+ 
+ static const u32 uke_pump_fields[] = {
+@@ -649,6 +686,61 @@
+ static const u32 uke_qbg_fields[] = {
+ 	UKE_XM_QBG_CURR,
+ };
++static const u32 uke_charger_status_fields[] = {
++	UKE_XM_CHIP_OK,
++	UKE_XM_THERMAL_SCENE,
++	UKE_XM_CHARGER_USER_VALUE_MAP,
++};
++
++static const u32 uke_ntc_parameters_fields[] = {
++	UKE_XM_TWO_NTC_PARAMETER1,
++	UKE_XM_TWO_NTC_PARAMETER2,
++	UKE_XM_TWO_NTC_PARAMETER3,
++	UKE_XM_TWO_NTC_PARAMETER4,
++	UKE_XM_TWO_NTC_PARAMETER5,
++	UKE_XM_TWO_NTC_PARAMETER6,
++};
++
++static const u32 uke_connector_status_fields[] = {
++	UKE_XM_USBINTERFACE,
++	UKE_XM_CID_STATUS,
++	UKE_XM_HAS_DP,
++	UKE_XM_LPD_CONTROL,
++	UKE_XM_CALC_RVALUE,
++};
++
++static const u32 uke_afp_temperature_fields[] = {
++	UKE_XM_AFP_TEMP,
++};
++
++static const u32 uke_gauge_model_fields[] = {
++	UKE_XM_FG1_TSIM,
++	UKE_XM_FG1_TAMBIENT,
++	UKE_XM_FG1_TREMQ,
++	UKE_XM_FG1_TFULLQ,
++	UKE_XM_FG1_AI,
++};
++
++static const u32 uke_second_peak_fields[] = {
++	UKE_XM_FG2_TEMP_MAX,
++};
++
++static const u32 uke_pen_hall_fields[] = {
++	UKE_XM_PEN_HALL3,
++	UKE_XM_PEN_HALL4,
++	UKE_XM_PEN_HALL3_S,
++	UKE_XM_PEN_HALL4_S,
++	UKE_XM_PEN_PPE_HALL_N,
++	UKE_XM_PEN_PPE_HALL_S,
++};
++
++static const u32 uke_pen_tx_fields[] = {
++	UKE_XM_TX_IOUT,
++	UKE_XM_TX_VOUT,
++	UKE_XM_PEN_SOC,
++	UKE_XM_PEN_TX_SS,
++	UKE_XM_PEN_PLACE_ERR,
++};
+ 
+ /* Read both dual-only selectors first. Single-gauge SOH and FCC may alias. */
+ static const u32 uke_dual_aging_fields[] = {
+@@ -705,6 +797,7 @@
+ 	bool gauge;
+ 	bool dual;
+ 	bool global;
++	bool pen;
+ } uke_snapshots[] = {
+ 	[UKE_OBSERVE_PUMPS] = UKE_SNAPSHOT(uke_pump_fields),
+ 	[UKE_OBSERVE_FG1] = UKE_SNAPSHOT(uke_fg1_fields),
+@@ -743,6 +836,22 @@
+ 		UKE_SNAPSHOT(uke_paired_design_fields, .gauge = true, .global = true, .dual = true),
+ 	[UKE_OBSERVE_XM_QBG] =
+ 		UKE_SNAPSHOT(uke_qbg_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_CHARGER_STATUS] =
++		UKE_SNAPSHOT(uke_charger_status_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_NTC_PARAMETERS] =
++		UKE_SNAPSHOT(uke_ntc_parameters_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_CONNECTOR_STATUS] =
++		UKE_SNAPSHOT(uke_connector_status_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_AFP_TEMPERATURE] =
++		UKE_SNAPSHOT(uke_afp_temperature_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_GAUGE_MODEL] =
++		UKE_SNAPSHOT(uke_gauge_model_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_SECOND_PEAK] =
++		UKE_SNAPSHOT(uke_second_peak_fields, .gauge = true, .global = true, .dual = true),
++	[UKE_OBSERVE_XM_PEN_HALL] =
++		UKE_SNAPSHOT(uke_pen_hall_fields, .gauge = true, .global = true, .pen = true),
++	[UKE_OBSERVE_XM_PEN_TX] =
++		UKE_SNAPSHOT(uke_pen_tx_fields, .gauge = true, .global = true, .pen = true),
+ };
+ 
+ static bool uke_snapshot_kind(enum qcom_battmgr_uke_observation_kind kind)
+@@ -754,6 +863,8 @@
+ {
+ 	if (!uke_snapshot_kind(kind))
+ 		return false;
++	if (uke_snapshots[kind].pen)
++		return READ_ONCE(uke_focus_pen_304_observe);
+ 	if (uke_snapshots[kind].dual)
+ 		return READ_ONCE(uke_dual_gauge_304_observe);
+ 	return kind != UKE_OBSERVE_PEN_DOCK || READ_ONCE(uke_focus_pen_304_observe);
+@@ -5387,6 +5498,11 @@
+ 	case UKE_XM_FG1_RSOC:
+ 	case UKE_XM_FG2_RSOC:
+ 		return value <= 10000;
++	case UKE_XM_AFP_TEMP:
++	case UKE_XM_FG1_TSIM:
++	case UKE_XM_FG1_TAMBIENT:
++	case UKE_XM_FG1_AI:
++	case UKE_XM_FG2_TEMP_MAX:
+ 	case UKE_XM_AVERAGE_CURRENT:
+ 	case UKE_XM_AVERAGE_TEMPERATURE:
+ 	case UKE_XM_FG1_IBATT:
+@@ -5689,6 +5805,14 @@
+ UKE_GAUGE_SNAPSHOT(uke_oem_usb_lines_raw, UKE_OBSERVE_XM_USB_LINES);
+ UKE_GAUGE_SNAPSHOT(uke_oem_paired_design_raw, UKE_OBSERVE_XM_PAIRED_DESIGN);
+ UKE_GAUGE_SNAPSHOT(uke_oem_qbg_raw, UKE_OBSERVE_XM_QBG);
++UKE_GAUGE_SNAPSHOT(uke_oem_charger_status_raw, UKE_OBSERVE_XM_CHARGER_STATUS);
++UKE_GAUGE_SNAPSHOT(uke_oem_ntc_parameters_raw, UKE_OBSERVE_XM_NTC_PARAMETERS);
++UKE_GAUGE_SNAPSHOT(uke_oem_connector_status_raw, UKE_OBSERVE_XM_CONNECTOR_STATUS);
++UKE_GAUGE_SNAPSHOT(uke_oem_afp_temperature_raw, UKE_OBSERVE_XM_AFP_TEMPERATURE);
++UKE_GAUGE_SNAPSHOT(uke_oem_gauge_model_raw, UKE_OBSERVE_XM_GAUGE_MODEL);
++UKE_GAUGE_SNAPSHOT(uke_oem_second_peak_raw, UKE_OBSERVE_XM_SECOND_PEAK);
++UKE_GAUGE_SNAPSHOT(uke_oem_pen_hall_raw, UKE_OBSERVE_XM_PEN_HALL);
++UKE_GAUGE_SNAPSHOT(uke_oem_pen_tx_raw, UKE_OBSERVE_XM_PEN_TX);
+ UKE_GAUGE_SNAPSHOT(uke_oem_dual_gauge_aging, UKE_OBSERVE_DUAL_AGING);
+ UKE_GAUGE_SNAPSHOT(uke_oem_dual_gauge_state, UKE_OBSERVE_DUAL_STATE);
+ 
+@@ -5931,6 +6055,14 @@
+ 	&dev_attr_uke_oem_usb_lines_raw.attr,
+ 	&dev_attr_uke_oem_paired_design_raw.attr,
+ 	&dev_attr_uke_oem_qbg_raw.attr,
++	&dev_attr_uke_oem_charger_status_raw.attr,
++	&dev_attr_uke_oem_ntc_parameters_raw.attr,
++	&dev_attr_uke_oem_connector_status_raw.attr,
++	&dev_attr_uke_oem_afp_temperature_raw.attr,
++	&dev_attr_uke_oem_gauge_model_raw.attr,
++	&dev_attr_uke_oem_second_peak_raw.attr,
++	&dev_attr_uke_oem_pen_hall_raw.attr,
++	&dev_attr_uke_oem_pen_tx_raw.attr,
+ 	&dev_attr_uke_oem_dual_gauge_aging.attr,
+ 	&dev_attr_uke_oem_dual_gauge_state.attr,
+ 	&dev_attr_uke_oem_shutdown_delay_snapshot.attr,
+--- a/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
++++ b/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
+@@ -215,3 +215,61 @@
+ 		  231 FG2_QMAX
+ 		qbg:
+ 		  266 QBG_CURR
++
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_charger_status_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_ntc_parameters_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_connector_status_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_afp_temperature_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_gauge_model_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_second_peak_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_pen_hall_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_pen_tx_raw
++Date:		December 2026
++Contact:	linux-pm@vger.kernel.org
++Description:
++		Root-only raw telemetry in the same epoch format as uke_oem_mean_raw.
++		Global OS3.0.304.0 only. second_peak requires the dual gauge opt-in.
++		pen_hall and pen_tx require the Focus Pen opt-in. No transmitter
++		enable, identification, polarity or dock inference. These may be
++		cached values. The TX fields do not establish wireless charging.
++		Field order by group:
++		charger_status:
++		  6 CHIP_OK
++		  10 THERMAL_SCENE
++		  12 CHARGER_USER_VALUE_MAP
++		ntc_parameters:
++		  13 TWO_NTC_PARAMETER1
++		  14 TWO_NTC_PARAMETER2
++		  15 TWO_NTC_PARAMETER3
++		  16 TWO_NTC_PARAMETER4
++		  17 TWO_NTC_PARAMETER5
++		  18 TWO_NTC_PARAMETER6
++		connector_status:
++		  56 USBINTERFACE
++		  128 CID_STATUS
++		  246 HAS_DP
++		  247 LPD_CONTROL
++		  253 CALC_RVALUE
++		afp_temperature:
++		  125 AFP_TEMP
++		gauge_model:
++		  190 FG1_TSIM
++		  191 FG1_TAMBIENT
++		  192 FG1_TREMQ
++		  193 FG1_TFULLQ
++		  195 FG1_AI
++		second_peak:
++		  199 FG2_TEMP_MAX
++		pen_hall:
++		  100 PEN_HALL3
++		  101 PEN_HALL4
++		  102 PEN_HALL3_S
++		  103 PEN_HALL4_S
++		  104 PEN_PPE_HALL_N
++		  105 PEN_PPE_HALL_S
++		pen_tx:
++		  97 TX_IOUT
++		  98 TX_VOUT
++		  99 PEN_SOC
++		  106 PEN_TX_SS
++		  107 PEN_PLACE_ERR

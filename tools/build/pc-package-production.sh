@@ -13,10 +13,13 @@ sha=$4
 here=$(dirname "$(realpath -e "$0")")
 cd "$work"
 evr=$(<evr)
-[[ $evr =~ ^7[.]3[.]8-([1-9][0-9]*)[.]fc46$ ]]
+[[ $evr =~ ^7[.]3[.][89]-([1-9][0-9]*)[.]fc46$ ]]
 rev=${BASH_REMATCH[1]}
-krel=7.3.8-$rev-unstable
+krel=${evr%.fc46}-unstable
 family=senemos-uke-linux-kernel-mainline-unstable
+if [[ ${srpm##*/} == senemos-uke-linux-kernel-mainline-dev-7.3.[89]-*.fc46.src.rpm ]]; then
+    family=senemos-uke-linux-kernel-mainline-dev
+fi
 [[ $(sha256sum <"$srpm" |cut -d' ' -f1) == "$sha" ]]
 export GNUPGHOME=$state/production-keys
 if [[ ! -e $GNUPGHOME && ! -L $GNUPGHOME ]]; then
@@ -53,7 +56,7 @@ done
 bash "$here/pc-payload.sh" "$work/result/rpms" "$srpm" "$sha" "$work/result/signing.asc" \
     "$key" "$work/review" inventory
 [[ $(<review/kernel.release) == "$krel" ]]
-bash "$here/pc-companion.sh" review/inventory "$rev" "$work/companion"
+bash "$here/pc-companion.sh" review/inventory "$rev" "$work/companion" "$family" "${evr%%-*}"
 companion=$family-deploy-control-$evr.noarch.rpm
 sign_one "companion/RPMS/noarch/$companion"
 rpm --dbpath "$work/trust" -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm\n' \

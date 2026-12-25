@@ -5,11 +5,11 @@ and POCO Pad X1 (`uke`, Qualcomm SM7675).
 
 This repository contains the Uke changes and packaging for Linux. Paths under
 `Documentation/`, the `COPYING` file and the build commands in the
-[upstream README](../README) refer to the [full Linux source tree](https://github.com/gregkh/linux/tree/v7.3.5).
+[upstream README](../README) refer to the [full Linux source tree](https://github.com/gregkh/linux/tree/v7.3.9).
 
 **Source branch** [7.3.x](https://github.com/MCC45TR/senemos-uke-kernel-mainline/tree/7.3.x)
 
-**Published build** [7.3.5-46, COPR 11372350](https://copr.fedorainfracloud.org/coprs/mcc45tr/uke-linux-unstable/build/11372350/)
+**Published build** [7.3.9-72, COPR 11590242](https://copr.fedorainfracloud.org/coprs/build/11590242/)
 
 | Path | Contents |
 | --- | --- |
@@ -30,7 +30,7 @@ recovery and hardware status.
 [Architecture](architecture/source-layout.md) ·
 [COPR build guide](development/building.md) ·
 [Hardware and interfaces](hardware/overview.md) ·
-[Release notes](releases/7.3.5-46.md)
+[Release notes](../packaging/rpm/kernel/releases/7.3.9-72/README.md)
 
 Use [GitHub Issues](https://github.com/MCC45TR/senemos-uke-kernel-mainline/issues)
 for reproducible bugs and [SECURITY.md](../SECURITY.md) for security reports.

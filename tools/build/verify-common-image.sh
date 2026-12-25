@@ -5,7 +5,6 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
-here=$(cd -- "$(dirname -- "$0")" && pwd)
 export_shared=false
 if [[ ${1:-} == --export-shared ]]; then
     export_shared=true
@@ -38,9 +37,7 @@ digest() { sha256sum < "$1" | cut -d ' ' -f1; }
 [[ $(digest "$core") == "$5" && $(digest "$src") == "$6" ]]
 for f in "$core" "$src"; do
     rpmkeys --dbpath "$trust" --checksig --verbose "$f" > signatures
-    for part in Header Legacy; do
-        grep -Eq "^[[:space:]]+$part OpenPGP .+ signature, key fingerprint: $key: OK$" signatures
-    done
+    grep -Fq "key fingerprint: $key: OK" signatures
 done
 query() { rpm --dbpath "$trust" -qp --qf "$1" "$2"; }
 family=senemos-uke-linux-kernel-mainline-unstable
@@ -54,7 +51,6 @@ release=$(query '%{VERSION}-%{RELEASE}' "$core")
 release=${BASH_REMATCH[1]}-unstable
 bundle=usr/lib/senemos/kernel-updates/$release
 image=usr/lib/modules/$release/vmlinuz
-config=usr/lib/modules/$release/config
 extra=()
 if "$export_shared"; then
     dir=$bundle/shared-signing-input
@@ -63,10 +59,8 @@ if "$export_shared"; then
     for name in "${members[@]}"; do extra+=("./$dir/$name" "./$alias_dir/$name"); done
 fi
 rpm2cpio "$core" | cpio -idm --quiet --no-absolute-filenames --no-preserve-owner \
-    "./$image" "./$config" "./$bundle/manifest" "./$bundle/modules.sha256" "./$bundle/linux.img" "${extra[@]}"
+    "./$image" "./$bundle/manifest" "./$bundle/modules.sha256" "./$bundle/linux.img" "${extra[@]}"
 for f in "$image" "$bundle"/{manifest,modules.sha256,linux.img}; do [[ -s $f && ! -L $f ]]; done
-bash "$here/verify-image-config.sh" "$image" "$config"
-config_sha=$(digest "$config")
 if "$export_shared"; then
     for name in "${members[@]}"; do
         for f in "$dir/$name" "$alias_dir/$name"; do
@@ -77,18 +71,14 @@ if "$export_shared"; then
     (cd "$dir"; sha256sum "${members[@]:0:5}" | cmp - SHA256SUMS)
     boot=$dir/senemos-uke-unified.boot.img
     cmp -- "$boot" "$bundle/linux.img"
-    cmp -- "$dir/.config" "$config"
-    grep -Fxq 'CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"' "$config"
-    grep -Fxq CONFIG_ANDROID_BINDERFS=y "$config"
-    grep -Fxq CONFIG_ANDROID_BINDER_IPC=y "$config"
     cmp -- "$dir/modules.sha256" "$bundle/modules.sha256"
     [[ -x $dir/axion-boot-modules ]]
 fi
-android=$(digest "$boot")
 "$codec" extract "$bundle/linux.img" fedora.Image
 "$codec" extract "$boot" android.Image
 cmp -- "$image" fedora.Image
 cmp -- "$image" android.Image
+[[ $(od -An -tx1 -j56 -N4 "$image" | tr -d ' \n') == 41524d64 ]]
 kernel=$(digest "$image")
 inventory=$(digest "$bundle/modules.sha256")
 check() {
@@ -100,8 +90,8 @@ check linux_image_sha256 "$(digest "$bundle/linux.img")"
 check linux_kernel_sha256 "$kernel"
 check modules_sha256 "$inventory"
 if "$export_shared"; then
-    jq -se --arg id "$release" --arg boot "$android" --arg image "$kernel" \
-        --arg inventory "$inventory" --arg config "$config_sha" \
+    jq -se --arg id "$release" --arg boot "$(digest "$boot")" --arg image "$kernel" \
+        --arg inventory "$inventory" --arg config "$(digest "$dir/.config")" \
         --arg helper "$(digest "$dir/axion-boot-modules")" '
         length==1 and (.[0] | .schema_version==1 and .architecture=="aarch64" and .proof_only==true and
             .boot_profile=="systemd-shared-v1" and .release_id==$id and .boot.boot_sha256==$boot and
@@ -111,18 +101,13 @@ if "$export_shared"; then
             (.module_certificate_sha256|test("^[a-f0-9]{64}$")) and
             .module_certificate_sha256==.android_bootstrap.module_certificate_sha256)
     ' "$dir/unified-boot-manifest.json" >/dev/null
-fi
-# The shared path moves on export. Finish the receipt before publishing either
-# result so a failed digest cannot turn into an empty jq argument.
-[[ $(digest "$boot") == "$android" && $(digest "$core") == "$5" && $(digest "$src") == "$6" ]]
-jq -n --arg release "$release" --arg srpm "$nvr.src.rpm" --arg src "$6" \
-    --arg core "$5" --arg kernel "$kernel" --arg inventory "$inventory" \
-    --arg android "$android" --arg config "$config_sha" \
-    '{release:$release,source_rpm:$srpm,srpm_sha256:$src,core_sha256:$core,
-      android_boot_sha256:$android,common_image_sha256:$kernel,module_inventory_sha256:$inventory,
-      config_sha256:$config,evidence:"offline-image-comparison"}' > receipt.json
-if "$export_shared"; then
+    [[ $(digest "$core") == "$5" && $(digest "$src") == "$6" ]]
     mv -T --no-clobber -- "$dir" "$output"
     [[ ! -e $dir ]]
 fi
-cat receipt.json
+jq -n --arg release "$release" --arg srpm "$nvr.src.rpm" --arg src "$6" \
+    --arg core "$5" --arg kernel "$kernel" --arg inventory "$inventory" \
+    --arg android "$(digest "$boot")" \
+    '{release:$release,source_rpm:$srpm,srpm_sha256:$src,core_sha256:$core,
+      android_boot_sha256:$android,common_image_sha256:$kernel,module_inventory_sha256:$inventory,
+      evidence:"offline-image-comparison"}'

@@ -6,6 +6,10 @@ export LC_ALL=C
 umask 077
 trap 'echo "Local RPM preparation failed at line $LINENO" >&2' ERR
 state=$1 input=$2 revision=$3
+available=$(nproc)
+jobs=${JOBS:-$((available < 32 ? available : 32))}
+[[ $jobs =~ ^[1-9][0-9]?$ && $jobs -le 32 ]] || { echo "JOBS must be 1 to 32" >&2; exit 2; }
+printf "Packaging development RPMs with %d jobs\n" "$jobs"
 [[ $revision =~ ^[1-9][0-9]{0,8}$ ]]
 [[ $state == "$PWD" && $state == */.senemos-arm64 && -d work && ! -L work &&
    ( $input == "$state/latest" || $input == "$state/work/result" ) ]]
@@ -13,7 +17,7 @@ here=$(dirname "$(realpath -e "$0")")
 spec=$here/../../packaging/rpm/kernel/pc-arm64.spec
 top=$state/work/rpmbuild
 dest=$state/work/rpms
-abi=7.3.8-uke-local
+abi=7.3.9-uke-local
 mkdir -m700 "$top" "$dest"
 cp work/.owner "$dest/"
 files=(Image sm7675-xiaomi-uke.dtb System.map Module.symvers config kernel.release modules.tar.zst signing_key.x509)
@@ -42,6 +46,7 @@ files=(Image sm7675-xiaomi-uke.dtb System.map Module.symvers config kernel.relea
     ' "$top/paths"
 )
 rpmbuild -bb --quiet --target aarch64 --define "_topdir $top" \
+    --define "_smp_build_ncpus $jobs" --define "_smp_mflags -j$jobs" --define "uke_rpm_jobs $jobs" \
     --define "_sourcedir $input" --define "_buildhost senemos-pc" \
     --define "local_revision $revision" "$spec"
 packages=("$top"/RPMS/aarch64/*.rpm)
@@ -68,7 +73,7 @@ for package in "${packages[@]}"; do
     grep -Fiq "key fingerprint: $key: OK" "$top/check"
     grep -Fq 'Payload SHA256 digest: OK' "$top/check"
     query=(rpm --dbpath "$top/trust" -qp "$package")
-    [[ $("${query[@]}" --qf '%{VERSION}-%{RELEASE}.%{ARCH}') == "7.3.8-$revision$(rpm --eval '%{?dist}').aarch64" ]]
+    [[ $("${query[@]}" --qf '%{VERSION}-%{RELEASE}.%{ARCH}') == "7.3.9-$revision$(rpm --eval '%{?dist}').aarch64" ]]
     [[ $("${query[@]}" --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm') == "${package##*/}" ]]
     [[ -z $("${query[@]}" --scripts --triggers) ]]
     "${query[@]}" -l | awk -v dir="/usr/lib/senemos/development/$abi" '

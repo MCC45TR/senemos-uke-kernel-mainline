@@ -1,0 +1,122 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Versioned kernel component. Invoked via the fixed Uke Control polkit endpoint.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin LC_ALL=C
+umask 077
+ulimit -c 0
+[[ $EUID == 0 && $# == 1 && ( $1 == encrypt || $1 == decrypt ) && ! -t 0 ]]
+action=$1
+release=$(uname -r)
+base=/usr/libexec/senemos-uke/$release
+[[ $(realpath -e "$0") == "$base/root-setup" && -c /dev/uke-hwkm-luks ]]
+rpm -q --whatprovides "uke-control(hwkm-root-v1)" >/dev/null || exit 70
+exec 9>/run/uke-root-conversion.lock
+flock -n 9 || exit 73
+source "$base/root-policy"
+
+ready_slots() {
+    local status version tool member digest
+    status=$(ukectl update status --json)
+    jq -e --arg r "$release" '
+        .complete == true and (.issues | length) == 0 and .pending_slot_switch == false and .kernel_approval.running_kernel_approved == true
+        and .kernel_approval.accepted_kernel_verified == true
+        and .current_slot == .next_boot_slot and .current_slot == .kernel_approval.accepted_slot
+        and .kernel_approval.accepted_kernel == $r
+        and ([.slots[]|select(.bootable == true)|.slot] | sort) == ["a","b"]
+        and (.slots | length == 2)
+        and all(.slots[]; .kernel_release | test("^[0-9]+[.][0-9]+[.][0-9]+-[0-9]+(-unstable)?$"))
+    ' <<<"$status" >/dev/null || exit 70
+    for version in $(jq -r '.slots[].kernel_release' <<<"$status"); do
+        tool=/usr/libexec/senemos-uke/$version/root-setup
+        [[ -x $tool && -x ${tool%/*}/uke-hwkm-luks ]] || exit 70
+        for member in "$tool" "${tool%/*}"/{root-policy,root-shutdown,root-convert,uke-hwkm-luks}; do
+            [[ -f $member && ! -L $member ]] || exit 70
+            digest=$(rpm -qf --dump "$member" | awk -v p="$member" '$1==p {print $4}')
+            [[ $digest =~ ^[0-9a-f]{64}$ && $digest == "$(sha256sum <"$member" | cut -d" " -f1)" ]] || exit 70
+        done
+    done
+}
+
+ready_slots
+select_root
+[[ $(/usr/libexec/senemos-uke/uke-install-profile check) == "$partition" ]]
+ukectl verify-root-capacity >/dev/null
+power_ready
+partuuid=$(blkid -p -s PART_ENTRY_UUID -o value "$disk")
+live=$(readlink -e "$(findmnt -nro SOURCE /)")
+[[ -b $live && $(findmnt -nro FSTYPE /) == ext4 && $(blkid -p -s LABEL -o value "$live") == UKE_LINUX ]]
+fsid=$(blkid -p -s UUID -o value "$live")
+[[ $partuuid =~ ^[0-9a-f-]{36}$ && $fsid =~ ^[0-9a-f-]{36}$ ]]
+[[ $(df -Pk / | awk 'NR==2 {print $4}') -ge 2097152 ]]
+luksid=- backup=-
+if [[ $action == encrypt ]]; then
+    [[ $disk == "$live" && ! -e /dev/mapper/uke-root ]]
+    [[ $(blkid -p -s TYPE -o value "$disk") == ext4 ]]
+else
+    luksid=$(cryptsetup luksUUID "$disk")
+    verify_mapping
+    [[ $live == "$(readlink -e /dev/mapper/uke-root)" ]]
+    "$base/uke-hwkm-luks" check "$disk" "$luksid"
+    select_backup
+    backup=$backup_id
+fi
+# fstab must identify the inner filesystem on both sides of a conversion.
+awk -v p="PARTLABEL=$partition" -v u="UUID=$fsid" '
+    $2=="/" {if (($1!=p && $1!=u && $1!="LABEL=UKE_LINUX") || $3!="ext4") exit 1; n++}
+    END {if (n!=1) exit 1}' /etc/fstab
+rd=/run/initramfs
+[[ $(findmnt -nro FSTYPE /run) == tmpfs && ! -L $rd && -d $rd &&
+   ! -e $rd/shutdown && ! -e $rd/private && ! -e $rd/.need_shutdown ]]
+[[ $(df -Pk /run | awk 'NR==2 {print $4}') -ge 262144 ]]
+awk '/^MemAvailable:/ {a=$2} /^SwapTotal:/ {t=$2} /^SwapFree:/ {f=$2}
+     END {exit a-(t-f)<1572864}' /proc/meminfo || exit 74
+modprobe dm_crypt
+[[ ! -e /run/systemd/shutdown/scheduled ]]
+if pgrep -x "dnf|dnf5|rpm|uke-kernel-update" >/dev/null; then exit 73; fi
+# Build the transient shutdown image using the installed Fedora tools.
+mkdir -m700 "$rd/private"
+swap=
+cleanup() {
+    unlink "$rd/private/recovery" 2>/dev/null || :
+    unlink "$rd/private/request" 2>/dev/null || :
+    rmdir "$rd/private" 2>/dev/null || :
+    if [[ -f $rd/shutdown ]] && cmp -s "$base/root-shutdown" "$rd/shutdown"; then unlink "$rd/shutdown"; fi
+    if [[ -n $swap ]]; then swapon "$swap" || :; fi
+}
+trap cleanup EXIT
+mkdir -p "$rd"/{dev,sys,proc,oldroot,run,recovery,tmp,usr/bin,usr/lib,usr/lib64,etc}
+for name in bin lib lib64; do
+    [[ -e $rd/$name ]] || ln -s "usr/$name" "$rd/$name"
+done
+/usr/lib/dracut/dracut-install -D "$rd" -l -a bash sh awk grep ls wc mount umount mountpoint \
+    dmsetup blkid blockdev cryptsetup e2fsck dumpe2fs resize2fs df readlink stat sync unlink
+/usr/lib/dracut/dracut-install -D "$rd" -l "$base/uke-hwkm-luks" /usr/bin/uke-hwkm-luks
+install -m600 "$base"/{root-policy,root-convert} "$rd/"
+# Accept only the managed disk swap file. No disk-backed swapping of the
+# shutdown credential. On preparation failure restore the original swap.
+if [[ $(wc -l </proc/swaps) != 1 ]]; then
+    path=$(awk 'NR>1 {print $1}' /proc/swaps)
+    [[ $path =~ ^/var/lib/uke-control/swap/swap-[0-9]+$ ]] || exit 74
+    swapoff "$path" || exit 74
+    swap=$path
+fi
+[[ $(wc -l </proc/swaps) == 1 ]] || exit 74
+head -c 4097 >"$rd/private/recovery"
+length=$(stat -c %s "$rd/private/recovery")
+((length>=12 && length<=4096)) || exit 75
+if [[ $action == decrypt ]]; then
+    cryptsetup open --test-passphrase --key-slot 0 --key-file "$rd/private/recovery" "$disk" || exit 75
+fi
+ready_slots
+power_ready
+[[ -f /etc/fstab && ! -L /etc/fstab ]]
+if ! grep -Eq "^UUID=$fsid[[:space:]]+/[[:space:]]+ext4[[:space:]]" /etc/fstab; then
+    sed -i -E "s|^[^#[:space:]]+([[:space:]]+/[[:space:]]+ext4[[:space:]])|UUID=$fsid\\1|" /etc/fstab
+fi
+awk -v u="UUID=$fsid" '$2=="/" && $1==u {ok=1} END {exit !ok}' /etc/fstab
+printf '%s\n' "$action $partition $partuuid $fsid $luksid $backup" >"$rd/private/request"
+sync
+install -m700 "$base/root-shutdown" "$rd/shutdown"
+systemctl --no-block reboot
+trap - EXIT

@@ -45,19 +45,58 @@ llvm-readelf -h "$testdir/test.o" |grep -F AArch64
 [[ $(clang -dumpversion) == 23.1.7 ]]
 rpm -q clang rust rust-src bindgen-cli dt-schema uke-plymonth
 rpm -qf /usr/bin/rpmbuild
+# Compare target metadata, license flags and all file owners before
+# accelerating the three boot archive queries against the same database.
+check_owners() {
+    local reader=$1
+    "$reader" -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{LICENSE}\n[%{FILENAMES}\t%{=NAME}\t%{FILEFLAGS}\n]' | LC_ALL=C sort
+}
+hostrpm=/opt/pc/tools/pc-rpm
+if [[ $("$hostrpm" --eval '%{_dbpath}') == "$(/usr/bin/rpm --eval '%{_dbpath}')" ]] &&
+    check_owners /usr/bin/rpm >target.owners && [[ -s target.owners ]] &&
+    check_owners "$hostrpm" | cmp -s - target.owners &&
+    [[ $("$hostrpm" -qf --qf '%{NAME}\n' /bin/bash) == bash ]]; then
+    export SENEMOS_NATIVE_OWNERS=1
+    echo 'Verified native file ownership queries against the ARM64 RPM database'
+else
+    echo 'Using ARM64 RPM for file ownership queries' >&2
+fi
+rm -f target.owners
 [[ $(whoami) == builder && $(id -gn) == builder ]]
 rustfmt --version
+[[ $(pc-kbuild-rustc --version) == "$(rustc --version)" ]]
+[[ $(pc-bindgen --version) == "$(bindgen --version)" ]]
+[[ -f $RUST_LIB_SRC/core/src/lib.rs ]]
+# Keep regular tool invocations on ARM64. Exercise Kbuild overrides in make.
+cat >host-probe.mk <<'MAKE'
+all:
+	$(HOSTCC) -Werror probe.c -o host-c
+	$(HOSTRUSTC) $(HOSTRUSTFLAGS) -Clinker=$(HOSTCC) host.rs -o host-rust
+	$(RUSTC) -Vv | grep -Fx "host: x86_64-unknown-linux-gnu"
+	$(BINDGEN) --no-layout-tests arm.h -o arm.rs -- --target=aarch64-linux-gnu
+MAKE
+echo "fn main() {}" >host.rs
+printf "#ifndef __aarch64__\n#error Wrong bindgen target\n#endif\nstruct value { int v; };\n" >arm.h
+make -sf host-probe.mk
+grep -Fxq "pub struct value {" arm.rs
+for exe in host-c host-rust; do
+    llvm-readelf -h "$exe" |grep -F X86-64
+    "./$exe"
+done
 printf 'struct format_probe { int field; };\n' >probe.h
 bindgen --no-layout-tests probe.h -o probe.rs 2>bindgen.log || { cat bindgen.log >&2; exit 1; }
 if [[ -s bindgen.log ]];then cat bindgen.log >&2;exit 1;fi
 rustfmt --edition 2021 --check probe.rs
 grep -Fxq 'pub struct format_probe {' probe.rs
 family=senemos-uke-linux-kernel-mainline-unstable
+if [[ -f /builddir/build/SPECS/senemos-uke-linux-kernel-mainline-dev.spec ]]; then
+    family=senemos-uke-linux-kernel-mainline-dev
+fi
 # The historical whole-config digest includes the exact initramfs path.
 top=/builddir/build
 spec=$top/SPECS/$family.spec
 evr=$(<evr)
-[[ $evr =~ ^7[.]3[.]8-[1-9][0-9]*[.]fc46$ ]]
+[[ $evr =~ ^7[.]3[.][89]-[1-9][0-9]*[.]fc46$ ]]
 rpmspec --define "_topdir $top" -P "$spec" >expanded.spec
 grep -Fq -- '--set-str INITRAMFS_SOURCE "/builddir/build/native-kernel-out/boot-initramfs.cpio.gz"' expanded.spec
 rpmspec --define "_topdir $top" -q --rpms \
@@ -79,6 +118,24 @@ for suffix in '' -core -singleboot -devel;do
     fi
 done
 echo "Checked $evr package set and deploy-control dependencies"
+# Use the workstation RPM engine only after the Fedora target and host
+# agree on the expanded spec, package arches and dependency constraints.
+# Keep target macros, build dependencies, tests and payload checks intact.
+builder=(/usr/bin/rpmbuild)
+hostspec=/opt/pc/tools/pc-rpmspec
+hostbuild=/opt/pc/tools/pc-rpmbuild
+if [[ ${SENEMOS_NATIVE_OWNERS:-0} == 1 && -x $hostspec && -x $hostbuild ]] &&
+    llvm-readelf -h "$hostbuild" | grep -F 'X86-64' &&
+    "$hostspec" --target aarch64 --define "_topdir $top" -P "$spec" >host.spec &&
+    cmp -s expanded.spec host.spec &&
+    "$hostspec" --target aarch64 --define "_topdir $top" -q --rpms \
+        --qf 'package %{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n[%{REQUIRENAME} %{REQUIREFLAGS:depflags} %{REQUIREVERSION}\n]' \
+        "$spec" >host.recipe && cmp -s recipe host.recipe; then
+    builder=("$hostbuild" --target aarch64)
+    echo "UKE_BUILD_STAGE rpm_engine host=x86_64 target=aarch64"
+else
+    echo "UKE_BUILD_STAGE rpm_engine host=aarch64 target=aarch64" >&2
+fi
 for cc in gcc clang; do
     "$cc" -Werror -fsanitize=address,undefined -O1 -c probe.c -o probe.o
     "$cc" -Werror -fsanitize=address,undefined probe.o -lm -o probe-sanitize
@@ -92,6 +149,55 @@ for cc in g++ clang++; do
 done
 if [[ -f probe-only ]]; then
     bash ./test-pc-kbuild-rust.sh
+    # Exercise packaging, ELF dependency generation and extraction on both
+    # engines. Compare contents and target metadata independently of NVR time.
+    for query in --licensefiles --qf; do
+        query_args=(-q "$query")
+        if [[ $query == --qf ]]; then
+            query_args+=('%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{LICENSE}\n')
+        fi
+        /usr/bin/rpm "${query_args[@]}" bash >target.licenses
+        [[ -s target.licenses ]]
+        rpm "${query_args[@]}" bash | cmp - target.licenses
+    done
+    cat >cross.spec <<'SPEC'
+%global _binary_payload w5T4.zstdio
+%global debug_package %{nil}
+%global _build_id_links none
+%global __os_install_post %{nil}
+Name: senemos-pc-rpm-probe
+Version: 1
+Release: 1%{?dist}
+License: GPL-2.0-only
+Summary: Isolated ARM64 packaging probe
+BuildRequires: bash
+ExclusiveArch: aarch64
+%description
+Verify target architecture, dependency extraction and RPM payload.
+%prep
+test "$(uname -m)" = aarch64
+%install
+install -Dm755 /usr/bin/bash %{buildroot}/usr/libexec/pc-probe/bash
+%check
+cmp /usr/bin/bash %{buildroot}/usr/libexec/pc-probe/bash
+%files
+/usr/libexec/pc-probe/bash
+SPEC
+    for mode in target selected; do
+        pack=(/usr/bin/rpmbuild)
+        if [[ $mode == selected ]]; then pack=("${builder[@]}"); fi
+        dir=/builddir/rpm-probe-$mode
+        start=$SECONDS
+        "${pack[@]}" -bb --quiet --define "_topdir $dir" --define '_buildshell /opt/pc/bin/bash' \
+            --define '_buildhost senemos-pc' cross.spec
+        pkg=$dir/RPMS/aarch64/senemos-pc-rpm-probe-1-1.fc46.aarch64.rpm
+        /usr/bin/rpm -qp --qf '%{NAME} %{EVR} %{ARCH}\n[%{FILENAMES} %{FILEDIGESTS} %{FILEMODES}\n][%{REQUIRENAME} %{REQUIREFLAGS} %{REQUIREVERSION}\n][%{PROVIDENAME} %{PROVIDEFLAGS} %{PROVIDEVERSION}\n]' "$pkg" >"$dir.tags"
+        grep -Fxq 'senemos-pc-rpm-probe 1-1.fc46 aarch64' "$dir.tags"
+        grep -Fq 'ld-linux-aarch64.so.1' "$dir.tags"
+        rpm2cpio "$pkg" | cpio --quiet -i --to-stdout './usr/libexec/pc-probe/bash' | cmp - /usr/bin/bash
+        echo "UKE_BUILD_STAGE rpm_probe engine=$mode elapsed_s=$((SECONDS-start))"
+    done
+    cmp rpm-probe-target.tags rpm-probe-selected.tags
     # Check both invocation paths used by the CAMSS source tests and keep
     # stdout byte-exact, including NUL and carriage return.
     cat >probe-args.c <<'C'
@@ -167,6 +273,17 @@ CPP
     if grep -F 'opt/pc/' archive;then exit 1;fi
     exit 0
 fi
-exec rpmbuild -bb --define "_topdir $top" --define '_buildshell /opt/pc/bin/bash' \
+prep=()
+if [[ -f /builddir/pc-rpm-prep.sh ]]; then
+    prep=(--define '__spec_prep_cmd /opt/pc/bin/bash /builddir/pc-rpm-prep.sh')
+fi
+stage=-bb
+if [[ -f prep-only ]]; then stage=-bp; fi
+exec "${builder[@]}" "$stage" "${prep[@]}" --define "_topdir $top" --define '_buildshell /opt/pc/bin/bash' \
     --define "_smp_build_ncpus $1" --define "_smp_mflags -j$1" \
-    "$spec"
+    "$spec" 2>&1 | awk '
+        /^UKE_BUILD_STAGE package_checks elapsed_s=/ { start=systime() }
+        { print; fflush() }
+        END {
+            if (start) printf "UKE_BUILD_STAGE rpm_output elapsed_s=%d\n", systime()-start
+        }'

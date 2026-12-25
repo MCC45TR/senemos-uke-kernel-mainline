@@ -20,3 +20,24 @@ diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platf
  const struct camss_formats vfe_formats_rdi_8x16 = {
  	.nformats = ARRAY_SIZE(formats_rdi_8x16),
  	.formats = formats_rdi_8x16
+@@ -1053,6 +1041,12 @@
+ 							   &update);
+ 		}
+ 
++		if (ready[0] && line->output[0].video_out.ipp_timing &&
++		    buf_done_info->hw_id == vfe->id &&
++		    vfe->id < vfe->camss->res->csid_num)
++			camss_video_ipp_done(&line->output[0].video_out,
++					     &vfe->camss->csid[vfe->id], ready[0]);
++
+ 		/* one parameters buffer per completed image frame */
+ 		if (ready[0])
+ 			params = vfe_params_apply_next(vfe, line,
+@@ -3070,6 +3064,7 @@
+ 
+ 		video_out->ops = &vfe->video_ops;
+ 		if (vfe->line[i].is_pix) {
++			video_out->ipp_timing = vfe->camss->res->version == CAMSS_7675;
+ 			video_out->bpl_alignment = vfe_bpl_align_pix(vfe);
+ 			video_out->line_based = vfe_pix_line_based(vfe);
+ 		} else {

@@ -1,0 +1,6 @@
+9f0227e944960334afc6e3ffa9d1db74aa6c5fe1e52774c6523133ba1313da14  drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+d97cb4a87f4895aa8e87d12eebda29289cf704190c6080c896f753b117c42f4f  drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.h
+4764a1d12da071a07ff0977b6af48096ee4a67418dc33437d3cd60e8c4ac8b94  drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+fe57fa04d56416bfe3112dff15321712b0a45bd4d49536ded6f605427a498902  drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+5c64f062eff39b57b026ac1e7480ad92601f03775c2b5d440f4a26d6ca6cf495  drivers/gpu/drm/msm/msm_kms.h
+7f189e20eb1495efa430b3b7479cb5530013605fbd2a45ccc9a93cae0a789929  drivers/gpu/drm/msm/dsi/uke_panel.h

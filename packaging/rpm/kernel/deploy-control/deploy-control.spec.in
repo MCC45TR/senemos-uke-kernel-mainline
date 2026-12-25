@@ -2,7 +2,7 @@
 # Kernel companion. Keep exactly the same EVR and install-only lifecycle.
 %global krel %{version}-@REV@-unstable
 %global directory %{_libexecdir}/senemos/deploy-control/%{krel}
-Name: senemos-uke-linux-kernel-mainline-unstable-deploy-control
+Name: senemos-uke-linux-kernel-mainline-dev-deploy-control
 Version: 7.3.8
 Release: @REV@%{?dist}
 Summary: Offline integrity verification for the Senemos Uke kernel

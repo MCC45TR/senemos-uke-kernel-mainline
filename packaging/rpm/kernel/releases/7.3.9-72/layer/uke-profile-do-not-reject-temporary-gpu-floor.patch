@@ -1,0 +1,28 @@
+--- a/drivers/soc/qcom/uke-platform-profile.c
++++ b/drivers/soc/qcom/uke-platform-profile.c
+@@ -377,15 +377,12 @@
+ 		ret = 0;
+ 		goto unlock;
+ 	}
+-	if (dev_pm_qos_read_value(profile->gpu, DEV_PM_QOS_MIN_FREQUENCY) > next.gpu) {
+-		ret = -EBUSY;
+-		goto unlock;
+-	}
+ 	for (i = 0; i < UKE_POLICIES; i++) {
+ 		/* Use load-driven schedutil/EAS in every profile, including performance. */
+ 		next.min[i] = FREQ_QOS_MIN_DEFAULT_VALUE;
+ 		next.max[i] = FREQ_QOS_MAX_DEFAULT_VALUE;
+ 	}
++	/* Devfreq clamps temporary boost floors to the effective ceiling. */
+ 	ret = uke_profile_transaction(profile, &next);
+ 	if (!ret) {
+ 		profile->selected = choice;
+@@ -525,8 +522,6 @@
+ 	if (profile->headroom_available)
+ 		dev_pm_opp_put(opp);
+ 	profile->gpu_value = UKE_GPU_MAX_KHZ;
+-	if (dev_pm_qos_read_value(profile->gpu, DEV_PM_QOS_MIN_FREQUENCY) > profile->gpu_value)
+-		return -EBUSY;
+ 	ret = dev_pm_qos_add_request(profile->gpu, &profile->gpu_request,
+ 				     DEV_PM_QOS_MAX_FREQUENCY, profile->gpu_value);
+ 	if (ret < 0)

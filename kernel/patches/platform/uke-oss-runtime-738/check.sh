@@ -151,3 +151,12 @@ check_source pen
 } > "$tmp/game.c"
 check_source game
 bash ./test-hall.sh "$root"
+
+camss="$root/drivers/media/platform/qcom/camss"
+{
+    sed -n '/^#define V4L2_EVENT_CAMSS_IPP_TIMING/,/^};/p' "$root/include/uapi/linux/qcom-camss-config.h"
+    sed -n '/^#define CSID_860_IPP_\(SOF\|EOF\)/p; /^static u64 csid_7675_tick(/,/^}/p; /^void csid_7675_ipp_timing(/,/^}/p' "$camss/camss-csid-gen3.c"
+    sed -n '/^struct camss_pix_fh {/,/^};/p; /^static int camss_timing_add(/,/^void camss_video_ipp_done(/p; /^void camss_video_ipp_done(/,/^}/ { /^void camss_video_ipp_done(/!p; }' "$camss/camss-video.c"
+} > "$tmp/ipp-under-test.h"
+cp ipp-timing.c "$tmp/"
+check_source ipp-timing

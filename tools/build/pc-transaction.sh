@@ -22,9 +22,12 @@ cd "$state"
 key=$(<production-keys/fingerprint)
 [[ $key =~ ^[A-F0-9]{40}$ && $key == "$(<production/fingerprint)" ]]
 release=$(<production/kernel.release)
-[[ $release =~ ^7[.]3[.]8-[1-9][0-9]*-unstable$ ]]
+[[ $release =~ ^7[.]3[.][89]-[1-9][0-9]*-unstable$ ]]
 version=${release%-unstable}.fc46
 family=senemos-uke-linux-kernel-mainline-unstable
+if [[ -f $state/production/rpms/senemos-uke-linux-kernel-mainline-dev-core-$version.aarch64.rpm ]]; then
+    family=senemos-uke-linux-kernel-mainline-dev
+fi
 sdk=$SENEMOS_ARM64_ROOT/usr/lib/sysimage/rpm/rpmdb.sqlite
 for db in "$snapshot" "$sdk";do
     [[ -f $db && ! -L $db && -s $db && ! -s $db-wal && ! -s $db-journal &&

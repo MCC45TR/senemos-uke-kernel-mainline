@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Shared between the administrative preflight and the shutdown ramdisk.
+select_root() {
+    local arg meta node count=0
+    local -a args
+    grep -zFxq xiaomi,uke /proc/device-tree/compatible
+    grep -zFxq qcom,sm7675 /proc/device-tree/compatible
+    read -r -a args </proc/cmdline
+    partition=
+    for arg in "${args[@]}"; do
+        case "$arg" in
+            root=PARTLABEL=userdata|root=PARTLABEL=linux)
+                [[ -z $partition ]]
+                partition=${arg#root=PARTLABEL=} ;;
+            root=*|rd.uke.hwkm=*) return 1 ;;
+        esac
+    done
+    [[ -n $partition ]]
+    for meta in /sys/class/block/*/uevent; do
+        node=${meta%/*}
+        [[ -r $node/partition ]] || continue
+        grep -Fxq "PARTNAME=$partition" "$meta" || continue
+        [[ $(readlink -f "$node") == */1d84000.ufshc/*/block/sda/sda[0-9]* ]]
+        disk=/dev/${node##*/}
+        count=$((count+1))
+    done
+    [[ $count == 1 && -b $disk && $(readlink -f "/dev/disk/by-partlabel/$partition") == "$disk" ]]
+}
+
+verify_mapping() {
+    local mapper
+    local -a slaves
+    mapper=$(readlink -f /dev/mapper/uke-root)
+    [[ $mapper =~ ^/dev/dm-[0-9]+$ ]]
+    slaves=(/sys/class/block/"${mapper##*/}"/slaves/*)
+    [[ ${#slaves[@]} == 1 && ${slaves[0]##*/} == "${disk##*/}" ]]
+    [[ $(<"/sys/class/block/${mapper##*/}/dm/uuid") == "CRYPT-LUKS2-${luksid//-/}-uke-root" ]]
+}
+
+power_ready() {
+    [[ $(</sys/class/power_supply/qcom-battmgr-usb/online) == 1 &&
+       $(</sys/class/power_supply/qcom-battmgr-bat/capacity) -ge 80 ]] || exit 71
+}
+
+select_backup() {
+    local node count=0
+    for node in /sys/class/block/*; do
+        [[ -r $node/partition && $(readlink -f "$node") == */usb[0-9]*/* ]] || continue
+        [[ $(blkid -p -s LABEL -o value "/dev/${node##*/}" || :) == UKE_RECOVERY ]] || continue
+        external=/dev/${node##*/}
+        count=$((count+1))
+    done
+    [[ $count == 1 && $(blkid -p -s TYPE -o value "$external") == ext4 ]] || exit 72
+    backup_id=$(blkid -p -s UUID -o value "$external")
+    [[ $backup_id =~ ^[0-9a-f-]{36}$ && $(blockdev --getro "$external") == 0 ]] || exit 72
+}

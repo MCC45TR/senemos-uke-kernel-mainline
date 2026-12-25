@@ -1,0 +1,22 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -euf
+[[ -e /etc/initrd-release ]] || exit 0
+read -r -a args </proc/cmdline
+for arg in "${args[@]}"; do
+    case "$arg" in
+        root=PARTLABEL=userdata|root=PARTLABEL=linux|rd.uke.hwkm=*)
+            # The guard supplies this private link only after admitting the
+            # original device or its verified mapping. No speculative .device
+            # dependency on a mapper which plain installations do not have.
+            mkdir -p "$2/uke-root-guard.service.d" "$2/sysroot.mount.d" "$2/systemd-fsck-root.service.d"
+            printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=/usr/libexec/uke-hwkm-root' \
+                'TimeoutStartSec=120' >"$2/uke-root-guard.service.d/95-uke-hwkm.conf"
+            printf '%s\n' '[Unit]' 'Requires=uke-root-guard.service' 'After=uke-root-guard.service' \
+                '[Mount]' 'What=/run/uke-selected-root' >"$2/sysroot.mount.d/95-uke-hwkm.conf"
+            printf '%s\n' '[Unit]' 'Requires=uke-root-guard.service' 'After=uke-root-guard.service' \
+                '[Service]' 'ExecStart=' 'ExecStart=/usr/lib/systemd/systemd-fsck /run/uke-selected-root' \
+                >"$2/systemd-fsck-root.service.d/95-uke-hwkm.conf"
+            exit 0 ;;
+    esac
+done

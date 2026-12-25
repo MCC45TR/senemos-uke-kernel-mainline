@@ -114,7 +114,7 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_dis
  		msm_dp_ctrl_get_lane_count(dp->ctrl), panel->dsc_force,
  		panel->dsc_failed, panel->dsc_fallbacks, panel->dsc_last_error,
  		dsc_counter_valid, dsc_counter_valid ? panel->dsc_uncorrected : 0);
-@@ -2450,6 +2473,89 @@
+@@ -2450,6 +2473,92 @@
  		drm_mode_is_420_only(&msm_dp_display->connector->display_info, mode);
  }
  
@@ -167,9 +167,12 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_dis
 +		if (conn->connector_type != DRM_MODE_CONNECTOR_DSI)
 +			continue;
 +		cs = drm_atomic_get_new_connector_state(state, conn) ?: conn->state;
-+		if (!cs || !cs->crtc)
-+			continue;
-+		crtc = drm_atomic_get_new_crtc_state(state, cs->crtc);
++		/* O82 is fixed. A missing CRTC is also the handoff between
++		 * KWin and a DRM lessee, or a temporary DPMS blank. Neither
++		 * may strand the panel by taking its only DSC pair. Only an
++		 * explicit uncompressed DSI mode can release it here.
++		 */
++		crtc = cs && cs->crtc ? drm_atomic_get_new_crtc_state(state, cs->crtc) : NULL;
 +		if (!crtc || !qcom_uke_o82_raw_link_mode(&crtc->adjusted_mode)) {
 +			needed = true;
 +			break;
@@ -204,7 +207,7 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_dis
  int msm_dp_display_atomic_check(struct msm_dp *display,
  			       const struct drm_display_mode *mode,
  			       struct drm_connector_state *conn_state,
-@@ -2481,6 +2587,15 @@
+@@ -2481,6 +2590,15 @@
  		mode->clock, dp->link->link_caps.rate, dp->link->link_caps.num_lanes,
  		pixel_format == DP_PIXELFORMAT_YUV420, hdr,
  		info->is_hdmi ? info->max_tmds_clock : 0);
@@ -220,7 +223,7 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_dis
  	/* Keep eight-bit samples when chroma subsampling fits the link. */
  	if ((bpp == -ENOSPC || bpp == 18) && pixel_format == DP_PIXELFORMAT_RGB &&
  	    !state->hdr_enabled &&
-@@ -2535,7 +2650,8 @@
+@@ -2535,7 +2653,8 @@
  		return bpp;
  	state->bpp = bpp;
  	state->pixel_format = pixel_format;
@@ -230,7 +233,7 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_dis
  	state->vsc_enabled = pixel_format != DP_PIXELFORMAT_RGB || state->hdr_enabled ||
  		state->colorspace != DRM_MODE_COLORIMETRY_DEFAULT;
  	if (!state->vsc_enabled)
-@@ -2552,6 +2668,7 @@
+@@ -2552,6 +2671,7 @@
  	const struct msm_dp_display_private *dp;
  	struct drm_bridge_state *bridge_state;
  	enum dp_pixelformat pixel_format;
@@ -238,7 +241,7 @@ diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_dis
  
  	if (!display || display->is_edp || display->mst_active ||
  	    !display->bridge ||
-@@ -2564,16 +2681,18 @@
+@@ -2564,16 +2684,18 @@
  		if (!bridge_state)
  			return 0;
  		pixel_format = to_dp_bridge_state(bridge_state)->pixel_format;

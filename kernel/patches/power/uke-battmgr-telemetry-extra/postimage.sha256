@@ -1,0 +1,2 @@
+8c131540d3d71677e76f543036b91348ca236ba7905da06ffc518870be4287f4  drivers/power/supply/qcom_battmgr.c
+b919363f112e1f8a219c617522a84b3ab676521d2353ed485233ad189a9229a6  Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1

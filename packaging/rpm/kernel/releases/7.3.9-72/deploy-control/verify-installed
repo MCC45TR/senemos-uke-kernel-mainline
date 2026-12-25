@@ -1,0 +1,19 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# The installed copy is bound to the sibling inventory of one kernel ABI.
+set -Eeuo pipefail
+export LC_ALL=C
+here=$(dirname "$(realpath -e "$0")")
+if [[ ${0##*/} == verify-installed && $# == 3 ]]; then
+    root=$1 krel=$2 inventory=$3
+else
+    [[ $# -le 1 ]] || exit 2
+    root=${1:-/} krel=${here##*/} inventory=$here/SHA256SUMS
+fi
+[[ $krel =~ ^7[.]3[.][89]-[1-9][0-9]*-unstable$ && -s $inventory ]]
+cd -- "$root"
+sha256sum -c --strict --quiet "$inventory"
+cd "usr/lib/modules/$krel"
+find kernel -type f -print0 | sort -z | xargs -0 -r sha256sum |
+    cmp - "../../../lib/senemos/kernel-updates/$krel/modules.sha256"
+printf 'Verified %s boot and module files\n' "$krel"

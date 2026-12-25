@@ -34,9 +34,11 @@ module() {
     readelf -sW "$scratch/module.ko" |awk '$4=="FUNC" && $7!="UND" {print $8}' >"$scratch/functions"
     for symbol;do grep -Fxq "$symbol" "$scratch/functions" || fail "$symbol";done
 }
-begin '01 storage' SCSI_UFSHCD=y SCSI_UFS_QCOM=m PHY_QCOM_QMP_UFS=m
+begin '01 storage' SCSI_UFSHCD=y SCSI_UFS_QCOM=m PHY_QCOM_QMP_UFS=m \
+    SCSI_UFS_CRYPTO=y BLK_INLINE_ENCRYPTION=y QCOM_INLINE_CRYPTO_ENGINE=m
 builtin_functions ufshcd_mcq_req_to_hwq ufshcd_mcq_memory_alloc
 module drivers/ufs/host/ufs-qcom ufs_qcom_probe
+module drivers/soc/qcom/qcom_ice qcom_ice_resume qcom_ice_suspend qcom_ice_program_key qcom_ice_evict_key
 module drivers/phy/qualcomm/phy-qcom-qmp-ufs
 module drivers/md/dm-default-key
 module drivers/md/dm-snapshot
@@ -50,9 +52,28 @@ module drivers/misc/fastrpc fastrpc_cb_probe fastrpc_rpmsg_probe fastrpc_interna
 module drivers/remoteproc/qcom_q6v5_pas qcom_pas_probe
 module drivers/media/platform/qcom/sm7675-eva
 passed
-begin '04 USB and controllers' USB_DWC3=m USB_DWC3_DUAL_ROLE=y USB_DWC3_QCOM=m NETFILTER_XT_MATCH_CONNBYTES=m
+begin '04 USB and controllers' USB_DWC3=m USB_DWC3_DUAL_ROLE=y USB_DWC3_QCOM=m NETFILTER_XT_MATCH_CONNBYTES=m \
+    USB_ROLE_SWITCH=y USB_GADGET=y CONFIGFS_FS=y USB_LIBCOMPOSITE=m USB_CONFIGFS=m \
+    USB_CONFIGFS_F_UVC=y USB_CONFIGFS_F_UAC2=y USB_CONFIGFS_F_HID=y USB_CONFIGFS_RNDIS=y \
+    USB_F_UVC=m UVC_COMMON=m USB_F_UAC2=m USB_U_AUDIO=m USB_F_HID=m USB_F_RNDIS=m USB_U_ETHER=m
 module drivers/usb/dwc3/dwc3 __dwc3_set_mode dwc3_usb_role_switch_get
 module drivers/usb/dwc3/dwc3-qcom dwc3_qcom_probe
+module drivers/usb/gadget/libcomposite gadget_dev_desc_UDC_store configfs_composite_bind \
+    configfs_composite_unbind configfs_composite_disconnect usb_function_register usb_function_unregister
+module drivers/media/common/uvc
+module drivers/usb/gadget/function/u_audio g_audio_setup g_audio_cleanup
+module drivers/usb/gadget/function/u_ether gether_connect gether_disconnect gether_cleanup
+# usb_get_function_instance() requests each function by its usbfunc alias.
+gadget_function() {
+    local name=$1 prefix=$2
+    module "drivers/usb/gadget/function/usb_f_$name" "${prefix}_bind" "${prefix}_unbind" \
+        "${prefix}_set_alt" "${prefix}_disable" "${prefix}_setup"
+    [[ $(modinfo -F alias "$scratch/module.ko") == "usbfunc:$name" ]] || fail "usbfunc:$name"
+}
+gadget_function uvc uvc_function
+gadget_function uac2 afunc
+gadget_function hid hidg
+gadget_function rndis rndis
 module drivers/usb/gadget/function/usb_f_midi
 for item in microsoft nintendo playstation sony; do module "drivers/hid/hid-$item";done
 module drivers/input/joystick/xpad
@@ -95,7 +116,16 @@ begin '09 thermal' QCOM_SPMI_ADC5_GEN3=m QCOM_SPMI_TEMP_ALARM=m
 module drivers/iio/adc/qcom-spmi-adc5-gen3 adc5_gen3_do_conversion
 passed
 begin '10 touch and cover' TOUCHSCREEN_NT36532_UKE=m INPUT_QCOM_SMP2P_SWITCH=m
-module drivers/input/touchscreen/nt36532-uke/nt36532-uke-touch nvt_read_contacts nvt_uke_game_mode
+touch_driver=drivers/input/touchscreen/nt36532-uke/nt36532-uke-touch
+module "$touch_driver" nvt_uke_game_mode nvt_uke_read_frame nvt_uke_decode
+# The compiler can inline the reader into the shared IRQ and polling wrapper.
+if grep -Fxq nvt_scan_contacts "$scratch/functions"; then
+    for symbol in nvt_uke_pen_scan nvt_uke_pen_decode nvt_pressure_event nvt_button_filter game_mode_store; do
+        grep -Fxq "$symbol" "$scratch/functions" || fail "$symbol"
+    done
+else
+    grep -Fxq nvt_read_contacts "$scratch/functions" || fail nvt_read_contacts
+fi
 module drivers/input/misc/qcom-smp2p-switch smp2p_switch_probe
 passed
 begin '11 camera' RUST=y VIDEO_QCOM_CAMSS=y UKE_CAMERA_FLICKER=m

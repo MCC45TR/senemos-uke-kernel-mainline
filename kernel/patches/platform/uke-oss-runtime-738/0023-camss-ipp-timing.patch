@@ -1,0 +1,277 @@
+diff --git a/drivers/media/platform/qcom/camss/camss-csid-gen3.c b/drivers/media/platform/qcom/camss/camss-csid-gen3.c
+--- a/drivers/media/platform/qcom/camss/camss-csid-gen3.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-gen3.c
+@@ -10,6 +10,7 @@
+ #include <linux/io.h>
+ #include <linux/kernel.h>
+ #include <linux/of.h>
++#include <linux/qcom-camss-config.h>
+ 
+ #include "camss.h"
+ #include "camss-csid.h"
+@@ -406,6 +407,36 @@
+ 	return ((u64)hi << 32) | lo;
+ }
+ 
++/* Called only for a completed SM7675 PIX buffer with a timing subscriber. */
++void csid_7675_ipp_timing(struct csid_device *csid, struct camss_ipp_timing *timing)
++{
++	u64 end = csid_7675_tick(csid, CSID_860_IPP_EOF_CURRENT);
++	u64 prev = csid_7675_tick(csid, CSID_860_IPP_EOF_PREVIOUS);
++	u64 start = csid_7675_tick(csid, CSID_860_IPP_SOF_CURRENT);
++	u64 old = csid_7675_tick(csid, CSID_860_IPP_SOF_PREVIOUS);
++
++	/* The first frame, torn snapshots and ambiguous intervals are unusable. */
++	if (!prev || end <= prev || !old || start <= old ||
++	    old != csid_7675_tick(csid, CSID_860_IPP_SOF_PREVIOUS) ||
++	    start != csid_7675_tick(csid, CSID_860_IPP_SOF_CURRENT) ||
++	    prev != csid_7675_tick(csid, CSID_860_IPP_EOF_PREVIOUS) ||
++	    end != csid_7675_tick(csid, CSID_860_IPP_EOF_CURRENT))
++		return;
++
++	/* DMA may finish after the next frame starts. Require one start. */
++	if (start > end && old > prev && old < end) {
++		timing->flags = CAMSS_IPP_TIMING_PREVIOUS_SOF;
++		start = old;
++	} else if (start <= prev || start >= end || old >= prev) {
++		return;
++	}
++
++	timing->sof_ticks = start;
++	timing->eof_ticks = end;
++	timing->previous_eof_ticks = prev;
++	timing->flags |= CAMSS_IPP_TIMING_VALID;
++}
++
+ static void csid_7675_trace_ipp_done(struct csid_device *csid, u32 done)
+ {
+ 	u64 eof, previous, sof, previous_sof;
+diff --git a/drivers/media/platform/qcom/camss/camss-csid.h b/drivers/media/platform/qcom/camss/camss-csid.h
+--- a/drivers/media/platform/qcom/camss/camss-csid.h
++++ b/drivers/media/platform/qcom/camss/camss-csid.h
+@@ -243,6 +243,9 @@
+  */
+ bool csid_is_lite(struct csid_device *csid);
+ 
++struct camss_ipp_timing;
++void csid_7675_ipp_timing(struct csid_device *csid, struct camss_ipp_timing *timing);
++
+ /*
+  * csid_hw_version - CSID hardware version query
+  * @csid: CSID device
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -11,7 +11,9 @@
+ #include <linux/of.h>
+ #include <linux/scatterlist.h>
+ #include <linux/slab.h>
++#include <linux/qcom-camss-config.h>
+ #include <linux/uke-rgb.h>
++#include <media/v4l2-event.h>
+ #include <media/media-entity.h>
+ #include <media/v4l2-dev.h>
+ #include <media/v4l2-device.h>
+@@ -972,7 +974,115 @@
+ 	return input == 0 ? 0 : -EINVAL;
+ }
+ 
++/* vb2_fop_release() frees the first member after stopping the stream. */
++struct camss_pix_fh {
++	struct v4l2_fh fh;
++	u64 last_eof;
++	u32 last_csid;
++	bool timing;
++};
++
++static int camss_video_open(struct file *file)
++{
++	struct camss_video *video = video_drvdata(file);
++	struct camss_pix_fh *pix;
++
++	if (!video->ipp_timing)
++		return v4l2_fh_open(file);
++
++	pix = kzalloc_obj(*pix);
++	if (!pix)
++		return -ENOMEM;
++	v4l2_fh_init(&pix->fh, video_devdata(file));
++	v4l2_fh_add(&pix->fh, file);
++	return 0;
++}
++
++static int camss_timing_add(struct v4l2_subscribed_event *sev, unsigned int elems)
++{
++	struct camss_pix_fh *pix = container_of(sev->fh, struct camss_pix_fh, fh);
++
++	WRITE_ONCE(pix->timing, true);
++	return 0;
++}
++
++static void camss_timing_del(struct v4l2_subscribed_event *sev)
++{
++	struct camss_pix_fh *pix = container_of(sev->fh, struct camss_pix_fh, fh);
++
++	WRITE_ONCE(pix->timing, false);
++}
++
++static const struct v4l2_subscribed_event_ops camss_timing_ops = {
++	.add = camss_timing_add,
++	.del = camss_timing_del,
++};
++
++static int camss_video_subscribe(struct v4l2_fh *fh,
++				 const struct v4l2_event_subscription *sub)
++{
++	struct camss_video *video = video_get_drvdata(fh->vdev);
++
++	if (!video->ipp_timing || sub->type != V4L2_EVENT_CAMSS_IPP_TIMING ||
++	    sub->id || sub->flags)
++		return -EINVAL;
++
++	return v4l2_event_subscribe(fh, sub, 16, &camss_timing_ops);
++}
++
++void camss_video_ipp_done(struct camss_video *video, struct csid_device *csid,
++			  const struct camss_buffer *buf)
++{
++	struct v4l2_event event = { .type = V4L2_EVENT_CAMSS_IPP_TIMING };
++	struct camss_ipp_timing timing = {};
++	struct camss_pix_fh *pix;
++	struct v4l2_fh *owner;
++
++	/* The capture queue owns this fh until all buffers have returned. */
++	owner = READ_ONCE(video->vb2_q.owner);
++	if (!owner)
++		return;
++	pix = container_of(owner, struct camss_pix_fh, fh);
++	if (!READ_ONCE(pix->timing))
++		return;
++
++	timing.completion_ns = buf->vb.vb2_buf.timestamp;
++	timing.completion_boot_ns = ktime_mono_to_any(timing.completion_ns, TK_OFFS_BOOT);
++	timing.sequence = buf->vb.sequence;
++	timing.index = buf->vb.vb2_buf.index;
++	timing.csid = csid->id;
++	csid_7675_ipp_timing(csid, &timing);
++
++	/*
++	 * DMA completion can fall on either side of the EOF latch update.
++	 * A stable snapshot alone does not prove that the interval is new.
++	 * The VFE output lock serializes these per-handle observations.
++	 */
++	if (!timing.sequence || timing.csid != pix->last_csid) {
++		pix->last_eof = 0;
++		pix->last_csid = timing.csid;
++	}
++	if (timing.flags & CAMSS_IPP_TIMING_VALID) {
++		u64 last = pix->last_eof;
++
++		if (timing.eof_ticks > last)
++			pix->last_eof = timing.eof_ticks;
++		if (last && timing.previous_eof_ticks != last) {
++			timing.sof_ticks = 0;
++			timing.eof_ticks = 0;
++			timing.previous_eof_ticks = 0;
++			timing.flags = 0;
++		}
++	}
++
++	static_assert(sizeof(timing) == sizeof(event.u.data), "Unexpected IPP event size");
++	memcpy(event.u.data, &timing, sizeof(timing));
++	v4l2_event_queue_fh(owner, &event);
++}
++
+ static const struct v4l2_ioctl_ops msm_vid_ioctl_ops = {
++	.vidioc_subscribe_event		= camss_video_subscribe,
++	.vidioc_unsubscribe_event	= v4l2_event_unsubscribe,
+ 	.vidioc_querycap		= video_querycap,
+ 	.vidioc_enum_fmt_vid_cap	= video_enum_fmt,
+ 	.vidioc_enum_framesizes		= video_enum_framesizes,
+@@ -1062,7 +1172,7 @@
+ static const struct v4l2_file_operations msm_vid_fops = {
+ 	.owner          = THIS_MODULE,
+ 	.unlocked_ioctl = video_ioctl2,
+-	.open           = v4l2_fh_open,
++	.open           = camss_video_open,
+ 	.release        = vb2_fop_release,
+ 	.poll           = vb2_fop_poll,
+ 	.mmap		= vb2_fop_mmap,
+@@ -1207,6 +1317,7 @@
+ 	vdev->lock = &video->lock;
+ 	strscpy(vdev->name, name, sizeof(vdev->name));
+ 
++	video_set_drvdata(vdev, video);
+ 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
+ 	if (ret < 0) {
+ 		dev_err(v4l2_dev->dev, "Failed to register video device: %d\n",
+@@ -1214,7 +1325,6 @@
+ 		goto error_video_register;
+ 	}
+ 
+-	video_set_drvdata(vdev, video);
+ 	atomic_inc(&video->camss->ref_count);
+ 
+ 	return 0;
+diff --git a/drivers/media/platform/qcom/camss/camss-video.h b/drivers/media/platform/qcom/camss/camss-video.h
+--- a/drivers/media/platform/qcom/camss/camss-video.h
++++ b/drivers/media/platform/qcom/camss/camss-video.h
+@@ -59,6 +59,7 @@
+ 	unsigned int line_based;
+ 	bool rdi860_padded_raw10;
+ 	bool ife860_ubwc;
++	bool ipp_timing;
+ 	bool uke_camera_led_active;
+ 	struct camss_ife860_ubwc_layout ubwc;
+ 	const struct camss_format_info *formats;
+@@ -76,5 +77,8 @@
+ 		       const char *name);
+ 
+ void msm_video_unregister(struct camss_video *video);
++struct csid_device;
++void camss_video_ipp_done(struct camss_video *video, struct csid_device *csid,
++			  const struct camss_buffer *buf);
+ 
+ #endif /* QC_MSM_CAMSS_VIDEO_H */
+diff --git a/include/uapi/linux/qcom-camss-config.h b/include/uapi/linux/qcom-camss-config.h
+--- a/include/uapi/linux/qcom-camss-config.h
++++ b/include/uapi/linux/qcom-camss-config.h
+@@ -393,4 +393,38 @@
+ 						    CAMSS_IFE860_AWB_COLS];
+ } __attribute__((aligned(8)));
+ 
++/* V4L2_EVENT_PRIVATE_START + 0x860. Subscribe on the main PIX capture fd. */
++#define V4L2_EVENT_CAMSS_IPP_TIMING	0x08000860
++#define CAMSS_IPP_TIMING_VALID		(1U << 0)
++#define CAMSS_IPP_TIMING_PREVIOUS_SOF	(1U << 1)
++
++/**
++ * struct camss_ipp_timing - V4L2_EVENT_CAMSS_IPP_TIMING data, native endian
++ * @completion_ns: exact CLOCK_MONOTONIC timestamp of the image buffer
++ * @completion_boot_ns: same completion in CLOCK_BOOTTIME for IIO correlation
++ * @sof_ticks: matched receiver start, zero without CAMSS_IPP_TIMING_VALID
++ * @eof_ticks: receiver end, zero without CAMSS_IPP_TIMING_VALID
++ * @previous_eof_ticks: preceding receiver end, zero if invalid
++ * @sequence: image buffer sequence, independent of the V4L2 event counter
++ * @index: image buffer index
++ * @csid: receiver index, not a sensor identity
++ * @flags: valid pair and whether the previous start latch was selected
++ * @reserved: zero
++ *
++ * Match sequence, index and timestamp on this stream. Receiver ticks are
++ * not nanoseconds or exposure times. Reject missing or invalid pairs.
++ */
++struct camss_ipp_timing {
++	__aligned_u64 completion_ns;
++	__aligned_u64 completion_boot_ns;
++	__aligned_u64 sof_ticks;
++	__aligned_u64 eof_ticks;
++	__aligned_u64 previous_eof_ticks;
++	__u32 sequence;
++	__u32 index;
++	__u32 csid;
++	__u32 flags;
++	__u32 reserved[2];
++};
++
+ #endif /* _UAPI_LINUX_QCOM_CAMSS_CONFIG_H */

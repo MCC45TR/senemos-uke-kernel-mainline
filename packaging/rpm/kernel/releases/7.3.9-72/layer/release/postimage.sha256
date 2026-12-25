@@ -1,0 +1,7 @@
+38c0e2b9192bd4e6f0633223b526d5b14d3a1f90a0f597202d03d56f9c5dc28f  drivers/base/core.c
+fddcea05227bceed4b350a7eb1927811085d219ced72803399faf329031152d7  drivers/bluetooth/hci_qca.c
+3d4f6c51ed9319e310e0d378deb1f15eafa961c04efdc69a828c0da5aedcd994  drivers/net/wireless/ath/ath11k/core.h
+59a2481fdcf784e0b005a741ec3ab3872b325609b8439e0fb4ad7b271aa4825a  drivers/net/wireless/ath/ath11k/mac.c
+d4c353ccfc139d316ffd042790c00b5fa8e4cd1b9df2778df7628ee79fb55f24  drivers/net/wireless/ath/ath11k/wmi.c
+f261ce60b2752cfa588817aa8a972cb53f06798016472fad9771864d66235b73  drivers/net/wireless/ath/ath11k/wmi.h
+c8eaa45d2650473e6f3c46ca85afda72870b0ad1656f46fe4deacf5ab53d81d2  drivers/net/wireless/ath/ath11k/ahb.c

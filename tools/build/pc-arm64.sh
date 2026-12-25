@@ -41,7 +41,7 @@ prepare_kernel() {
     export KRUSTFLAGS=-Dwarnings HOSTRUSTFLAGS=-Dwarnings
     export KBUILD_BUILD_USER=senemos KBUILD_BUILD_HOST=pc KBUILD_BUILD_VERSION=1
     export CCACHE_DISABLE=1
-    [[ $(make -s --no-print-directory -C "$src" kernelversion) == 7.3.8 ]] || die 'Expected Linux 7.3.8'
+    [[ $(make -s --no-print-directory -C "$src" kernelversion) == 7.3.9 ]] || die 'Expected Linux 7.3.9'
 }
 if [[ $mode == build || $mode == --image-only ]]; then prepare_kernel "$1" "$2"; fi
 tag=senemos-private-arm64-v1
@@ -78,10 +78,18 @@ if [[ -d latest ]]; then check_owned latest/rpms; fi
 # Keep one counter per Linux base, independent of the COPR allocator.
 # The published pair is authoritative if interrupted between the atomic
 # directory exchange and writing the small persistent counter.
-version=7.3.8
+version=7.3.9
 counter=last-rpm-$version
 last=0
 for record in "$counter" latest/rpms/REVISION; do
+    # A successful build of another base cannot advance this counter.
+    if [[ $record == latest/rpms/REVISION && -e $record ]]; then
+        [[ -f latest/kernel.release && ! -L latest/kernel.release && -O latest/kernel.release ]] ||
+            die "Missing or unsafe development ABI"
+        previous_abi=$(<latest/kernel.release)
+        [[ $previous_abi =~ ^7[.]3[.][0-9]+-uke-local$ ]] || die "Unexpected development ABI"
+        [[ $previous_abi == "$version-uke-local" ]] || continue
+    fi
     if [[ -e $record || -L $record ]]; then
         [[ -f $record && -O $record && ! -L $record ]] || die "Unsafe $record"
         number=$(<"$record")
@@ -131,9 +139,11 @@ save_revision() {
 # Preserve a recovered counter even if an image-only build replaces latest.
 if (( last )) && [[ ! -f $counter || $(<"$counter") != "$last" ]]; then save_revision "$last"; fi
 package_kernel() {
+    local started=$SECONDS
     printf 'Packaging local RPMs %s-%s\n' "$version" "$revision"
     env -u LD_LIBRARY_PATH bash "$here/pc-arm64-rpm.sh" "$state" "$1" "$revision"
     (( $(free_kib) > 24*1024*1024 )) || die 'Disk reserve reached'
+    printf 'UKE_BUILD_STAGE rpm_package elapsed_s=%d\n' "$((SECONDS - started))"
 }
 publish() {
     check_owned "$2"
@@ -152,9 +162,43 @@ if [[ $mode == --rpm-only ]]; then
 fi
 out=$state/work/obj
 result=$state/work/result
-cp -- "$config" "$out/.config"
-# Non-bootable development build. Never embed a previous build's initramfs.
-bash "$src/scripts/config" --file "$out/.config" --set-str INITRAMFS_SOURCE ''
+# Kbuild tracks source and header dependencies in the same absolute O= path.
+# Keep a single reusable object tree, disposable on any error.
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/uke-build
+objects=$cache/senemos-objects-v1
+reuse=off
+if [[ ${SENEMOS_INCREMENTAL:-0} == 1 && -d $cache && -O $cache && ! -L $cache &&
+      $(stat -c %d "$cache") == "$(stat -c %d "$state")" ]]; then
+    exec 7<"$cache"
+    flock -xn 7 || die 'Shared kernel cache is busy'
+    identity=$({
+        printf '%s\n' "$state" "$src" "$PATH" "${RUST_LIB_SRC:-}" "${LD_LIBRARY_PATH:-}"
+        stat -Lc '%d:%i' "$src"
+        sha256sum "$config" "$0"
+        for tool in clang rustc ld.lld bindgen llvm-ar gcc; do
+            stat -Lc '%n %i %s %y' "$(command -v "$tool")"
+            "$tool" --version
+        done
+    } | sha256sum | cut -d' ' -f1)
+    reuse=cold
+    if [[ -e $objects || -L $objects ]]; then
+        owned "$objects" && [[ -f $objects/.senemos-key && ! -L $objects/.senemos-key ]] ||
+            die 'Refusing unexpected kernel cache'
+        mv --no-copy -T "$objects" "$out"
+        if [[ $(<"$out/.senemos-key") == "$identity" && -f $out/.config ]]; then
+            reuse=warm
+        else
+            mv -T "$out" work/stale
+            mkdir -m700 "$out"
+        fi
+    fi
+fi
+printf 'UKE_BUILD_OBJECTS %s\n' "$reuse"
+if [[ $reuse != warm ]]; then
+    cp -- "$config" "$out/.config"
+    # Development builds never embed a previous build's initramfs.
+    bash "$src/scripts/config" --file "$out/.config" --set-str INITRAMFS_SOURCE ''
+fi
 build=(make -s --no-print-directory -C "$src" O="$out" -j"$jobs")
 "${build[@]}" olddefconfig
 for flag in ARM64 ARCH_QCOM MODULES MODULE_SIG_FORCE MODULE_SIG_ALL RUST; do
@@ -162,31 +206,47 @@ for flag in ARM64 ARCH_QCOM MODULES MODULE_SIG_FORCE MODULE_SIG_ALL RUST; do
 done
 "${build[@]}" rustavailable
 release=$("${build[@]}" kernelrelease)
-[[ $release == 7.3.8-uke-local ]] || die "Unexpected ABI $release"
-printf 'Building %s with %s jobs\n' "$release" "$jobs"
+[[ $release == 7.3.9-uke-local ]] || die "Unexpected ABI $release"
+printf 'Building %s with %s jobs from %s\n' "$release" "$jobs" "$src"
+started=$SECONDS
+printf 'UKE_BUILD_STAGE prepare elapsed_s=%d\n' "$started"
 setsid "${build[@]}" Image modules qcom/sm7675-xiaomi-uke.dtb &
 child=$!
 while kill -0 "$child" 2>/dev/null; do
     (( $(free_kib) > 24*1024*1024 )) || die 'Disk reserve reached'
-    sleep 3
+    sleep 1
 done
 wait "$child"
 child=
+printf 'UKE_BUILD_STAGE kernel_compile elapsed_s=%d jobs=%d\n' "$((SECONDS - started))" "$jobs"
+started=$SECONDS
 llvm-readelf -h "$out/vmlinux" | grep -E 'Machine:.*AArch64'
 "${build[@]}" modules_install INSTALL_MOD_PATH="$state/work/modules" INSTALL_MOD_STRIP=1 DEPMOD=true
 mods=$state/work/modules/lib/modules/$release
 find "$mods" -maxdepth 1 -type l \( -name build -o -name source \) -delete
 [[ -n $(find "$mods/kernel" -name '*.ko*' -print -quit) ]] || die 'No modules built'
-tar -C "$state/work/modules" -cf - lib | zstd -T4 -3 -q >"$result/modules.tar.zst"
+tar -C "$state/work/modules" -cf - lib | zstd -T"$jobs" -3 -q >"$result/modules.tar.zst"
 cp "$out/arch/arm64/boot/Image" "$out/arch/arm64/boot/dts/qcom/sm7675-xiaomi-uke.dtb" \
     "$out/System.map" "$out/Module.symvers" "$out/certs/signing_key.x509" "$result/"
 cp "$out/.config" "$result/config"
 printf '%s\n' "$release" >"$result/kernel.release"
 (cd "$result"; sha256sum Image sm7675-xiaomi-uke.dtb System.map Module.symvers config kernel.release modules.tar.zst signing_key.x509 >SHA256SUMS)
+printf 'UKE_BUILD_STAGE module_install_compress elapsed_s=%d\n' "$((SECONDS - started))"
 if [[ $mode != --image-only ]]; then
     package_kernel "$result"
     mv -T work/rpms work/result/rpms
 fi
 publish work/result latest
+if [[ $reuse != off ]]; then
+    # Do not retain the private module signing key across builds.
+    rm -f -- "$out/certs/signing_key.pem"
+    cp work/.owner "$out/"
+    printf '%s\n' "$identity" >"$out/.senemos-key"
+    size=$(du -skx -- "$out" | cut -f1)
+    if bash "$here/pc-cache.sh" before "$size"; then
+        mv --no-copy -T "$out" "$objects"
+        printf 'UKE_BUILD_CACHE stored_kib=%s\n' "$size"
+    fi
+fi
 if [[ $mode != --image-only ]]; then printf '%s\n' "$state"/latest/rpms/*.rpm; fi
 printf 'Development output only. %s/latest (%s, %ss)\n' "$state" "$(du -sh latest | cut -f1)" "$SECONDS"

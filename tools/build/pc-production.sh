@@ -17,15 +17,31 @@ if [[ $mode == --test-candidate ]];then
     [[ -d $tree && -f $rpmdb && $sha =~ ^[0-9a-f]{64}$ && $core =~ ^[0-9a-f]{64}$ ]]
     mode=--verify-production
 fi
-case $mode in --production|--verify-production|--check-production) ;; *) exit 2;; esac
+case $mode in --production|--prepare-source|--verify-production|--check-production) ;; *) exit 2;; esac
 state=$parent/.senemos-arm64
 [[ -d $state && ! -L $state && -O $state && $(stat -c %a "$state") == 700 ]]
 [[ $(<"$state/.owner") == senemos-private-arm64-v1 ]]
 exec 9<"$state"
 flock -n 9 || { echo 'Build in progress' >&2;exit 1; }
 cd "$state"
+# A copied tools/build directory alone cannot validate the RPMs.
+if [[ $mode == --production || $mode == --verify-production ]]; then
+    package_inputs=(packaging/rpm/kernel/deploy-control/{check-tree.sh,check-boot.sh,verify-installed}
+                    tools/build/inspect-embedded-initramfs.sh)
+    if [[ $mode == --production ]]; then
+        package_inputs+=(packaging/rpm/kernel/pc-deploy-control.spec)
+    fi
+    for input in "${package_inputs[@]}"; do
+        path=$here/../../$input
+        [[ -f $path && -s $path && -r $path ]] || {
+            echo "Missing package input: $input" >&2
+            exit 1
+        }
+    done
+fi
 case $mode in
     --production) needed=44; files=500000; mem=8192 ;;
+    --prepare-source) needed=31; files=180000; mem=3072 ;;
     --verify-production) needed=29; files=160000; mem=4096 ;;
     --check-production) needed=26; files=120000; mem=2048 ;;
 esac
@@ -48,7 +64,7 @@ if [[ $mode == --verify-production && ( ! -s production/kernel.release || ! -s p
     exit 1
 fi
 if [[ $4 == --test-candidate ]];then
-    recorded=$(awk '$2 ~ /^rpms\/senemos-uke-linux-kernel-mainline-unstable-core-7[.]3[.]8-[0-9]+[.]fc46[.]aarch64[.]rpm$/ {print $1}' production/SHA256SUMS)
+    recorded=$(awk '$2 ~ /^rpms\/senemos-uke-linux-kernel-mainline-(unstable|dev)-core-7[.]3[.][89]-[0-9]+[.]fc46[.]aarch64[.]rpm$/ {print $1}' production/SHA256SUMS)
     [[ $recorded == "$core" ]] || { echo 'Core digest mismatch' >&2;exit 1; }
     printf '%s  %s\n' "$sha" "${srpm##*/}" |cmp -s - production/source.sha256 || {
         echo 'Source receipt mismatch' >&2;exit 1
@@ -79,9 +95,11 @@ if [[ $mode == --verify-production ]]; then
     if [[ $4 == --test-candidate ]];then
         release=$(<"$work/review/kernel.release")
         TMPDIR="$work" bash "$here/test-pc-oss-groups.sh" "$work/review/root/usr/lib/modules/$release"
+        TMPDIR="$work" env -u LD_LIBRARY_PATH bash "$here/test-pc-audio-routes.sh" "$work/review/root" "$release"
         env -u LD_LIBRARY_PATH bash "$here/pc-transaction.sh" "$state" "$rpmdb" --locked
         bash "$here/pc-oss-arm64.sh" "$tree" "$srpm" "$sha" --extended
         bash "$here/pc-storage-arm64.sh" "$state" "$core" --test-drivers-arm64
+        bash "$here/pc-storage-arm64.sh" "$state" "$core" --test-sleep-arm64
         archive=$work/review/uke-kernel-devel.tar.xz
         if ! tar -tJf "$archive" |grep -Fx 'uke-kernel-devel/headers.sha256' >/dev/null;then
             echo 'Candidate requires the active kernel-devel header manifest' >&2
@@ -93,13 +111,25 @@ if [[ $mode == --verify-production ]]; then
     fi
     exit 0
 fi
-setsid bash "$here/pc-build-source.sh" "$work" "$srpm" "$sha" "$mode" &
+# The worker can spend hours inside chroot. A concurrent in-place edit
+# must never become a second command when Bash returns from that call.
+snapshot=$work/worker-tools
+mkdir -m700 "$snapshot"
+for input in "$here"/pc-*.{sh,rs} "$here/test-pc-kbuild-rust.sh"; do
+    [[ -f $input && ! -L $input ]]
+    install -m500 "$input" "$snapshot/"
+done
+for copy in "$snapshot"/*; do
+    cmp "$copy" "$here/${copy##*/}"
+done
+setsid bash "$snapshot/pc-build-source.sh" "$work" "$srpm" "$sha" "$mode" &
 pid=$!
 while kill -0 "$pid" 2>/dev/null;do
     df -Pk . |awk 'NR==2{exit ($4<24*1024*1024)}' || { echo 'Disk reserve reached' >&2;exit 1; }
     sleep 3
 done
 wait "$pid"
+if [[ $mode == --prepare-source ]];then pid=; echo "Source preparation complete"; exit 0;fi
 if [[ $mode == --check-production ]];then pid=;echo "Source, toolchain and ARM64 probes passed";exit 0;fi
 pid=
 export SENEMOS_SDK_LD_PATH=${LD_LIBRARY_PATH:-}

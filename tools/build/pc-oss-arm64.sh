@@ -72,8 +72,10 @@ if (( $# >= 3 ));then
         echo 'Source RPM digest mismatch' >&2
         exit 1
     }
-    [[ $(rpm -qp --qf '%{NAME} %{ARCH} %{SOURCEPACKAGE} %{FILEDIGESTALGO}' "$srpm") == \
-        'senemos-uke-linux-kernel-mainline-unstable aarch64 1 8' ]]
+    case $(rpm -qp --qf '%{NAME} %{ARCH} %{SOURCEPACKAGE} %{FILEDIGESTALGO}' "$srpm") in
+        senemos-uke-linux-kernel-mainline-unstable" aarch64 1 8"|senemos-uke-linux-kernel-mainline-dev" aarch64 1 8") ;;
+        *) exit 1 ;;
+    esac
     rpm -qp --qf '[%{FILENAMES}\t%{FILEDIGESTS}\t%{FILEMODES:perms}\n]' "$srpm" >"$work/digests"
     printf 'Verified source RPM %s\n' "$3"
     archives=(uke-oss-runtime-738.tar.xz)
@@ -159,7 +161,15 @@ if (( ${#layers[@]} ));then
     CC="$work/cc" bash "${layers[0]}/test-pno.sh" "$work/tree"
     CC="$work/cc" bash "${layers[1]}/test-ready.sh" "$work/tree"
     CC="$work/cc" bash "${layers[2]}/test-wire.sh" "$work/tree"
-    printf '%s\n' check twt probe capability check >"$work/runs"
+    printf '%s\n' check twt >"$work/runs"
+    if grep -q '  drivers/net/wireless/ath/ath11k/ahb[.]c$' "${layers[0]}/before.sha256";then
+        echo wow-pm >>"$work/runs"
+    fi
+    printf '%s\n' probe capability >>"$work/runs"
+    if [[ -f ${layers[1]}/0002-fastrpc-page-rollback.patch ]];then
+        echo pages >>"$work/runs"
+    fi
+    echo check >>"$work/runs"
 else
     : >"$work/runs"
 fi
@@ -167,6 +177,9 @@ CC="$work/cc" bash "$assets/check.sh" "$work/tree"
 ufs=()
 if [[ -f $assets/ufs-lu.c ]];then
     ufs=(ufs-lu)
+    if grep -q "  drivers/soc/qcom/ice[.]c$" "$assets/before.sha256";then
+        ufs+=(ice-pm)
+    fi
 fi
 prime=()
 if [[ -f $assets/prime.sh ]]; then
@@ -180,8 +193,18 @@ iris=()
 if [[ -f $assets/iris-check.sh ]]; then
     iris=(iris-queue iris-geometry)
 fi
-printf '%s\n' "${ufs[@]}" dp dp-jack dp-status "${scanout[@]}" gem "${prime[@]}" eva usb usb-link drain \
-    "${iris[@]}" check adc touch stats charge pen game test test >>"$work/runs"
+extra=(eva usb usb-link drain)
+protection=()
+if [[ -f $assets/protection.c ]];then
+    protection=(protection)
+fi
+# The initial fixture set predates EVA events, role switching,
+# link power and AudioReach drain. Only its exact manifest has 13 tests.
+if [[ $(sha256sum <"$assets/SHA256SUMS" |cut -d' ' -f1) == 24dde73542fd4945e7a8265fbeaf11273109c18a7cb00fdf0fe70df6fb60da8e ]];then
+    extra=()
+fi
+printf '%s\n' "${ufs[@]}" dp dp-jack dp-status "${scanout[@]}" gem "${prime[@]}" "${extra[@]}" \
+    "${iris[@]}" check adc touch stats charge "${protection[@]}" pen game test test >>"$work/runs"
 cmp "$work/runs" "$work/passed"
 # Build the same no_std detector, state machine and FFI with target libcore.
 # Only the test harness uses the target standard library. A missing or

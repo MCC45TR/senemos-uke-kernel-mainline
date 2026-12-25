@@ -5,7 +5,7 @@
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
-[[ $# == 2 && $2 =~ ^7[.]3[.]8-[1-9][0-9]*-unstable$ && $EUID != 0 ]]
+[[ $# == 2 && $2 =~ ^7[.]3[.][89]-[1-9][0-9]*-unstable$ && $EUID != 0 ]]
 bash "$(dirname "$(realpath -e "$0")")/pc-prerequisites.sh" --verify-production
 review=$(realpath -e "$1")
 release=$2
@@ -56,7 +56,18 @@ run() {
         </dev/null >"$mode.log" 2>&1 &
     guest=$!
 }
-run normal Image "$SENEMOS_VM_FEDORA_DTB" "$SENEMOS_VM_FEDORA_INITRD" 300s
+# Emulated coldplug can outlast Fedora's device deadline. Only the normal
+# guest needs a longer wait for serial-getty. Preserve the pinned inputs.
+bootconfig -l "$SENEMOS_VM_FEDORA_INITRD" >normal.cfg
+sed -i '/^kernel.rd.systemd.show_status = /a kernel.systemd.default_device_timeout_sec = "120s"' normal.cfg
+grep -Fxq 'kernel.systemd.default_device_timeout_sec = "120s"' normal.cfg
+cp "$SENEMOS_VM_FEDORA_INITRD" normal.initrd
+chmod u+w normal.initrd
+bootconfig -d normal.initrd
+bootconfig -a normal.cfg normal.initrd >/dev/null
+bootconfig -l normal.initrd |cmp - normal.cfg
+sha256sum normal.initrd >>inputs
+run normal Image "$SENEMOS_VM_FEDORA_DTB" normal.initrd 300s
 while kill -0 "$guest" 2>/dev/null && ! grep -Fq "fedora login:" normal.log;do
     if grep -Fq "Kernel panic" normal.log;then exit 1;fi
     sleep 1

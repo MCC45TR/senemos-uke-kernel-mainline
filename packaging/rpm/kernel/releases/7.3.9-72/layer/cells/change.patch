@@ -1,0 +1,652 @@
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -27,6 +27,7 @@
+ #include <linux/power/uke-typec.h>
+ #include <linux/property.h>
+ #include <linux/reboot.h>
++#include <linux/remoteproc/qcom_rproc.h>
+ #include <linux/soc/qcom/pdr.h>
+ #include <linux/soc/qcom/pmic_glink.h>
+ #include <linux/math.h>
+@@ -520,6 +521,8 @@
+ 	UKE_OBSERVE_FG_LIFETIME,
+ 	UKE_OBSERVE_DUAL_AGING,
+ 	UKE_OBSERVE_DUAL_STATE,
++	UKE_OBSERVE_PAIR,
++	UKE_OBSERVE_CAPACITY,
+ };
+ 
+ static const u32 uke_pump_fields[] = {
+@@ -557,6 +560,27 @@
+ 	UKE_XM_FG1_IBATT, UKE_XM_FG2_IBATT,
+ };
+ 
++/* Keep the two voltage and two current requests adjacent for load steps. */
++enum uke_pair_index {
++	PAIR_V, PAIR_I = 2, PAIR_T = 4, PAIR_RM = 6, PAIR_SOC = 8,
++	PAIR_FCC = 10, PAIR_SOH = 12, PAIR_CYCLES = 14,
++};
++
++static const u32 uke_pair_fields[] = {
++	[PAIR_V] = UKE_XM_FG1_VOL, UKE_XM_FG2_VOL,
++	[PAIR_I] = UKE_XM_FG1_IBATT, UKE_XM_FG2_IBATT,
++	[PAIR_T] = UKE_XM_FG1_TEMP, UKE_XM_FG2_TEMP,
++	[PAIR_RM] = UKE_XM_FG1_RM, UKE_XM_FG2_RM,
++	[PAIR_SOC] = UKE_XM_FG1_RSOC, UKE_XM_FG2_RSOC,
++	[PAIR_FCC] = UKE_XM_FG1_FCC, UKE_XM_FG2_FCC,
++	[PAIR_SOH] = UKE_XM_FG1_SOH, UKE_XM_FG2_SOH,
++	[PAIR_CYCLES] = UKE_XM_FG1_CYCLE, UKE_XM_FG2_CYCLE,
++};
++
++static const u32 uke_capacity_fields[] = {
++	BATT_CHG_FULL, BATT_CHG_FULL_DESIGN,
++};
++
+ static const u32 uke_pen_dock_fields[] = {
+ 	UKE_XM_PEN_SOC, UKE_XM_PEN_TX_SS, UKE_XM_PEN_PLACE_ERR,
+ };
+@@ -565,7 +589,7 @@
+ 	UKE_XM_SHUTDOWN_DELAY,
+ };
+ 
+-#define UKE_SNAPSHOT_MAX	10
++#define UKE_SNAPSHOT_MAX	16
+ #define UKE_SNAPSHOT(_fields, ...) {						\
+ 	.fields = _fields,							\
+ 	.count = ARRAY_SIZE(_fields) +						\
+@@ -588,6 +612,8 @@
+ 	[UKE_OBSERVE_FG_LIFETIME] = UKE_SNAPSHOT(uke_fg_lifetime_fields, .gauge = true),
+ 	[UKE_OBSERVE_DUAL_AGING] = UKE_SNAPSHOT(uke_dual_aging_fields, .gauge = true, .dual = true),
+ 	[UKE_OBSERVE_DUAL_STATE] = UKE_SNAPSHOT(uke_dual_state_fields, .gauge = true, .dual = true),
++	[UKE_OBSERVE_PAIR] = UKE_SNAPSHOT(uke_pair_fields, .gauge = true, .dual = true),
++	[UKE_OBSERVE_CAPACITY] = UKE_SNAPSHOT(uke_capacity_fields, .gauge = true),
+ };
+ 
+ static bool uke_snapshot_kind(enum qcom_battmgr_uke_observation_kind kind)
+@@ -604,15 +630,25 @@
+ 	return kind != UKE_OBSERVE_PEN_DOCK || READ_ONCE(uke_focus_pen_304_observe);
+ }
+ 
++static int qcom_battmgr_uke_battery_property(int property, bool to_wire);
++
++static u32 uke_snapshot_wire(enum qcom_battmgr_uke_observation_kind kind, u32 field)
++{
++	return kind == UKE_OBSERVE_CAPACITY ?
++		qcom_battmgr_uke_battery_property(field, true) : field;
++}
++
+ static bool uke_snapshot_valid(enum qcom_battmgr_uke_observation_kind kind,
+ 			       u32 opcode, u32 property)
+ {
+ 	unsigned int i;
+ 
+-	if (!uke_snapshot_enabled(kind) || opcode != UKE_INPUT_SUSPEND_GET)
++	if (!uke_snapshot_enabled(kind) ||
++	    opcode != (kind == UKE_OBSERVE_CAPACITY ? BATTMGR_BAT_PROPERTY_GET :
++						       UKE_INPUT_SUSPEND_GET))
+ 		return false;
+ 	for (i = 0; i < uke_snapshots[kind].count; i++)
+-		if (uke_snapshots[kind].fields[i] == property)
++		if (uke_snapshot_wire(kind, uke_snapshots[kind].fields[i]) == property)
+ 			return true;
+ 	return false;
+ }
+@@ -631,6 +667,23 @@
+ 	unsigned long deadline;
+ };
+ 
++#define UKE_HISTORY_SIZE 16
++
++struct uke_imbalance {
++	u64 end;
++	s32 uv, temp, rm, fcc, soc, soh;
++	u32 ambiguous;
++};
++
++/* Only successful full reads update this history, under battmgr->lock. */
++struct uke_pair_log {
++	struct qcom_battmgr_uke_observation epoch;
++	u64 boot, duration;
++	u32 last[UKE_SNAPSHOT_MAX];
++	struct uke_imbalance entries[UKE_HISTORY_SIZE];
++	unsigned int head, count;
++};
++
+ struct qcom_battmgr_uke_current_band {
+ 	s32 min_temperature, max_temperature;
+ 	u32 current_max_ua, voltage_max_uv;
+@@ -678,6 +731,7 @@
+ 
+ 	bool service_up;
+ 	struct qcom_battmgr_uke_transaction transaction;
++	struct uke_pair_log *pair_log;
+ 	/* Observational only; access under lock and transaction.lock. */
+ 	struct qcom_battmgr_uke_settings settings_observation;
+ 	struct qcom_battmgr_uke_event_power event_power;
+@@ -3621,6 +3675,8 @@
+ 	       !tx->desynced && !tx->suspended && !tx->removing;
+ }
+ 
++static const struct attribute_group *uke_battery_groups[];
++
+ static void qcom_battmgr_uke_publish_battery(struct work_struct *work)
+ {
+ 	static const unsigned int properties[] = {
+@@ -3632,6 +3688,7 @@
+ 	struct power_supply_config config = {
+ 		.drv_data = battmgr,
+ 		.fwnode = dev_fwnode(battmgr->dev),
++		.attr_grp = uke_battery_groups,
+ 	};
+ 	const struct power_supply_desc *desc = &sm8350_bat_psy_desc;
+ 	struct power_supply *battery;
+@@ -5214,6 +5271,132 @@
+ 	}
+ }
+ 
++/* Only profiles with an audited dual selector map belong here. */
++static const struct uke_gauge_profile {
++	const char *name;
++	u8 digest[32];
++} uke_gauge_profiles[] = {
++	{
++		.name = "global-3.0.304.0",
++		.digest = {
++			0xd8, 0xbf, 0x5e, 0x1f, 0x1c, 0x77, 0x95, 0xf7,
++			0x66, 0xf2, 0x20, 0x46, 0xc2, 0xd7, 0x7f, 0x81,
++			0xf3, 0x34, 0xd0, 0x03, 0x5a, 0x9a, 0x49, 0x4a,
++			0xe9, 0xd9, 0xc2, 0x81, 0xbd, 0x2a, 0x6a, 0x59,
++		},
++	},
++};
++
++/* Optional provider. Do not load or start a remote processor for a read. */
++static const struct uke_gauge_profile *uke_pair_profile(u64 *boot)
++{
++	typeof(&qcom_uke_adsp_manifest) get;
++	u8 digest[32];
++	unsigned int i;
++
++	*boot = 0;
++	get = symbol_get(qcom_uke_adsp_manifest);
++	if (!get)
++		return NULL;
++	*boot = get(digest);
++	symbol_put(qcom_uke_adsp_manifest);
++	if (!*boot)
++		return NULL;
++	for (i = 0; i < ARRAY_SIZE(uke_gauge_profiles); i++)
++		if (!memcmp(digest, uke_gauge_profiles[i].digest, sizeof(digest)))
++			return &uke_gauge_profiles[i];
++	return NULL;
++}
++
++static bool uke_pair_same_epoch(const struct uke_pair_log *log, u64 boot,
++				const struct qcom_battmgr_uke_observation *obs)
++{
++	return log && log->count && log->boot == boot &&
++	       log->epoch.instance == obs->instance &&
++	       log->epoch.generation == obs->generation &&
++	       log->epoch.firmware == obs->firmware &&
++	       log->epoch.source == obs->source &&
++	       log->epoch.settings == obs->settings;
++}
++
++/* Screening for a passive load step, never a calibrated impedance test. */
++static s64 uke_step_uohm(const u32 *old, const u32 *v, unsigned int n)
++{
++	s32 i0 = old[PAIR_I + n], i1 = v[PAIR_I + n];
++	s32 t = v[PAIR_T + n];
++	s32 dv = (s32)old[PAIR_V + n] - (s32)v[PAIR_V + n];
++	s32 di;
++
++	if (i0 <= 0 || i1 <= 0 || i0 % 1000 || i1 % 1000 ||
++	    t == 25 || t == 50 || old[PAIR_T + n] != v[PAIR_T + n] ||
++	    old[PAIR_SOC + n] != v[PAIR_SOC + n])
++		return -1;
++	di = i1 - i0;
++	/* Require opposite voltage/current movement beyond one raw count. */
++	if (abs(di) < 2000 || abs(dv) < 2000 || (di < 0) != (dv < 0))
++		return -1;
++	return DIV_ROUND_CLOSEST_ULL((u64)abs(dv) * 1000000, abs(di));
++}
++
++static int uke_pair_record(struct uke_pair_log *log, u64 boot,
++			   const struct qcom_battmgr_uke_observation *obs,
++			   u64 start, u64 end, const u32 *v, char *buf, int len)
++{
++	struct uke_imbalance *entry;
++	s64 step[2] = { -1, -1 };
++	s32 loss[2] = {};
++	u64 elapsed = 0;
++	unsigned int n;
++
++	if (!uke_pair_same_epoch(log, boot, obs)) {
++		log->head = 0;
++		log->count = 0;
++		log->epoch = *obs;
++		log->boot = boot;
++	} else {
++		u64 prev = log->entries[(log->head + UKE_HISTORY_SIZE - 1) %
++					UKE_HISTORY_SIZE].end;
++
++		if (start > prev && end > prev) {
++			elapsed = end - prev;
++			for (n = 0; n < 2; n++) {
++				loss[n] = (s32)log->last[PAIR_RM + n] - (s32)v[PAIR_RM + n];
++				if (elapsed <= NSEC_PER_SEC && end - start < start - prev &&
++				    log->duration < start - prev)
++					step[n] = uke_step_uohm(log->last, v, n);
++			}
++		}
++	}
++
++	memcpy(log->last, v, sizeof(log->last));
++	log->duration = end - start;
++	entry = &log->entries[log->head];
++	*entry = (struct uke_imbalance) {
++		.end = end,
++		.uv = (s32)v[PAIR_V] - (s32)v[PAIR_V + 1],
++		.temp = (s32)v[PAIR_T] - (s32)v[PAIR_T + 1],
++		.rm = (s32)v[PAIR_RM] - (s32)v[PAIR_RM + 1],
++		.fcc = (s32)v[PAIR_FCC] - (s32)v[PAIR_FCC + 1],
++		.soc = (s32)v[PAIR_SOC] - (s32)v[PAIR_SOC + 1],
++		.soh = (s32)v[PAIR_SOH] - (s32)v[PAIR_SOH + 1],
++	};
++	log->head = (log->head + 1) % UKE_HISTORY_SIZE;
++	if (log->count < UKE_HISTORY_SIZE)
++		log->count++;
++
++	for (n = 0; n < 2; n++) {
++		if (v[PAIR_T + n] == 25 || v[PAIR_T + n] == 50)
++			entry->ambiguous |= BIT(n);
++		if ((s32)v[PAIR_I + n] == -500000)
++			entry->ambiguous |= BIT(2 + n);
++	}
++
++	return len + sysfs_emit_at(buf, len, " %d %d %d %d %d %d %llu %d %d %lld %lld %u\n",
++				   entry->uv, entry->temp, entry->rm, entry->fcc,
++				   entry->soc, entry->soh, elapsed, loss[0], loss[1],
++				   step[0], step[1], entry->ambiguous);
++}
++
+ /* Return complete, same-generation readings only. No refresh timer or SET. */
+ static ssize_t uke_snapshot_show(struct device *dev, char *buf,
+ 				 enum qcom_battmgr_uke_observation_kind kind)
+@@ -5223,6 +5406,9 @@
+ 	struct qcom_battmgr_uke_observation obs;
+ 	const u32 *fields;
+ 	u32 values[UKE_SNAPSHOT_MAX];
++	u32 opcode = kind == UKE_OBSERVE_CAPACITY ? BATTMGR_BAT_PROPERTY_GET :
++						     UKE_INPUT_SUSPEND_GET;
++	u64 boot = 0, cookie;
+ 	u64 started = 0, finished = 0;
+ 	unsigned int i, count;
+ 	unsigned long flags;
+@@ -5237,6 +5423,14 @@
+ 		return -EBUSY;
+ 	fields = uke_snapshots[kind].fields;
+ 	obs = qcom_battmgr_uke_observation_begin(battmgr, kind);
++	if (uke_snapshots[kind].dual && !uke_pair_profile(&boot)) {
++		ret = -EOPNOTSUPP;
++		goto out;
++	}
++	if (kind == UKE_OBSERVE_PAIR && !battmgr->pair_log) {
++		ret = -ENOMEM;
++		goto out;
++	}
+ 	if (uke_snapshots[kind].gauge)
+ 		started = ktime_get_boottime_ns();
+ 	for (i = 0; i < count; i++) {
+@@ -5244,11 +5438,26 @@
+ 			ret = -EINTR;
+ 			goto out;
+ 		}
+-		ret = qcom_battmgr_uke_status_read(battmgr, &obs, UKE_INPUT_SUSPEND_GET,
+-						   fields[i], &values[i]);
++		ret = qcom_battmgr_uke_status_read(battmgr, &obs, opcode,
++						   uke_snapshot_wire(kind, fields[i]), &values[i]);
+ 		if (ret)
+ 			goto out;
+-		if (uke_snapshots[kind].gauge && !uke_gauge_value_valid(fields[i], values[i])) {
++		if (boot && (!uke_pair_profile(&cookie) || boot != cookie)) {
++			ret = -EAGAIN;
++			goto out;
++		}
++		if (kind == UKE_OBSERVE_CAPACITY) {
++			if (!values[i] || values[i] > INT_MAX) {
++				ret = -ENODATA;
++				goto out;
++			}
++		} else if (uke_snapshots[kind].gauge &&
++			   !uke_gauge_value_valid(fields[i], values[i])) {
++			ret = -ENODATA;
++			goto out;
++		}
++		if (kind == UKE_OBSERVE_PAIR && (i == PAIR_T || i == PAIR_T + 1) &&
++		    ((s32)values[i] < S16_MIN || (s32)values[i] > S16_MAX)) {
+ 			ret = -ENODATA;
+ 			goto out;
+ 		}
+@@ -5262,12 +5471,22 @@
+ 	if (ret)
+ 		goto out;
+ 
++	if (kind == UKE_OBSERVE_CAPACITY) {
++		ret = sysfs_emit(buf, "%llu\n",
++				 DIV_ROUND_CLOSEST_ULL((u64)values[0] * 10000, values[1]));
++		goto out;
++	}
+ 	if (uke_snapshots[kind].gauge) {
+ 		ret = sysfs_emit(buf, "1 %llu %u %u %u %u %llu %llu",
+ 				 obs.instance, obs.generation, obs.firmware, obs.source,
+ 				 obs.settings, started, finished);
+ 		for (i = 0; i < count; i++)
+ 			ret += sysfs_emit_at(buf, ret, " %d", (s32)values[i]);
++		if (kind == UKE_OBSERVE_PAIR) {
++			ret = uke_pair_record(battmgr->pair_log, boot, &obs, started,
++					      finished, values, buf, ret);
++			goto out;
++		}
+ 		ret += sysfs_emit_at(buf, ret, "\n");
+ 		goto out;
+ 	}
+@@ -5445,6 +5664,107 @@
+ 		    UKE_USB_TYPEC_COMPLIANT, false);
+ #endif
+ 
++#if IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_OEM_STATUS)
++static struct qcom_battmgr *uke_battery_manager(struct device *dev)
++{
++	return power_supply_get_drvdata(dev_get_drvdata(dev));
++}
++
++static ssize_t uke_capacity_soh_bp_show(struct device *dev, struct device_attribute *attr,
++					char *buf)
++{
++	return uke_snapshot_show(uke_battery_manager(dev)->dev, buf, UKE_OBSERVE_CAPACITY);
++}
++static DEVICE_ATTR_ADMIN_RO(uke_capacity_soh_bp);
++
++static ssize_t uke_dual_snapshot_show(struct device *dev, struct device_attribute *attr,
++				       char *buf)
++{
++	return uke_snapshot_show(uke_battery_manager(dev)->dev, buf, UKE_OBSERVE_PAIR);
++}
++static DEVICE_ATTR_ADMIN_RO(uke_dual_snapshot);
++
++static ssize_t uke_gauge_features_show(struct device *dev, struct device_attribute *attr,
++					char *buf)
++{
++	const struct uke_gauge_profile *profile;
++	u64 boot;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EACCES;
++	profile = uke_pair_profile(&boot);
++	return sysfs_emit(buf, "1 %s %u %u\n",
++			  profile ? profile->name : (boot ? "unknown" : "unavailable"),
++			  !!profile, (unsigned int)READ_ONCE(uke_dual_gauge_304_observe));
++}
++static DEVICE_ATTR_ADMIN_RO(uke_gauge_features);
++
++static ssize_t uke_imbalance_history_show(struct device *dev, struct device_attribute *attr,
++					  char *buf)
++{
++	struct qcom_battmgr *battmgr = uke_battery_manager(dev);
++	struct qcom_battmgr_uke_transaction *tx = &battmgr->transaction;
++	struct qcom_battmgr_uke_observation obs;
++	const struct uke_pair_log *log = battmgr->pair_log;
++	unsigned long flags;
++	unsigned int i, idx;
++	u64 boot;
++	int ret;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EACCES;
++	if (!uke_snapshot_enabled(UKE_OBSERVE_PAIR) || !uke_pair_profile(&boot))
++		return -EOPNOTSUPP;
++	if (!mutex_trylock(&battmgr->lock))
++		return -EBUSY;
++	obs = qcom_battmgr_uke_observation_begin(battmgr, UKE_OBSERVE_PAIR);
++	spin_lock_irqsave(&tx->lock, flags);
++	ret = qcom_battmgr_uke_observation_check(battmgr, &obs);
++	spin_unlock_irqrestore(&tx->lock, flags);
++	if (ret)
++		goto out;
++	if (!uke_pair_same_epoch(log, boot, &obs)) {
++		ret = -ENODATA;
++		goto out;
++	}
++
++	ret = sysfs_emit(buf, "1 %llu %u %u %u %u %u\n", obs.instance, obs.generation,
++			 obs.firmware, obs.source, obs.settings, log->count);
++	idx = (log->head + UKE_HISTORY_SIZE - log->count) % UKE_HISTORY_SIZE;
++	for (i = 0; i < log->count; i++) {
++		const struct uke_imbalance *e = &log->entries[idx];
++
++		ret += sysfs_emit_at(buf, ret, "%llu %d %d %d %d %d %d %u\n", e->end,
++				     e->uv, e->temp, e->rm, e->fcc, e->soc, e->soh,
++				     e->ambiguous);
++		idx = (idx + 1) % UKE_HISTORY_SIZE;
++	}
++out:
++	mutex_unlock(&battmgr->lock);
++	return ret;
++}
++static DEVICE_ATTR_ADMIN_RO(uke_imbalance_history);
++
++static struct attribute *uke_battery_diagnostics[] = {
++	&dev_attr_uke_gauge_features.attr,
++	&dev_attr_uke_capacity_soh_bp.attr,
++	&dev_attr_uke_dual_snapshot.attr,
++	&dev_attr_uke_imbalance_history.attr,
++	NULL,
++};
++
++static const struct attribute_group uke_battery_diagnostics_group = {
++	.attrs = uke_battery_diagnostics,
++};
++#endif
++
++static const struct attribute_group *uke_battery_groups[] = {
++#if IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_OEM_STATUS)
++	&uke_battery_diagnostics_group,
++#endif
++	NULL,
++};
++
+ static struct attribute *qcom_battmgr_uke_attrs[] = {
+ #if IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_OEM_STATUS)
+ 	&dev_attr_uke_oem_sample_clock.attr,
+@@ -5669,6 +5989,11 @@
+ 	match = of_match_device(qcom_battmgr_of_variants, dev->parent);
+ 	if (of_machine_is_compatible("xiaomi,uke")) {
+ 		battmgr->variant = QCOM_BATTMGR_UKE;
++		psy_cfg.attr_grp = uke_battery_groups;
++		if (IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_OEM_STATUS) &&
++		    READ_ONCE(uke_dual_gauge_304_observe))
++			battmgr->pair_log = devm_kzalloc(dev, sizeof(*battmgr->pair_log),
++							GFP_KERNEL);
+ 		battmgr->unit = QCOM_BATTMGR_UNIT_mAh;
+ 		INIT_DELAYED_WORK(&battmgr->battery_status_work, qcom_battmgr_uke_battery_status_worker);
+ 		INIT_WORK(&battmgr->protection_event_work,
+diff --git a/drivers/remoteproc/qcom_q6v5_pas.c b/drivers/remoteproc/qcom_q6v5_pas.c
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -7,6 +7,7 @@
+  * Copyright (c) 2012-2013, The Linux Foundation. All rights reserved.
+  */
+ 
++#include <crypto/sha2.h>
+ #include <linux/clk.h>
+ #include <dt-bindings/regulator/qcom,rpmh-regulator-levels.h>
+ #include <linux/delay.h>
+@@ -26,6 +27,7 @@
+ #include <linux/firmware/qcom/qcom_scm.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/remoteproc.h>
++#include <linux/remoteproc/qcom_rproc.h>
+ #include <linux/soc/qcom/mdt_loader.h>
+ #include <linux/soc/qcom/smem.h>
+ #include <linux/soc/qcom/smem_state.h>
+@@ -412,6 +414,35 @@
+ 	return ret;
+ }
+ 
++/* Uke has one ADSP. Never infer the loaded image from a file on disk. */
++static DEFINE_MUTEX(uke_adsp_lock);
++static u8 uke_adsp_digest[SHA256_DIGEST_SIZE];
++static u64 uke_adsp_boot;
++
++u64 qcom_uke_adsp_manifest(u8 *digest)
++{
++	guard(mutex)(&uke_adsp_lock);
++	if (uke_adsp_boot)
++		memcpy(digest, uke_adsp_digest, sizeof(uke_adsp_digest));
++	return uke_adsp_boot;
++}
++EXPORT_SYMBOL_GPL(qcom_uke_adsp_manifest);
++
++static void qcom_pas_uke_manifest(struct qcom_pas *pas, const struct firmware *fw)
++{
++	if (!IS_REACHABLE(CONFIG_CRYPTO_LIB_SHA256) ||
++	    !of_device_is_compatible(pas->dev->of_node, "qcom,cliffs-adsp-pas") ||
++	    !of_machine_is_compatible("xiaomi,uke"))
++		return;
++
++	guard(mutex)(&uke_adsp_lock);
++	uke_adsp_boot = 0;
++	if (fw) {
++		sha256(fw->data, fw->size, uke_adsp_digest);
++		uke_adsp_boot = ktime_get_boottime_ns();
++	}
++}
++
+ static int qcom_pas_start(struct rproc *rproc)
+ {
+ 	struct qcom_pas *pas = rproc->priv;
+@@ -419,6 +450,7 @@
+ 
+ 	if (!qcom_pas_boot_allowed(pas))
+ 		return -EBUSY;
++	qcom_pas_uke_manifest(pas, NULL);
+ 	pas->stop_phase = QCOM_PAS_STOP_IDLE;
+ 
+ 	ret = qcom_q6v5_prepare(&pas->q6v5);
+@@ -491,6 +523,9 @@
+ 	if (pas->dtb_pas_id)
+ 		qcom_pas_metadata_release(pas->dtb_pas_ctx);
+ 
++	if (!ret)
++		qcom_pas_uke_manifest(pas, pas->firmware);
++
+ 	/* firmware is used to pass reference from qcom_pas_start(), drop it now */
+ 	pas->firmware = NULL;
+ 
+@@ -624,6 +659,7 @@
+ 	int handover;
+ 	int ret;
+ 
++	qcom_pas_uke_manifest(pas, NULL);
+ 	ret = qcom_pas_halt(pas);
+ 	if (ret)
+ 		return ret;
+@@ -1373,6 +1409,7 @@
+ 		of_platform_device_destroy(&pas->bam_dmux->dev, NULL);
+ 
+ 	rproc_del(pas->rproc);
++	qcom_pas_uke_manifest(pas, NULL);
+ 
+ 	qcom_q6v5_deinit(&pas->q6v5);
+ 	qcom_pas_unassign_memory_region(pas);
+diff --git a/include/linux/remoteproc/qcom_rproc.h b/include/linux/remoteproc/qcom_rproc.h
+--- a/include/linux/remoteproc/qcom_rproc.h
++++ b/include/linux/remoteproc/qcom_rproc.h
+@@ -1,6 +1,11 @@
+ #ifndef __QCOM_RPROC_H__
+ #define __QCOM_RPROC_H__
+ 
++#include <linux/types.h>
++
++/* Copy the running Uke ADSP MDT SHA-256 and return its nonzero boot cookie. */
++u64 qcom_uke_adsp_manifest(u8 *digest);
++
+ struct notifier_block;
+ 
+ /**
+diff --git a/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1 b/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
+--- a/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
++++ b/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
+@@ -74,3 +74,70 @@
+ 		data and a negative error on transport or generation failure.
+ 		Each series has a shared two-second deadline. No partial
+ 		record, periodic refresh, persistent history or SET operation.
++
++What:		/sys/class/power_supply/qcom-battmgr-bat/uke_gauge_features
++What:		/sys/class/power_supply/qcom-battmgr-bat/uke_capacity_soh_bp
++What:		/sys/class/power_supply/qcom-battmgr-bat/uke_dual_snapshot
++What:		/sys/class/power_supply/qcom-battmgr-bat/uke_imbalance_history
++Date:		December 2026
++Contact:	linux-pm@vger.kernel.org
++Description:
++		Uke battery class extensions, read-only with CAP_SYS_ADMIN.
++		No extra supplies or uevent reads. No automatic sampling.
++
++		uke_gauge_features
++			Version 1, ADSP map, dual map known (0/1), dual
++			observation parameter (0/1). No gauge requests.
++			global-3.0.304.0 supports the paired requests.
++			unknown (unlisted image) and unavailable (no running
++			manifest) allow only the capacity ratio here. Both
++			flags must be 1 for any paired request, including
++			the two older device attributes. The running ADSP
++			manifest must match throughout. This does not prove
++			two populated channels or their physical mapping.
++
++		uke_capacity_soh_bp
++			Nearest integer 10000 * charge_full / charge_full_design
++			from two battery GETs in the same generation. Both
++			must be positive. May exceed 10000. Independent of
++			the standard state_of_health supplied by firmware.
++
++		uke_dual_snapshot
++			Same eight-field v1 prefix as uke_oem_fg_aging.
++			Eight FG1/FG2 pairs in order: voltage (uV), current
++			(uA, positive on discharge), temperature (integer C),
++			remaining capacity (RM, raw), relative SOC (0..10000),
++			full capacity (FCC, raw), SOH (%) and cycle count.
++			Then six signed FG1 minus FG2 differences in order:
++			voltage, temperature, RM, FCC, relative SOC and SOH.
++			Next are elapsed ns since previous successful end,
++			then FG1 and FG2 gross RM loss (previous minus now).
++			Zero elapsed means no comparison, ignore both losses.
++			Load and gauge corrections are included. Chemical
++			self-discharge cannot be isolated from these readings.
++
++			Next two values are apparent FG1 and FG2 load-step
++			resistance in microohms, or -1 when unavailable.
++			Requires two non-overlapping series ending within
++			one second. Both durations must be shorter than the
++			gap. Discharge current and voltage must move in
++			opposite directions by at least two raw counts with
++			unchanged reported temperature and relative SOC.
++			The estimate is rounded -delta V / delta I. Sequential
++			or cached samples can bias it. No direct per-cell
++			resistance measurement or per-cell design capacity.
++
++			Last field is a decimal ambiguity mask. Bits 0 and 1
++			flag possible temperature substitutes (25 or 50 C)
++			for FG1 and FG2. Bits 2 and 3 flag possible current
++			substitutes (-500000 uA). Treat affected readings and
++			differences as unverified. Zero does not prove freshness.
++
++		uke_imbalance_history
++			Version 1, instance, transaction, firmware, source,
++			settings generations, count. Then up to 16 lines,
++			oldest first, each with end time (boottime ns), six
++			differences and ambiguity mask as above. Only complete
++			uke_dual_snapshot reads contribute. No traffic on
++			history reads. ENODATA before the first sample of a
++			new epoch, including after ADSP restart. RAM only.

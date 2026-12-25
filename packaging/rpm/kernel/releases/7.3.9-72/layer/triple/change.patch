@@ -1,0 +1,132 @@
+--- a/drivers/iio/common/uke-ssc/uke-ssc-iio.c
++++ b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
+@@ -298,6 +298,8 @@
+ 	/* Only one physical SX937x stream is registered per controller. */
+ 	u32 sar_frame[UKE_SSC_VALUES_MAX];
+ 	u64 sar_ticks;
++	u32 sar_algo_frame[3];
++	u64 sar_algo_ticks;
+ 	bool removed, paused, client_open, client_known, pending, lookup_fault;
+ 	/* Last discovery failure in this namespace generation; no payload data. */
+ 	int last_discovery_error;
+@@ -519,11 +521,14 @@
+ static DEVICE_ATTR_ADMIN_RO(ssc_feature_samples);
+ static ssize_t ssc_sar_frame_show(struct device *, struct device_attribute *, char *);
+ static DEVICE_ATTR_ADMIN_RO(ssc_sar_frame);
++static ssize_t ssc_sar_algo_frame_show(struct device *, struct device_attribute *, char *);
++static DEVICE_ATTR_ADMIN_RO(ssc_sar_algo_frame);
+ 
+ static struct attribute *ssc_observation_attrs[] = {
+ 	&dev_attr_ssc_features.attr,
+ 	&dev_attr_ssc_feature_samples.attr,
+ 	&dev_attr_ssc_sar_frame.attr,
++	&dev_attr_ssc_sar_algo_frame.attr,
+ 	&dev_attr_ssc_service_count.attr,
+ 	&dev_attr_ssc_lookup_fault.attr,
+ 	&dev_attr_ssc_suspended.attr,
+@@ -564,6 +569,8 @@
+ 	s->sample_epoch++;
+ 	if (s->description && !strcmp(s->description->datatype, "sar_sensor"))
+ 		s->controller->sar_ticks = 0;
++	if (s->description && !strcmp(s->description->datatype, "sar_algo"))
++		s->controller->sar_algo_ticks = 0;
+ 	if (s->camera_flicker)
+ 		s->camera_flicker->publish(s->camera_flicker, NULL);
+ 	wake_up_all(&s->sample_wait);
+@@ -1033,8 +1040,8 @@
+ 
+ /*
+  * The fitted SX937x has a standard 16-float report in addition to the
+- * advertised SAR API. Its first value and the separate detector's scalar
+- * are raw firmware integers, not distances or binary proximity labels.
++ * advertised SAR API. The on-change detector sends three floats.
++ * Report the first raw integer without assigning a proximity polarity.
+  */
+ static bool ssc_sar_physical(const struct ssc_sensor *s)
+ {
+@@ -1053,7 +1060,7 @@
+ 
+ 	if (event->message != 1025 || (!s->standard_sar && !ssc_sar_physical(s)))
+ 		return -ENOMSG;
+-	ret = uke_ssc_decode_sample(event->payload, s->standard_sar ? 1 : 16, &sample);
++	ret = uke_ssc_decode_sample(event->payload, s->standard_sar ? 3 : 16, &sample);
+ 	if (ret || !sample.status)
+ 		return ret ? ret : -EAGAIN;
+ 
+@@ -1065,7 +1072,11 @@
+ 		return -ERANGE;
+ 	if (uke_ssc_fixed(sample.value[0], 1, &raw) || raw < INT_MIN || raw > INT_MAX)
+ 		return -ERANGE;
+-	if (!s->standard_sar) {
++	if (s->standard_sar) {
++		memcpy(s->controller->sar_algo_frame, sample.value,
++		       sizeof(s->controller->sar_algo_frame));
++		s->controller->sar_algo_ticks = event->ticks;
++	} else {
+ 		memcpy(s->controller->sar_frame, sample.value, sizeof(sample.value));
+ 		s->controller->sar_ticks = event->ticks;
+ 	}
+@@ -1231,12 +1242,12 @@
+ 	return ret;
+ }
+ 
+-/* Preserve all sixteen raw IEEE-754 words without assigning channel units. */
+-static ssize_t ssc_sar_frame_show(struct device *dev, struct device_attribute *attr,
+-				  char *buf)
++/* Preserve the raw IEEE-754 words without assigning channel units. */
++static ssize_t ssc_sar_read_frame(struct device *dev, char *buf, bool algo)
+ {
+ 	struct ssc_controller *c = dev_get_drvdata(dev);
+ 	unsigned long flags;
++	unsigned int words = algo ? ARRAY_SIZE(c->sar_algo_frame) : ARRAY_SIZE(c->sar_frame);
+ 	u32 frame[UKE_SSC_VALUES_MAX];
+ 	u64 ticks = 0, sequence = 0;
+ 	unsigned int i;
+@@ -1246,11 +1257,19 @@
+ 	for (i = 0; i < SSC_SENSOR_COUNT; i++) {
+ 		struct ssc_sensor *s = &c->sensor[i];
+ 
+-		if (!s->ready || !ssc_current(c) || !ssc_sar_physical(s) || s->need_stop ||
++		if (!s->ready || !ssc_current(c) || s->need_stop ||
+ 		    !s->stream_active || s->error || !(s->stream_users & SSC_STREAM_FEATURE) ||
+-		    !s->ticks || s->ticks != c->sar_ticks)
++		    !s->ticks)
+ 			continue;
+-		memcpy(frame, c->sar_frame, sizeof(frame));
++		if (algo) {
++			if (!s->standard_sar || s->ticks != c->sar_algo_ticks)
++				continue;
++			memcpy(frame, c->sar_algo_frame, sizeof(c->sar_algo_frame));
++		} else {
++			if (!ssc_sar_physical(s) || s->ticks != c->sar_ticks)
++				continue;
++			memcpy(frame, c->sar_frame, sizeof(c->sar_frame));
++		}
+ 		ticks = s->ticks;
+ 		sequence = s->sample_sequence;
+ 		break;
+@@ -1260,11 +1279,23 @@
+ 		return -ENODATA;
+ 
+ 	n = sysfs_emit(buf, "1 %llu %llu", sequence, ticks);
+-	for (i = 0; i < ARRAY_SIZE(frame); i++)
++	for (i = 0; i < words; i++)
+ 		n += sysfs_emit_at(buf, n, " %08x", frame[i]);
+ 	return n + sysfs_emit_at(buf, n, "\n");
+ }
+ 
++static ssize_t ssc_sar_frame_show(struct device *dev, struct device_attribute *attr,
++				  char *buf)
++{
++	return ssc_sar_read_frame(dev, buf, false);
++}
++
++static ssize_t ssc_sar_algo_frame_show(struct device *dev, struct device_attribute *attr,
++				       char *buf)
++{
++	return ssc_sar_read_frame(dev, buf, true);
++}
++
+ static int ssc_read_scale(const struct ssc_description *description, int *val, int *val2)
+ {
+ 	if (description->multiplier == 1)

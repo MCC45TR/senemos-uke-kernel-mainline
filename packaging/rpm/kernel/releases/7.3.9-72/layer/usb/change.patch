@@ -1,0 +1,575 @@
+--- a/sound/soc/qcom/qdsp6/audioreach.c
++++ b/sound/soc/qcom/qdsp6/audioreach.c
+@@ -10,6 +10,7 @@
+ #include <sound/soc-dai.h>
+ #include <sound/pcm.h>
+ #include <sound/pcm_params.h>
++#include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+ #include <dt-bindings/soc/qcom,gpr.h>
+ #include "q6apm.h"
+ #include "audioreach.h"
+@@ -703,6 +704,71 @@
+ }
+ EXPORT_SYMBOL_GPL(audioreach_graph_send_cmd_sync);
+ 
++/* AudioReach usb_api.h uses a pair of u32 values. Param sizes exclude
++ * padding. Each subsequent parameter begins on an eight-byte boundary.
++ */
++struct apm_usb_playback_cfg {
++	struct apm_module_hw_ep_mf_cfg hw;
++	u32 hw_pad;
++	struct apm_module_frame_size_factor_cfg frame;
++	u32 frame_pad;
++	struct apm_module_param_data intf;
++	u32 token;
++	u32 interval_us;
++};
++
++static int audioreach_usb_pack(struct apm_usb_playback_cfg *p, u32 instance,
++			      const struct audioreach_module_config *cfg)
++{
++	static_assert(sizeof(*p) == 80);
++	static_assert(offsetof(struct apm_usb_playback_cfg, frame) == 32);
++	static_assert(offsetof(struct apm_usb_playback_cfg, intf) == 56);
++	if (!instance || !cfg->usb_rx || (cfg->usb_token & 0xff) ||
++	    cfg->direction != SNDRV_PCM_STREAM_PLAYBACK ||
++	    cfg->sample_rate != 48000 || cfg->num_channels != 2 ||
++	    cfg->bit_width != 16 || cfg->bits_per_sample != 16 ||
++	    cfg->data_format != DATA_FORMAT_FIXED_POINT)
++		return -EINVAL;
++
++	memset(p, 0, sizeof(*p));
++	p->hw.param_data.module_instance_id = instance;
++	p->hw.param_data.param_id = PARAM_ID_HW_EP_MF_CFG;
++	p->hw.param_data.param_size = sizeof(p->hw.mf);
++	p->hw.mf.sample_rate = cfg->sample_rate;
++	p->hw.mf.bit_width = cfg->bit_width;
++	p->hw.mf.num_channels = cfg->num_channels;
++	p->hw.mf.data_format = cfg->data_format;
++	p->frame.param_data.module_instance_id = instance;
++	p->frame.param_data.param_id = PARAM_ID_HW_EP_FRAME_SIZE_FACTOR;
++	p->frame.param_data.param_size = sizeof(p->frame.frame_size_factor);
++	p->frame.frame_size_factor = 1;
++	p->intf.module_instance_id = instance;
++	p->intf.param_id = PARAM_ID_USB_AUDIO_INTF_CFG;
++	p->intf.param_size = sizeof(p->token) + sizeof(p->interval_us);
++	p->token = cfg->usb_token;
++	return 0;
++}
++
++static int audioreach_usb_set_media_format(struct q6apm_graph *graph,
++					  const struct audioreach_module *module,
++					  const struct audioreach_module_config *cfg)
++{
++	struct gpr_pkt *pkt __free(kfree) = NULL;
++	struct apm_usb_playback_cfg config;
++	int ret;
++
++	if (graph->info->id != USB_RX || module->data_format != DATA_FORMAT_FIXED_POINT)
++		return -EINVAL;
++	ret = audioreach_usb_pack(&config, module->instance_id, cfg);
++	if (ret)
++		return ret;
++	pkt = audioreach_alloc_apm_cmd_pkt(sizeof(config), APM_CMD_SET_CFG, 0);
++	if (IS_ERR(pkt))
++		return PTR_ERR(pkt);
++	memcpy((u8 *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE, &config, sizeof(config));
++	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
++}
++
+ static int audioreach_display_port_set_media_format(struct q6apm_graph *graph,
+ 						    const struct audioreach_module *module,
+ 						    const struct audioreach_module_config *cfg)
+@@ -1775,6 +1841,9 @@
+ 	case MODULE_ID_PLACEHOLDER_ENCODER:
+ 		rc = audioreach_pcm_set_media_format(graph, module, cfg);
+ 		break;
++	case MODULE_ID_USB_AUDIO_SINK:
++		rc = audioreach_usb_set_media_format(graph, module, cfg);
++		break;
+ 	case MODULE_ID_DISPLAY_PORT_SINK:
+ 		rc = audioreach_display_port_set_media_format(graph, module, cfg);
+ 		break;
+--- a/sound/soc/qcom/qdsp6/audioreach.h
++++ b/sound/soc/qcom/qdsp6/audioreach.h
+@@ -35,6 +35,8 @@
+ #define MODULE_ID_SMECNS_V2		0x07001031
+ #define MODULE_ID_MP3_DECODE		0x0700103B
+ #define MODULE_ID_GAPLESS		0x0700104D
++#define MODULE_ID_USB_AUDIO_SINK	0x0700104F
++#define PARAM_ID_USB_AUDIO_INTF_CFG	0x080010D6
+ #define MODULE_ID_DISPLAY_PORT_SINK	0x07001069
+ #define MODULE_ID_SPEAKER_PROTECTION	0x070010E2
+ #define MODULE_ID_SPEAKER_PROTECTION_VI	0x070010E3
+@@ -1050,6 +1052,8 @@
+ 	u16	slot_width;
+ 	struct snd_codec codec;
+ 	u8 channel_map[AR_PCM_MAX_NUM_CHANNEL];
++	u32 usb_token;
++	bool usb_rx;
+ };
+ 
+ /* Packet Allocation routines */
+--- a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
++++ b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+@@ -33,6 +33,7 @@
+ 	struct mutex uke_quad_lock;
+ 	unsigned int uke_quad_turn;
+ 	unsigned int uke_quad_inputs;
++	bool usb_rx_present;
+ 	bool uke_quad_custom;
+ 	struct q6apm_graph *graph[APM_PORT_MAX];
+ 	bool is_port_started[APM_PORT_MAX];
+@@ -225,6 +226,37 @@
+ 	dai_data->priv[dai->id].stop_error = 0;
+ }
+ 
++static int q6apm_usb_resolve(struct snd_pcm_substream *substream, u32 *token)
++{
++	typeof(&q6usb_apm_token) resolve;
++	int ret;
++
++	resolve = symbol_get(q6usb_apm_token);
++	if (!resolve)
++		return -ENODEV;
++	ret = resolve(substream, token);
++	symbol_put(q6usb_apm_token);
++	return ret;
++}
++
++static int q6apm_usb_hw_params(struct snd_pcm_substream *substream,
++			       struct snd_pcm_hw_params *params, struct snd_soc_dai *dai)
++{
++	struct q6apm_lpass_dai_data *data = dev_get_drvdata(dai->dev);
++	struct audioreach_module_config *cfg = &data->module_config[USB_RX];
++
++	if (!data->usb_rx_present || dai->id != USB_RX ||
++	    substream->stream != SNDRV_PCM_STREAM_PLAYBACK ||
++	    params_rate(params) != 48000 || params_channels(params) != 2 ||
++	    params_format(params) != SNDRV_PCM_FORMAT_S16_LE)
++		return -EINVAL;
++	*cfg = (struct audioreach_module_config) {
++		.sample_rate = 48000, .bit_width = 16, .bits_per_sample = 16,
++		.num_channels = 2, .data_format = DATA_FORMAT_FIXED_POINT,
++	};
++	return 0;
++}
++
+ static int q6apm_lpass_dai_trigger(struct snd_pcm_substream *substream, int cmd,
+ 				   struct snd_soc_dai *dai)
+ {
+@@ -239,6 +271,15 @@
+ 			return dai_data->priv[dai->id].stop_error;
+ 		if (!dai_data->graph[dai->id])
+ 			return -EPIPE;
++		if (dai->id == USB_RX) {
++			u32 token;
++
++			ret = q6apm_usb_resolve(substream, &token);
++			if (ret)
++				return ret;
++			if (token != dai_data->module_config[USB_RX].usb_token)
++				return -ENODEV;
++		}
+ 		if (!dai_data->is_port_started[dai->id]) {
+ 			ret = q6apm_graph_start(dai_data->graph[dai->id]);
+ 			if (ret < 0)
+@@ -282,6 +323,13 @@
+ 	if (dai_data->priv[graph_id].stop_error)
+ 		return dai_data->priv[graph_id].stop_error;
+ 
++	if (graph_id == USB_RX) {
++		rc = q6apm_usb_resolve(substream, &cfg->usb_token);
++		if (rc)
++			return rc;
++		cfg->usb_rx = true;
++	}
++
+ 	/**
+ 	 * It is recommend to load DSP with source graph first and then sink
+ 	 * graph, so sequence for playback and capture will be different
+@@ -448,6 +496,14 @@
+ 	return 0;
+ }
+ 
++static const struct snd_soc_dai_ops q6apm_usb_ops = {
++	.prepare = q6apm_lpass_dai_prepare,
++	.startup = q6apm_lpass_dai_startup,
++	.shutdown = q6apm_lpass_dai_shutdown,
++	.hw_params = q6apm_usb_hw_params,
++	.trigger = q6apm_lpass_dai_trigger,
++};
++
+ static const struct snd_soc_dai_ops q6dma_ops = {
+ 	.prepare	= q6apm_lpass_dai_prepare,
+ 	.startup	= q6apm_lpass_dai_startup,
+@@ -516,6 +572,9 @@
+ 		}
+ 
+ 		switch (id) {
++		case USB_RX:
++			data->usb_rx_present = of_device_is_available(node);
++			break;
+ 		/* MI2S specific properties */
+ 		case PRIMARY_MI2S_RX ... QUATERNARY_MI2S_TX:
+ 		case QUINARY_MI2S_RX ... QUINARY_MI2S_TX:
+@@ -585,6 +644,8 @@
+ 	memset(&cfg, 0, sizeof(cfg));
+ 	cfg.q6i2s_ops = &q6i2s_ops;
+ 	cfg.q6dma_ops = &q6dma_ops;
++	if (IS_REACHABLE(CONFIG_SND_SOC_QDSP6_USB) && dai_data->usb_rx_present)
++		cfg.q6usb_ops = &q6apm_usb_ops;
+ 	cfg.q6hdmi_ops = &q6hdmi_ops;
+ 	cfg.q6tdm_ops = &q6tdm_ops;
+ 	dais = q6dsp_audio_ports_set_config(dev, &cfg, &num_dais);
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0
+ // Copyright (c) 2020, Linaro Limited
+ 
++#include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+ #include <dt-bindings/soc/qcom,gpr.h>
+ #include <linux/capability.h>
+ #include <linux/debugfs.h>
+@@ -672,6 +673,35 @@
+ }
+ EXPORT_SYMBOL_GPL(q6apm_set_real_module_id);
+ 
++/* Validate the whole backend before sending any endpoint configuration. */
++static bool q6apm_usb_graph_valid(struct audioreach_graph_info *info)
++{
++	struct audioreach_sub_graph *sg;
++	struct audioreach_container *container;
++	struct audioreach_module *module;
++	unsigned int sinks = 0;
++
++	list_for_each_entry(sg, &info->sg_list, node) {
++		list_for_each_entry(container, &sg->container_list, node) {
++			list_for_each_entry(module, &container->modules_list, node) {
++				switch (module->module_id) {
++				case MODULE_ID_USB_AUDIO_SINK:
++					if (module->data_format != DATA_FORMAT_FIXED_POINT || ++sinks > 1)
++						return false;
++					break;
++				case MODULE_ID_GAIN:
++				case MODULE_ID_PCM_CNV:
++				case MODULE_ID_MFC:
++					break;
++				default:
++					return false;
++				}
++			}
++		}
++	}
++	return sinks == 1;
++}
++
+ int q6apm_graph_media_format_pcm(struct q6apm_graph *graph, struct audioreach_module_config *cfg)
+ {
+ 	struct audioreach_module_config protected_cfg;
+@@ -681,6 +711,10 @@
+ 	struct audioreach_module *module;
+ 	int ret;
+ 
++	if (info->id == USB_RX &&
++	    (!cfg->usb_rx || !q6apm_usb_graph_valid(info)))
++		return -EINVAL;
++
+ 	if (q6apm_fs19xx_graph(graph)) {
+ 		if (cfg->sample_rate != 48000 || cfg->num_channels != 4 || cfg->bit_width != 16)
+ 			return -EINVAL;
+--- a/sound/soc/qcom/qdsp6/q6dsp-lpass-ports.h
++++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-ports.h
+@@ -3,6 +3,9 @@
+ #ifndef __Q6DSP_AUDIO_PORTS_H__
+ #define __Q6DSP_AUDIO_PORTS_H__
+ 
++struct snd_pcm_substream;
++int q6usb_apm_token(struct snd_pcm_substream *substream, u32 *token);
++
+ struct q6dsp_audio_port_dai_driver_config {
+ 	int (*probe)(struct snd_soc_dai *dai);
+ 	int (*remove)(struct snd_soc_dai *dai);
+--- a/sound/soc/qcom/qdsp6/q6usb.c
++++ b/sound/soc/qcom/qdsp6/q6usb.c
+@@ -11,6 +11,7 @@
+ #include <linux/init.h>
+ #include <linux/iommu.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
+ 
+@@ -38,6 +39,8 @@
+ 
+ 	/* Protects against operations between SOC USB and ASoC */
+ 	struct mutex mutex;
++	struct snd_pcm_substream *apm_owner;
++	u32 apm_token;
+ 	struct list_head devices;
+ };
+ 
+@@ -49,6 +52,57 @@
+ 	{"USB Playback", NULL, "USB_RX_BE"},
+ };
+ 
++/* One PCM per USB playback device. The direction byte is zero for RX.
++ * An interval of zero asks the USB service to select the device interval.
++ */
++static int q6usb_playback_token(int card, unsigned int pcm, u32 *token)
++{
++	if (card < 0 || card >= SNDRV_CARDS || card > 0xffff || pcm > 0xff)
++		return -ERANGE;
++
++	*token = ((u32)card << 16) | (pcm << 8);
++	return 0;
++}
++
++static const struct snd_soc_dai_ops q6usb_ops;
++
++/* Only called for a bound backend. No persistent Q6AFE dependency in APM. */
++int q6usb_apm_token(struct snd_pcm_substream *substream, u32 *token)
++{
++	struct snd_soc_pcm_runtime *rtd = substream->private_data;
++	struct q6usb_port_data *data;
++	struct snd_soc_dai *codec;
++
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK ||
++	    rtd->dai_link->num_codecs != 1)
++		return -EINVAL;
++	codec = snd_soc_rtd_to_codec(rtd, 0);
++	if (codec->driver->ops != &q6usb_ops || codec->id != USB_RX)
++		return -ENODEV;
++	data = dev_get_drvdata(codec->dev);
++	if (!data || !mutex_trylock(&data->mutex))
++		return -EAGAIN;
++	if (data->apm_owner != substream) {
++		mutex_unlock(&data->mutex);
++		return -ENODEV;
++	}
++	*token = data->apm_token;
++	mutex_unlock(&data->mutex);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(q6usb_apm_token);
++
++static int q6usb_hw_free(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
++{
++	struct q6usb_port_data *data = dev_get_drvdata(dai->dev);
++
++	mutex_lock(&data->mutex);
++	if (data->apm_owner == substream)
++		data->apm_owner = NULL;
++	mutex_unlock(&data->mutex);
++	return 0;
++}
++
+ static int q6usb_hw_params(struct snd_pcm_substream *substream,
+ 			   struct snd_pcm_hw_params *params,
+ 			   struct snd_soc_dai *dai)
+@@ -63,16 +117,41 @@
+ 
+ 	mutex_lock(&data->mutex);
+ 
++	if (data->apm_owner == substream)
++		data->apm_owner = NULL;
++
+ 	/* No active chip index */
+ 	if (list_empty(&data->devices))
+ 		goto out;
+ 
+ 	sdev = list_last_entry(&data->devices, struct snd_soc_usb_device, list);
+ 
++	if (!sdev->num_playback || !sdev->ppcm_idx)
++		goto out;
++
+ 	ret = snd_soc_usb_find_supported_format(sdev->chip_idx, params, direction);
+ 	if (ret < 0)
+ 		goto out;
+ 
++	if (of_device_is_compatible(cpu_dai->dev->of_node, "qcom,q6apm-lpass-dais")) {
++		ret = -ENODEV;
++		if (cpu_dai->id != USB_RX || direction != SNDRV_PCM_STREAM_PLAYBACK ||
++		    !data->priv.domain || !READ_ONCE(data->uauxdev.dev.driver) ||
++		    !list_is_singular(&data->devices) || sdev->num_playback != 1 ||
++		    params_rate(params) != 48000 || params_channels(params) != 2 ||
++		    params_format(params) != SNDRV_PCM_FORMAT_S16_LE)
++			goto out;
++		if (data->apm_owner) {
++			ret = -EBUSY;
++			goto out;
++		}
++		ret = q6usb_playback_token(sdev->card_idx, sdev->ppcm_idx[0],
++					    &data->apm_token);
++		if (!ret)
++			data->apm_owner = substream;
++		goto out;
++	}
++
+ 	q6usb_afe = q6afe_port_get_from_id(cpu_dai->dev, USB_RX);
+ 	if (IS_ERR(q6usb_afe)) {
+ 		ret = PTR_ERR(q6usb_afe);
+@@ -90,6 +169,7 @@
+ }
+ 
+ static const struct snd_soc_dai_ops q6usb_ops = {
++	.hw_free = q6usb_hw_free,
+ 	.hw_params = q6usb_hw_params,
+ };
+ 
+@@ -220,6 +300,10 @@
+ 	 * Will always look for last PCM device discovered/probed as the
+ 	 * active offload index.
+ 	 */
++	if (!sdev->num_playback || !sdev->ppcm_idx) {
++		ret = -ENODEV;
++		goto out;
++	}
+ 	if (card == sdev->card_idx &&
+ 	    pcm == sdev->ppcm_idx[sdev->num_playback - 1]) {
+ 		idx = path == SND_SOC_USB_KCTL_CARD_ROUTE ?
+@@ -245,6 +329,8 @@
+ 	data = dev_get_drvdata(usb->component->dev);
+ 
+ 	mutex_lock(&data->mutex);
++	/* A reconnect can reuse both numbers. Require a fresh hw_params. */
++	data->apm_owner = NULL;
+ 	if (connected) {
+ 		if (data->hs_jack)
+ 			snd_jack_report(data->hs_jack->jack, SND_JACK_USB);
+@@ -328,8 +414,11 @@
+ 		return ret;
+ 
+ 	usb = snd_soc_usb_allocate_port(component, &data->priv);
+-	if (IS_ERR(usb))
+-		return -ENOMEM;
++	if (IS_ERR(usb)) {
++		auxiliary_device_delete(&data->uauxdev);
++		auxiliary_device_uninit(&data->uauxdev);
++		return PTR_ERR(usb);
++	}
+ 
+ 	usb->connection_status_cb = q6usb_alsa_connection_cb;
+ 	usb->update_offload_route_info = q6usb_update_offload_route;
+@@ -362,6 +451,58 @@
+ 	.of_xlate_dai_name = q6usb_audio_ports_of_xlate_dai_name,
+ };
+ 
++/* The OEM cells are 32-bit. Reject lossy narrowing or wildcard streams. */
++static int q6usb_uke_params(u32 intr, u32 sid, u32 stream, u32 mask,
++			    struct q6usb_offload *priv)
++{
++	if (intr != 2 || stream != 0x100b || mask || sid != (stream & Q6_USB_SID_MASK))
++		return -EINVAL;
++
++	priv->intr_num = intr;
++	priv->sid = sid;
++	return 0;
++}
++
++static int q6usb_uke_parse(struct device *dev, struct q6usb_offload *priv)
++{
++	struct device_node *node = dev->of_node;
++	struct device_node *owner __free(device_node) = of_find_node_by_path("/soc/usb_audio_qmi_dev");
++	struct device_node *smmu __free(device_node) = of_find_node_by_path("/soc/apps-smmu@15000000");
++	struct of_phandle_args args;
++	u32 intr, sid;
++	int ret;
++
++	if (!of_machine_is_compatible("xiaomi,uke") ||
++	    !of_machine_is_compatible("qcom,sm7675") || node != owner ||
++	    !of_device_is_available(node) || !of_device_is_available(smmu) ||
++	    !of_device_is_compatible(smmu, "qcom,sm7675-usb-smmu"))
++		return -ENODEV;
++	/* Never override the vendor DMA disable or borrow a bypass domain. */
++	if (of_property_present(node, "qcom,iommu-dma") ||
++	    of_property_present(node, "qcom,usb-audio-intr-idx") ||
++	    of_property_count_u32_elems(node, "qcom,usb-audio-intr-num") != 1 ||
++	    of_property_count_u32_elems(node, "qcom,usb-audio-stream-id") != 1 ||
++	    of_property_count_u32_elems(node, "iommus") != 3 ||
++	    of_property_read_u32(node, "qcom,usb-audio-intr-num", &intr) ||
++	    of_property_read_u32(node, "qcom,usb-audio-stream-id", &sid))
++		return -EINVAL;
++
++	ret = of_parse_phandle_with_args(node, "iommus", "#iommu-cells", 0, &args);
++	if (ret)
++		return ret;
++	ret = -EINVAL;
++	if (args.np == smmu && args.args_count == 2)
++		ret = q6usb_uke_params(intr, sid, args.args[0], args.args[1], priv);
++	of_node_put(args.np);
++	if (ret)
++		return ret;
++
++	priv->domain = iommu_get_domain_for_dev(dev);
++	if (!priv->domain || !iommu_is_dma_domain(priv->domain))
++		return -ENODEV;
++	return 0;
++}
++
+ static int q6usb_dai_dev_probe(struct platform_device *pdev)
+ {
+ 	struct device_node *node = pdev->dev.of_node;
+@@ -374,23 +515,28 @@
+ 	if (!data)
+ 		return -ENOMEM;
+ 
+-	ret = of_property_read_u16(node, "qcom,usb-audio-intr-idx",
+-				   &data->priv.intr_num);
+-	if (ret) {
+-		dev_err(&pdev->dev, "failed to read intr idx.\n");
+-		return ret;
++	if (of_device_is_compatible(node, "qcom,usb-audio-qmi-dev")) {
++		ret = q6usb_uke_parse(dev, &data->priv);
++		if (ret)
++			return ret;
++	} else {
++		ret = of_property_read_u16(node, "qcom,usb-audio-intr-idx",
++					   &data->priv.intr_num);
++		if (ret)
++			return dev_err_probe(dev, ret, "failed to read intr idx\n");
++
++		ret = of_parse_phandle_with_fixed_args(node, "iommus", 1, 0, &args);
++		if (!ret) {
++			data->priv.sid = args.args[0] & Q6_USB_SID_MASK;
++			of_node_put(args.np);
++		}
++		data->priv.domain = iommu_get_domain_for_dev(dev);
+ 	}
+ 
+-	ret = of_parse_phandle_with_fixed_args(node, "iommus", 1, 0, &args);
+-	if (!ret)
+-		data->priv.sid = args.args[0] & Q6_USB_SID_MASK;
+-
+ 	ret = devm_mutex_init(dev, &data->mutex);
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	data->priv.domain = iommu_get_domain_for_dev(&pdev->dev);
+-
+ 	data->priv.dev = dev;
+ 	INIT_LIST_HEAD(&data->devices);
+ 	dev_set_drvdata(dev, data);
+@@ -401,6 +547,7 @@
+ 
+ static const struct of_device_id q6usb_dai_device_id[] = {
+ 	{ .compatible = "qcom,q6usb" },
++	{ .compatible = "qcom,usb-audio-qmi-dev" },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, q6usb_dai_device_id);
+--- a/sound/soc/qcom/qdsp6/topology.c
++++ b/sound/soc/qcom/qdsp6/topology.c
+@@ -1044,6 +1044,11 @@
+ 		if (ret)
+ 			return ret;
+ 		break;
++	case MODULE_ID_USB_AUDIO_SINK:
++		if (!le32_to_cpu(mod_array->num_elems))
++			return -EINVAL;
++		audioreach_widget_dp_module_load(mod, mod_array);
++		return mod->data_format == DATA_FORMAT_FIXED_POINT ? 0 : -EINVAL;
+ 	case MODULE_ID_DISPLAY_PORT_SINK:
+ 		audioreach_widget_dp_module_load(mod, mod_array);
+ 		break;

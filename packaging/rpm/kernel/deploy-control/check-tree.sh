@@ -31,17 +31,34 @@ eva=$mod/kernel/drivers/media/platform/qcom/sm7675-eva.ko.zst
 [[ -s $eva && ! -e root/usr/lib/firmware/evass-lt.mbn ]]
 [[ $(modinfo -F vermagic "$eva") == "$krel "* && -n $(modinfo -F signer "$eva") ]]
 modinfo -F alias "$eva" | grep -F qcom,sm7675-eva
-[[ -s root/usr/share/doc/senemos-uke-linux-kernel-mainline-unstable/$krel/README.md ]]
-[[ ! -e root/usr/share/doc/senemos-uke-linux-kernel-mainline-unstable/README.md ]]
+family=senemos-uke-linux-kernel-mainline-unstable
+if [[ -d root/usr/share/doc/senemos-uke-linux-kernel-mainline-dev ]]; then family=senemos-uke-linux-kernel-mainline-dev; fi
+[[ -s root/usr/share/doc/$family/$krel/README.md ]]
+[[ ! -e root/usr/share/doc/$family/README.md ]]
 
 # Every promotion must occur exactly once in the old list and in modules.builtin.
 cp o82-ambient/retained-modules.txt retained
 sort -cu retained
 promoted=(drivers/media/i2c/ov08d10.ko drivers/media/i2c/ov13b10.ko drivers/media/common/videobuf2/videobuf2-vmalloc.ko)
-revision=${krel#7.3.8-}
-if (( ${revision%-unstable} >= 35 )); then
+[[ $krel =~ ^7[.]3[.]([89])-([1-9][0-9]*)-unstable$ ]]
+if [[ ${BASH_REMATCH[1]} == 9 ]] || (( BASH_REMATCH[2] >= 35 )); then
     for flag in WIREGUARD NET_IP_TUNNEL CRYPTO_LIB_CHACHA; do grep -Fxq "CONFIG_$flag=y" "$mod/config"; done
     promoted+=(lib/crypto/libchacha.ko net/ipv4/ip_tunnel.ko)
+fi
+# The netd profile links ESP algorithms and the NFLOG transport into Image.
+# Require the complete set, including PF_KEY as a loadable module.
+if [[ $krel =~ ^7[.]3[.]9-([1-9][0-9]*)-unstable$ ]] && (( BASH_REMATCH[1] >= 61 )); then
+    for flag in XFRM_USER XFRM_INTERFACE XFRM_MIGRATE XFRM_STATISTICS INET_ESP INET6_ESP \
+                NETFILTER_XT_TARGET_NFLOG NETFILTER_XT_MATCH_U32 NETFILTER_NETLINK_LOG \
+                CRYPTO_CTR CRYPTO_GCM CRYPTO_SEQIV; do
+        [[ $(grep -Fxc "CONFIG_$flag=y" "$mod/config") == 1 ]]
+    done
+    grep -Fxq 'CONFIG_NET_KEY=m' "$mod/config"
+    [[ -s $mod/kernel/net/key/af_key.ko.zst || -s $mod/kernel/net/key/af_key.ko ]]
+    for file in net/netfilter/xt_NFLOG.ko net/netfilter/xt_u32.ko crypto/seqiv.ko; do
+        [[ $(grep -Fxc "kernel/$file" "$mod/modules.builtin") == 1 ]]
+    done
+    promoted+=(crypto/ctr.ko crypto/gcm.ko net/netfilter/nfnetlink_log.ko)
 fi
 for file in "${promoted[@]}"; do
     [[ $(grep -Fxc "kernel/$file" "$mod/modules.builtin") == 1 ]]

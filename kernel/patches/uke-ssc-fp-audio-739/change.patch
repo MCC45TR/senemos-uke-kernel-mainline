@@ -1,0 +1,2745 @@
+diff --git a/drivers/iio/common/uke-ssc/uke-ssc-iio.c b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
+index 389f68e98c8d66af5b0e5e223b63740eb45fdfee..1470a106bc1f1ca18180a8b2db197eddbfedc21b 100644
+--- a/drivers/iio/common/uke-ssc/uke-ssc-iio.c
++++ b/drivers/iio/common/uke-ssc/uke-ssc-iio.c
+@@ -14,6 +14,7 @@
+ #include <linux/input.h>
+ #include <linux/jiffies.h>
+ #include <linux/kstrtox.h>
++#include <linux/ktz8866-uke.h>
+ #include <linux/math64.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -51,14 +52,14 @@
+ #include "uke-ssc-heading.h"
+ 
+ #define SSC_LEGACY_COUNT 14
+-#define SSC_SENSOR_COUNT 22
++#define SSC_SENSOR_COUNT 28
+ #define SSC_FLICKER_CHANNELS 7
+ #define SSC_FLICKER_WAVE_EVENT 769
+ #define SSC_FLICKER_WAVE_SCAN_INDEX 8
+ #define SSC_FLICKER_WAVE_SCAN_CHANNELS 6
+ #define SSC_FLICKER_WAVE_SCAN_VALUES 128
+ #define SSC_FLICKER_WAVE_SCALE 1000
+-#define SSC_SAMPLE_MAX SSC_FLICKER_CHANNELS
++#define SSC_SAMPLE_MAX UKE_SSC_VALUES_MAX
+ #define SSC_ACCEL_BATCH_NS (2 * NSEC_PER_MSEC)
+ #define SSC_QTIMER_FREQUENCY 19200000U
+ 
+@@ -68,7 +69,7 @@ module_param(ssc_timestamp_trial, bool, 0444);
+ MODULE_PARM_DESC(ssc_timestamp_trial, "Try acquisition timestamps on BOOTTIME gravity and game rotation buffers");
+ #endif
+ /* IIO repeat4 s64 elements require a 32-byte-aligned 64-byte scan. */
+-#define SSC_SCAN_MAX 8
++#define SSC_SCAN_MAX (SSC_SAMPLE_MAX + 1)
+ #define SSC_FRONT_LIGHT 3
+ #define SSC_REAR_LIGHT 4
+ 
+@@ -90,7 +91,8 @@ enum ssc_stream_user {
+ enum ssc_kind { SSC_ACCEL, SSC_GYRO, SSC_MAG, SSC_LIGHT, SSC_PROXIMITY, SSC_SAR,
+ 		SSC_TEMPERATURE, SSC_GRAVITY, SSC_QUATERNION, SSC_COLOR_TEMPERATURE,
+ 		SSC_FLICKER, SSC_STEPS, SSC_ORIENT, SSC_TILT, SSC_SIGNIFICANT,
+-		SSC_PERSIST_MOTION, SSC_PERSIST_STILL };
++		SSC_PERSIST_MOTION, SSC_PERSIST_STILL,
++		SSC_SCREEN_DOWN, SSC_EQM, SSC_AMD, SSC_MODE, SSC_MATRIX, SSC_DELTA };
+ struct ssc_description {
+ 	const char *datatype, *api, *name;
+ 	enum ssc_kind kind;
+@@ -131,10 +133,23 @@ static const struct ssc_description ssc_descriptions[SSC_SENSOR_COUNT] = {
+ 	  "uke-ssc-persist-motion", SSC_PERSIST_MOTION, IIO_COUNT, 1, 1 },
+ 	{ "persist_stationary_detect", "sns_persist_stationary_detect.proto",
+ 	  "uke-ssc-persist-still", SSC_PERSIST_STILL, IIO_COUNT, 1, 1 },
++	{ "screen_down", "sns_screen_down.proto", "uke-ssc-screen-down", SSC_SCREEN_DOWN, IIO_COUNT, 2, 1 },
++	{ "eqm", "sns_eqm.proto", "uke-ssc-eqm", SSC_EQM, IIO_COUNT, 16, 1 },
++	{ "amd", "sns_amd.proto", "uke-ssc-amd", SSC_AMD, IIO_COUNT, 1, 1 },
++	{ "device_mode", "sns_device_mode.proto", "uke-ssc-device-mode", SSC_MODE, IIO_COUNT, 9, 1 },
++	{ "gyro_rot_matrix", "sns_gyro_rot_matrix.proto", "uke-ssc-gyro-matrix", SSC_MATRIX, IIO_COUNT, 9, 1 },
++	{ "delta_angle", "sns_delta_angle.proto", "uke-ssc-delta-angle", SSC_DELTA, IIO_COUNT, 3, 1 },
+ };
+ 
+ static unsigned int ssc_sample_channels(const struct ssc_description *d)
+ {
++	if (d->kind == SSC_SCREEN_DOWN)
++		return UKE_SSC_VALUES_MAX;
++	/* A tenth GRM word is preserved separately from the 3x3 ABI. */
++	if (d->kind == SSC_MATRIX)
++		return 10;
++	if (d->kind >= SSC_SCREEN_DOWN)
++		return d->dimensions;
+ 	if (d->kind == SSC_FLICKER)
+ 		return SSC_FLICKER_CHANNELS;
+ 	return d->kind == SSC_QUATERNION ? 4 :
+@@ -180,12 +195,13 @@ struct ssc_sensor {
+ 	bool heading_registered, heading_buffered, heading_fault;
+ 	struct ssc_stream_stats stats;
+ 	bool input_registered, input_open;
+-	struct iio_chan_spec channel[SSC_SAMPLE_MAX + 1];
++	struct iio_chan_spec channel[SSC_FLICKER_CHANNELS + 1];
+ 	union ssc_flicker_wave_scan *wave_scan;
+ 	struct uke_ssc_flicker_sink *camera_flicker;
+ 	u64 wave_ticks;
+ 	bool waveform_buffer;
+-	struct uke_ssc_suid suid;
++	struct uke_ssc_suid suid, amd_other;
++	bool amd_pair, amd_retry;
+ 	struct uke_ssc_attributes attributes;
+ 	bool standard_sar;
+ 	struct iio_mount_matrix mount_matrix;
+@@ -218,6 +234,11 @@ struct ssc_dual_light {
+ 	struct device_node *lid_node;
+ 	struct input_handler lid_handler;
+ 	struct uke_ssc_light_pair pair;
++	struct uke_front_history history;
++	struct delayed_work dim_work;
++	struct kernfs_node *rear_attr;
++	s64 rear_notified;
++	bool rear_seen;
+ 	u64 epoch, lid_revision, front_floor_sequence;
+ 	wait_queue_head_t sample_wait;
+ 	u64 result_sequence;
+@@ -364,6 +385,15 @@ static bool ssc_uid_equal(struct uke_ssc_suid a, struct uke_ssc_suid b)
+ 	return a.low == b.low && a.high == b.high;
+ }
+ 
++/* SSC may announce the two AMD providers in either order. */
++static bool ssc_same_pair(struct uke_ssc_suid active, struct uke_ssc_suid other,
++			  const struct uke_ssc_suids *ids)
++{
++	return ids->count == 2 &&
++	       ((ssc_uid_equal(active, ids->suid[0]) && ssc_uid_equal(other, ids->suid[1])) ||
++		(ssc_uid_equal(active, ids->suid[1]) && ssc_uid_equal(other, ids->suid[0])));
++}
++
+ static bool ssc_current(struct ssc_controller *c)
+ {
+ 	return !c->removed && !c->paused && !c->lookup_fault && c->client_open &&
+@@ -517,6 +547,15 @@ static DEVICE_ATTR(ssc_time_reference, 0400, ssc_time_reference_show, NULL);
+ static ssize_t ssc_features_show(struct device *, struct device_attribute *, char *);
+ static ssize_t ssc_features_store(struct device *, struct device_attribute *, const char *, size_t);
+ static ssize_t ssc_feature_samples_show(struct device *, struct device_attribute *, char *);
++static ssize_t ssc_algorithms_show(struct device *, struct device_attribute *, char *);
++static ssize_t ssc_algorithm_samples_show(struct device *, struct device_attribute *, char *);
++static struct device_attribute dev_attr_ssc_algorithms =
++	__ATTR(ssc_algorithms, 0644, ssc_algorithms_show, ssc_features_store);
++static DEVICE_ATTR_ADMIN_RO(ssc_algorithm_samples);
++static struct device_attribute dev_attr_ssc_screen_down_frame =
++	__ATTR(ssc_screen_down_frame, 0400, ssc_algorithm_samples_show, NULL);
++static struct device_attribute dev_attr_ssc_gyro_rotation_frame =
++	__ATTR(ssc_gyro_rotation_frame, 0400, ssc_algorithm_samples_show, NULL);
+ static DEVICE_ATTR_RW(ssc_features);
+ static DEVICE_ATTR_ADMIN_RO(ssc_feature_samples);
+ static ssize_t ssc_sar_frame_show(struct device *, struct device_attribute *, char *);
+@@ -526,6 +565,10 @@ static DEVICE_ATTR_ADMIN_RO(ssc_sar_algo_frame);
+ 
+ static struct attribute *ssc_observation_attrs[] = {
+ 	&dev_attr_ssc_features.attr,
++	&dev_attr_ssc_algorithms.attr,
++	&dev_attr_ssc_algorithm_samples.attr,
++	&dev_attr_ssc_screen_down_frame.attr,
++	&dev_attr_ssc_gyro_rotation_frame.attr,
+ 	&dev_attr_ssc_feature_samples.attr,
+ 	&dev_attr_ssc_sar_frame.attr,
+ 	&dev_attr_ssc_sar_algo_frame.attr,
+@@ -555,6 +598,10 @@ static void ssc_dual_reset_locked(struct ssc_controller *c, int error)
+ {
+ 	struct ssc_dual_light *d = &c->dual;
+ 
++	if (error == -ENOTCONN || error == -EREMOTEIO) {
++		d->history = (struct uke_front_history){};
++		d->rear_seen = false;
++	}
+ 	uke_ssc_light_end(&d->pair);
+ 	d->reset_pending = true;
+ 	d->result_valid = false;
+@@ -805,7 +852,7 @@ static void ssc_publish_locked(struct ssc_sensor *s, const s64 value[SSC_SAMPLE_
+ 	s->sample_sequence++;
+ 	s->error = 0;
+ 	/* Retain a consumed single-output result until explicitly disarmed. */
+-	if (s->description->kind >= SSC_SIGNIFICANT)
++	if (s->description->kind >= SSC_SIGNIFICANT && s->description->kind < SSC_SCREEN_DOWN)
+ 		s->stream_active = false;
+ 	if (push) {
+ 		s64 scan[SSC_SCAN_MAX] = {};
+@@ -1084,6 +1131,91 @@ static int ssc_sar_standard(struct ssc_sensor *s, const struct uke_ssc_event *ev
+ 	return 0;
+ }
+ 
++/*
++ * Uke QSH decodes screen_down and eqm as standard sensor vectors.
++ * Do not treat an EQM descriptor as sixteen independent scalar events.
++ * Expose raw finite words without interpreting vendor units.
++ */
++static int ssc_algorithm_event(const struct ssc_description *d,
++			       const struct uke_ssc_event *event, s64 *out)
++{
++	struct uke_ssc_view p = event->payload;
++	struct uke_ssc_sample sample;
++	unsigned int i;
++	u32 id;
++	int ret;
++
++	switch (d->kind) {
++	case SSC_AMD:
++		if (event->message != 772)
++			return -ENOMSG;
++		if (p.size != 2 || p.data[0] != 8 || p.data[1] > 2)
++			return -EBADMSG;
++		out[0] = p.data[1];
++		return 0;
++	case SSC_MODE:
++		if (event->message != 772)
++			return -ENOMSG;
++		if (!p.size || p.size % 6 || p.size > 54)
++			return -EBADMSG;
++		/* Repeated mode_spec. Absent modes differ from inactive modes. */
++		for (i = 0; i < 9; i++)
++			out[i] = 0xffffffffU;
++		for (i = 0; i < p.size; i += 6) {
++			const u8 *m = p.data + i;
++
++			if (m[0] != 10 || m[1] != 4 || m[2] != 8 || m[4] != 16 ||
++			    m[3] > 8 || m[5] > 2 || out[m[3]] != 0xffffffffU)
++				return -EBADMSG;
++			out[m[3]] = m[5];
++		}
++		return 0;
++	case SSC_SCREEN_DOWN:
++		id = 1025;
++		break;
++	case SSC_EQM:
++		id = 1058;
++		break;
++	case SSC_MATRIX:
++		id = 1024;
++		break;
++	default:
++		return -ENOMSG;
++	}
++	if (event->message != id)
++		return -ENOMSG;
++	/* On Uke the rotation matrix may be followed by one private
++	 * scalar in the same packed vector. Validate the complete report.
++	 */
++	ret = uke_ssc_decode_sample(p, 0, &sample);
++	if (ret)
++		return ret;
++	if (d->kind == SSC_MATRIX) {
++		if (sample.count != 9 && sample.count != 10)
++			return -EBADMSG;
++		/* A negative s64 cannot be a zero-extended raw u32. */
++		if (sample.count == 9)
++			out[9] = -1;
++	} else if (d->kind == SSC_SCREEN_DOWN) {
++		/* The HAL consumes the first two fields. Uke carries a full
++		 * 16-word event. Keep the remaining words opaque and private.
++		 */
++		if (sample.count != 2 && sample.count != 16)
++			return -EBADMSG;
++		if (sample.count == 2) {
++			memset(out + 2, 0, 14 * sizeof(*out));
++			out[2] = -1;
++		}
++	} else if (sample.count != d->dimensions) {
++		return -EBADMSG;
++	}
++	if (!sample.status)
++		return -EAGAIN;
++	for (i = 0; i < sample.count; i++)
++		out[i] = sample.value[i];
++	return 0;
++}
++
+ static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *event,
+ 			     s64 value[SSC_SAMPLE_MAX])
+ {
+@@ -1093,6 +1225,8 @@ static int ssc_sample_values(struct ssc_sensor *s, const struct uke_ssc_event *e
+ 	unsigned int i;
+ 	int ret;
+ 
++	if (d->kind >= SSC_SCREEN_DOWN)
++		return ssc_algorithm_event(d, event, value);
+ 	if (d->kind >= SSC_STEPS)
+ 		return ssc_feature_event(d->kind, event, value);
+ 	if (s->standard_sar || (d->kind == SSC_SAR && event->message == 1025))
+@@ -1204,6 +1338,23 @@ static bool ssc_attributes_usable(const struct ssc_description *description,
+ 		!strcmp(description->datatype, "ambient_light_back") &&
+ 		!strcmp(attributes->name, "sip1328 back ambient");
+ 
++	if (description->kind >= SSC_SCREEN_DOWN) {
++		if (!attributes->available || attributes->hlos_incompatible)
++			return false;
++		switch (description->kind) {
++		case SSC_SCREEN_DOWN:
++		case SSC_AMD:
++			return attributes->stream_type == 1 &&
++			       !strcmp(attributes->name, description->datatype);
++		case SSC_MATRIX:
++			return !attributes->stream_type && ssc_rate(attributes);
++		case SSC_DELTA:
++			/* No verified public event schema. Discovery only. */
++			return false;
++		default:
++			return attributes->stream_type == 1;
++		}
++	}
+ 	if (description->kind >= SSC_STEPS)
+ 		return attributes->available && !attributes->hlos_incompatible &&
+ 		       attributes->stream_type == (description->kind >= SSC_SIGNIFICANT ? 2 : 1);
+@@ -1233,6 +1384,8 @@ static int ssc_sensor_attributes(struct ssc_sensor *s, struct uke_ssc_view wire,
+ 
+ 	s->standard_sar = false;
+ 	ret = uke_ssc_decode_attributes(wire, d->datatype, d->api, out);
++	if (ret == -ENOMSG && (d->kind == SSC_SCREEN_DOWN || d->kind == SSC_EQM))
++		return uke_ssc_decode_attributes(wire, d->datatype, "sns_std_sensor.proto", out);
+ 	if (ret != -ENOMSG || d->kind != SSC_SAR || strcmp(d->datatype, "sar_algo"))
+ 		return ret;
+ 
+@@ -1444,23 +1597,33 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+ 			s64 scan[SSC_SCAN_MAX] = {};
+ 
+ 			if (is_lookup) {
++				bool pair;
++
+ 				if (event->message != 768)
+ 					continue;
+ 				ret = uke_ssc_decode_suids(event->payload, s->description->datatype, &suids);
+ 				if (ret)
+ 					continue;
+-				if (s->have_suid && (suids.count != 1 || !ssc_uid_equal(s->suid, suids.suid[0]))) {
++				pair = s->description->kind == SSC_AMD && suids.count == 2;
++				if (s->have_suid && s->amd_pair &&
++				    ssc_same_pair(s->suid, s->amd_other, &suids))
++					continue;
++				if (s->have_suid && (s->amd_pair || suids.count != 1 ||
++						     !ssc_uid_equal(s->suid, suids.suid[0]))) {
+ 					/* Closing the socket also releases requests to the old SUID. */
+ 					ssc_invalidate_locked(c);
+ 					ssc_schedule_locked(c);
+ 					goto out;
+ 				}
+-				if (suids.count != 1) {
++				if (!pair && suids.count != 1) {
+ 					s->have_suid = s->ready = s->stream_active = false;
+ 					s->revision++;
+ 					s->error = -ENODEV;
+ 					ssc_sample_invalidate_locked(s);
+ 				} else if (!s->have_suid || !ssc_uid_equal(s->suid, suids.suid[0])) {
++					s->amd_pair = s->amd_retry = pair;
++					if (pair)
++						s->amd_other = suids.suid[1];
+ 					s->suid = suids.suid[0];
+ 					s->have_suid = s->need_metadata = true;
+ 					s->ready = s->stream_active = false;
+@@ -1480,6 +1643,20 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+ 				if (i == SSC_FRONT_LIGHT || i == SSC_REAR_LIGHT)
+ 					ssc_dual_reset_locked(c, -EAGAIN);
+ 				ret = ssc_sensor_attributes(s, event->payload, &attributes);
++				/* Only probe the peer after identifying the CCD provider.
++				 * No stream is allowed until the exact name is checked.
++				 */
++				if (s->amd_retry && !ret && !strcmp(attributes.name, "ccd_amd")) {
++					s->amd_retry = false;
++					swap(s->suid, s->amd_other);
++					s->revision++;
++					s->need_metadata = true;
++					s->error = -EAGAIN;
++					complete_all(&s->metadata_done);
++					ssc_schedule_locked(c);
++					break;
++				}
++				s->amd_retry = false;
+ 				s->ready = false;
+ 				s->error = ret ? ret : -ENODEV;
+ 				if (!ret) {
+@@ -1510,8 +1687,8 @@ static void ssc_report(struct qmi_handle *qmi, struct sockaddr_qrtr *peer,
+ 				if (i == SSC_FRONT_LIGHT || i == SSC_REAR_LIGHT) {
+ 					ssc_dual_reset_locked(c, -EREMOTEIO);
+ 					/* A failed front sensor does not own rear-only mode. */
+-					if (i == SSC_REAR_LIGHT ||
+-					    !c->dual.lid_known || !c->dual.lid_closed)
++					if ((i == SSC_REAR_LIGHT) ==
++					    (c->dual.lid_known && c->dual.lid_closed))
+ 						c->dual.buffer_fault |= c->dual.buffered;
+ 				}
+ 				s->ready = false;
+@@ -1791,9 +1968,68 @@ static int ssc_stream_put(struct ssc_sensor *s, unsigned int user)
+ 	return remaining ? 0 : ssc_stop(s);
+ }
+ 
++/* Keep the original feature list and scalar ABI stable for older clients. */
++static ssize_t ssc_algorithms_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct ssc_controller *c = dev_get_drvdata(dev);
++	unsigned long flags;
++	unsigned int i;
++	ssize_t n = 0;
++
++	spin_lock_irqsave(&c->state, flags);
++	for (i = 0; i < SSC_SENSOR_COUNT; i++) {
++		struct ssc_sensor *s = &c->sensor[i];
++		bool ready = ssc_current(c) && s->ready && !s->need_stop;
++
++		if (s->description->kind < SSC_SCREEN_DOWN)
++			continue;
++		n += sysfs_emit_at(buf, n, "%s %u %u %u %u %d %llu\n",
++				   s->description->datatype, ready,
++				   !!(s->stream_users & SSC_STREAM_FEATURE),
++				   ready && s->stream_active, s->have_suid, s->error,
++				   s->stats.malformed);
++	}
++	spin_unlock_irqrestore(&c->state, flags);
++	return n;
++}
++
++static ssize_t ssc_algorithm_samples_show(struct device *dev,
++					  struct device_attribute *attr, char *buf)
++{
++	struct ssc_controller *c = dev_get_drvdata(dev);
++	unsigned long flags;
++	unsigned int i, j;
++	ssize_t n = 0;
++
++	spin_lock_irqsave(&c->state, flags);
++	for (i = 0; i < SSC_SENSOR_COUNT; i++) {
++		struct ssc_sensor *s = &c->sensor[i];
++
++		if (s->description->kind < SSC_SCREEN_DOWN || !ssc_current(c) ||
++		    !s->ready || !s->stream_active || s->need_stop || s->error ||
++		    !s->ticks || !(s->stream_users & SSC_STREAM_FEATURE))
++			continue;
++		if (attr == &dev_attr_ssc_screen_down_frame &&
++		    (s->description->kind != SSC_SCREEN_DOWN || s->sample[2] < 0))
++			continue;
++		if (attr == &dev_attr_ssc_gyro_rotation_frame &&
++		    (s->description->kind != SSC_MATRIX || s->sample[9] < 0))
++			continue;
++		n += sysfs_emit_at(buf, n, "%s %llu %llu", s->description->datatype,
++				   s->sample_sequence, s->ticks);
++		for (j = 0; j < (attr == &dev_attr_ssc_algorithm_samples ?
++				 s->description->dimensions : ssc_sample_channels(s->description)); j++)
++			n += sysfs_emit_at(buf, n, " %08x", (u32)s->sample[j]);
++		n += sysfs_emit_at(buf, n, "\n");
++	}
++	spin_unlock_irqrestore(&c->state, flags);
++	return n;
++}
++
+ static bool ssc_feature(const struct ssc_sensor *s)
+ {
+-	return s->description->kind == SSC_SAR || s->description->kind >= SSC_STEPS;
++	return s->description->kind == SSC_SAR ||
++	       (s->description->kind >= SSC_STEPS && s->description->kind < SSC_SCREEN_DOWN);
+ }
+ 
+ static ssize_t ssc_features_show(struct device *dev, struct device_attribute *attr, char *buf)
+@@ -1862,7 +2098,8 @@ static ssize_t ssc_features_store(struct device *dev, struct device_attribute *a
+ 		bool held;
+ 		int ret = 0;
+ 
+-		if (!ssc_feature(s) || strlen(name) != len - 2 || memcmp(buf, name, len - 2))
++		if ((attr == &dev_attr_ssc_algorithms ? s->description->kind < SSC_SCREEN_DOWN :
++		     !ssc_feature(s)) || strlen(name) != len - 2 || memcmp(buf, name, len - 2))
+ 			continue;
+ 		mutex_lock(&c->control);
+ 		spin_lock_irqsave(&c->state, flags);
+@@ -2664,6 +2901,9 @@ static void ssc_reconcile(struct work_struct *work)
+ 				ssc_record_failure(c, generation, SSC_FAILURE_REGISTRATION, ret);
+ 				continue;
+ 			}
++			if (i == SSC_REAR_LIGHT && c->dual.iio)
++				c->dual.rear_attr = sysfs_get_dirent(s->iio->dev.kobj.sd,
++								    "in_illuminance_raw");
+ 			spin_lock_irqsave(&c->state, flags);
+ 			s->registered = true;
+ 			spin_unlock_irqrestore(&c->state, flags);
+@@ -2866,12 +3106,53 @@ static int ssc_allocate_iio(struct ssc_controller *c, struct ssc_sensor *s)
+ /* All pair state and buffer publication use c->state, like the raw channels.
+  * No input callback or indication waits for QMI or takes c->control.
+  */
++static void ssc_dual_publish_locked(struct ssc_dual_light *d, s64 value)
++{
++	s64 scan[2] = {};
++
++	if (d->result_valid && d->result == value)
++		return;
++	d->result = value;
++	d->result_valid = true;
++	d->error = 0;
++	d->result_sequence++;
++	if (d->buffered && d->registered) {
++		scan[0] = value;
++		iio_push_to_buffers_with_ts(d->iio, scan, sizeof(scan), iio_get_time_ns(d->iio));
++	}
++	wake_up_all(&d->sample_wait);
++}
++
++static void ssc_dual_dim(struct work_struct *work)
++{
++	struct ssc_dual_light *d = container_of(to_delayed_work(work),
++						struct ssc_dual_light, dim_work);
++	struct ssc_controller *c = container_of(d, struct ssc_controller, dual);
++	unsigned long flags;
++	u64 now;
++
++	spin_lock_irqsave(&c->state, flags);
++	now = ktime_to_ms(ktime_get_boottime());
++	if (ssc_current(c) && d->buffered && !d->buffer_fault && d->pair.active &&
++	    !d->reset_pending && (d->pair.valid & 1U) && d->history.dim_until &&
++	    !(d->lid_known && d->lid_closed)) {
++		if (now < d->history.dim_until)
++			mod_delayed_work(c->workqueue, &d->dim_work,
++					 msecs_to_jiffies(d->history.dim_until - now));
++		else
++			ssc_dual_publish_locked(d, uke_front_sample(&d->history, now,
++						ktz8866_uke_light_state(), d->pair.micro_lux[0]));
++	}
++	spin_unlock_irqrestore(&c->state, flags);
++}
++
+ static void ssc_dual_feed_locked(struct ssc_sensor *s)
+ {
+ 	struct ssc_controller *c = s->controller;
+ 	struct ssc_dual_light *d = &c->dual;
+ 	unsigned int side;
+-	s64 value, scan[2] = {};
++	u64 now;
++	s64 value;
+ 	int ret;
+ 
+ 	if (s == &c->sensor[SSC_FRONT_LIGHT])
+@@ -2889,19 +3170,49 @@ static void ssc_dual_feed_locked(struct ssc_sensor *s)
+ 			return;
+ 		d->front_needs_fresh = false;
+ 	}
++	if (s->ticks <= d->pair.ticks[side] || s->sample[0] < 0)
++		return;
++	now = ktime_to_ms(ktime_get_boottime());
+ 	ret = uke_ssc_light_update(&d->pair, d->epoch, side, s->ticks,
+ 				   s->sample[0], &value);
+-	if (ret != 1)
++	if (!(d->lid_known && d->lid_closed)) {
++		if (side == UKE_SSC_LIGHT_REAR) {
++			s64 rear = s->sample[0];
++
++			uke_rear_sample(&d->history, now, rear);
++			/* A face-down tablet can drive an external monitor.
++			 * Signal meaningful rear changes without raising DSI lux.
++			 */
++			if (!d->rear_seen || uke_light_distance(rear, d->rear_notified) >
++			    d->rear_notified / 10 + 500000) {
++				d->rear_notified = rear;
++				d->rear_seen = true;
++				if (d->rear_attr)
++					sysfs_notify_dirent(d->rear_attr);
++			}
++			return;
++		}
++		if (ret < 0)
++			return;
++		value = uke_front_sample(&d->history, now, ktz8866_uke_light_state(),
++					 s->sample[0]);
++		if (d->buffered && d->history.dim_until > now)
++			mod_delayed_work(c->workqueue, &d->dim_work,
++					 msecs_to_jiffies(d->history.dim_until - now));
++	} else if (ret != 1) {
+ 		return;
+-	d->result = value;
+-	d->result_valid = true;
+-	d->error = 0;
+-	d->result_sequence++;
+-	if (d->buffered && d->registered) {
+-		scan[0] = value;
+-		iio_push_to_buffers_with_ts(d->iio, scan, sizeof(scan), iio_get_time_ns(d->iio));
+ 	}
+-	wake_up_all(&d->sample_wait);
++	ssc_dual_publish_locked(d, value);
++}
++
++static unsigned int ssc_dual_streams(struct ssc_controller *c)
++{
++	struct ssc_sensor *rear = &c->sensor[SSC_REAR_LIGHT];
++
++	lockdep_assert_held(&c->state);
++	if (c->dual.lid_known && c->dual.lid_closed)
++		return 2U;
++	return rear->ready && rear->registered && !rear->need_stop ? 3U : 1U;
+ }
+ 
+ /* Called with control held. Each blocking request is surrounded by current
+@@ -2921,7 +3232,7 @@ static int ssc_dual_reconcile(struct ssc_controller *c)
+ 	if (!d->iio)
+ 		return 0;
+ 	spin_lock_irqsave(&c->state, flags);
+-	required = d->lid_known && d->lid_closed ? 2U : 3U;
++	required = ssc_dual_streams(c);
+ 	ready = ssc_current(c);
+ 	for (i = 0; i < 2; i++)
+ 		if (required & BIT(i))
+@@ -2938,7 +3249,7 @@ static int ssc_dual_reconcile(struct ssc_controller *c)
+ 	}
+ 	spin_lock_irqsave(&c->state, flags);
+ 	wanted = d->direct || (d->buffered && !d->buffer_fault);
+-	required = d->lid_known && d->lid_closed ? 2U : 3U;
++	required = ssc_dual_streams(c);
+ 	revision = d->lid_revision;
+ 	ready = ssc_current(c);
+ 	for (i = 0; i < 2; i++)
+@@ -3009,8 +3320,10 @@ static int ssc_dual_reconcile(struct ssc_controller *c)
+ 			d->reset_pending = false;
+ 			d->result_valid = false;
+ 			d->error = -EAGAIN;
+-			ssc_dual_feed_locked(&c->sensor[SSC_FRONT_LIGHT]);
+-			ssc_dual_feed_locked(&c->sensor[SSC_REAR_LIGHT]);
++			if (required & 2U)
++				ssc_dual_feed_locked(&c->sensor[SSC_REAR_LIGHT]);
++			if (required & 1U)
++				ssc_dual_feed_locked(&c->sensor[SSC_FRONT_LIGHT]);
+ 		} else {
+ 			d->error = ret;
+ 			wake_up_all(&d->sample_wait);
+@@ -3162,6 +3475,8 @@ static void ssc_dual_lid_locked(struct ssc_controller *c, bool known, bool close
+ 	d->lid_known = known;
+ 	d->lid_closed = closed;
+ 	d->lid_revision++;
++	d->history = (struct uke_front_history){};
++	d->rear_seen = false;
+ 	if (was_closed && !(known && closed)) {
+ 		d->front_needs_fresh = true;
+ 		d->front_floor_sequence = c->sensor[SSC_FRONT_LIGHT].sample_sequence;
+@@ -3333,6 +3648,7 @@ static int ssc_suspend(struct device *dev)
+ 	ssc_invalidate_locked(c);
+ 	spin_unlock_irqrestore(&c->state, flags);
+ 	cancel_work_sync(&c->reconcile);
++	cancel_delayed_work_sync(&c->dual.dim_work);
+ 	mutex_lock(&c->control);
+ 	ssc_close_client(c);
+ 	mutex_unlock(&c->control);
+@@ -3470,6 +3786,7 @@ static void ssc_shutdown(struct ssc_controller *c)
+ 	}
+ 	qmi_handle_release(&c->lookup);
+ 	cancel_work_sync(&c->reconcile);
++	cancel_delayed_work_sync(&c->dual.dim_work);
+ 	mutex_lock(&c->control);
+ 	ssc_close_client(c);
+ 	mutex_unlock(&c->control);
+@@ -3477,6 +3794,7 @@ static void ssc_shutdown(struct ssc_controller *c)
+ 	ssc_proximity_unregister(c);
+ 	if (c->dual.registered)
+ 		iio_device_unregister(c->dual.iio);
++	sysfs_put(c->dual.rear_attr);
+ 	for (i = 0; i < SSC_SENSOR_COUNT; i++) {
+ 		if (c->sensor[i].heading_registered)
+ 			iio_device_unregister(c->sensor[i].heading_iio);
+@@ -3519,6 +3837,7 @@ static int ssc_probe(struct platform_device *pdev)
+ 	mutex_init(&c->control);
+ 	spin_lock_init(&c->state);
+ 	init_waitqueue_head(&c->dual.sample_wait);
++	INIT_DELAYED_WORK(&c->dual.dim_work, ssc_dual_dim);
+ 	INIT_LIST_HEAD(&c->endpoints);
+ 	INIT_WORK(&c->reconcile, ssc_reconcile);
+ 	for (i = 0; i < SSC_SENSOR_COUNT; i++) {
+diff --git a/drivers/iio/common/uke-ssc/uke-ssc-protocol.c b/drivers/iio/common/uke-ssc/uke-ssc-protocol.c
+index a927374674326924b516f5c85606093afdb812d5..5607aae8263aebb0775c522cb7a06c1c01ef4c1e 100644
+--- a/drivers/iio/common/uke-ssc/uke-ssc-protocol.c
++++ b/drivers/iio/common/uke-ssc/uke-ssc-protocol.c
+@@ -453,6 +453,15 @@ int uke_ssc_decode_attributes(struct uke_ssc_view wire, const char *datatype,
+ 		if (seen & (1U << id))
+ 			return -EBADMSG;
+ 		seen |= 1U << id;
++		/* Uke screen_down appends one empty item to this exact API list. */
++		if (id == 5 && !strcmp(datatype, "screen_down")) {
++			static const u8 legacy[] =
++				"\x0a\x17\x12\x15sns_std_sensor.proto\0\x0a\x00";
++
++			if (list.size == sizeof(legacy) - 1 &&
++			    !memcmp(list.data, legacy, sizeof(legacy) - 1))
++				list.size -= 2;
++		}
+ 		count = 0;
+ 		while ((next = ssc_next(&list, &entry)) > 0) {
+ 			if (entry.number != 1)
+diff --git a/drivers/soc/qcom/uke-dcvs-fp.h b/drivers/soc/qcom/uke-dcvs-fp.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6dcbada117d28503b957084a250b61e4cfef479b
+--- /dev/null
++++ b/drivers/soc/qcom/uke-dcvs-fp.h
+@@ -0,0 +1,236 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Uke's dedicated APPS DRV2 fast TCS. Command layout and vote units
++ * follow MiCode drivers/soc/qcom/dcvs/{dcvs_fp,dcvs}.c. The native LLCC
++ * monitor is the sole consumer. No userspace clock or register interface.
++ */
++#include <linux/of_platform.h>
++#include <linux/unaligned.h>
++#include <soc/qcom/cmd-db.h>
++#include <soc/qcom/rpmh-uke.h>
++#include <dt-bindings/soc/qcom,rpmh-rsc.h>
++#include "rpmh-uke-internal.h"
++
++struct uke_fp {
++	struct device *dev;
++	struct tcs_cmd cmd[2];
++	struct mutex lock;
++	u32 width, unit, table[6], khz;
++	u64 changes, failures;
++};
++
++static int uke_fp_encode(const struct uke_fp *fp, u32 khz, u32 *vote)
++{
++	unsigned int i;
++	u64 raw;
++
++	if (!fp->unit || !fp->width)
++		return -EINVAL;
++	if (khz) {
++		for (i = 0; i < ARRAY_SIZE(fp->table); i++)
++			if (fp->table[i] == khz)
++				break;
++		if (i == ARRAY_SIZE(fp->table))
++			return -ERANGE;
++	}
++	raw = div_u64((u64)khz * fp->width, fp->unit);
++	if (raw > BCM_TCS_CMD_VOTE_MASK || (khz && !raw))
++		return -ERANGE;
++	*vote = raw;
++	return 0;
++}
++
++static int uke_fp_llcc(struct uke_fp *fp, u32 khz)
++{
++	u32 vote;
++	int ret;
++
++	ret = uke_fp_encode(fp, khz, &vote);
++	if (ret)
++		return ret;
++	mutex_lock(&fp->lock);
++	if (khz != fp->khz) {
++		fp->cmd[1].data = BCM_TCS_CMD(1, 1, 0, vote);
++		ret = rpmh_update_fast_path(fp->dev, fp->cmd, ARRAY_SIZE(fp->cmd), BIT(1));
++		if (ret) {
++			fp->failures++;
++		} else {
++			fp->khz = khz;
++			fp->changes++;
++		}
++	}
++	mutex_unlock(&fp->lock);
++	return ret;
++}
++
++static ssize_t fast_path_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct uke_fp *fp = dev_get_drvdata(dev);
++	ssize_t n;
++
++	mutex_lock(&fp->lock);
++	n = sysfs_emit(buf, "llcc_khz=%u changes=%llu errors=%llu\n",
++		       fp->khz, fp->changes, fp->failures);
++	mutex_unlock(&fp->lock);
++	return n;
++}
++static DEVICE_ATTR_RO(fast_path);
++static struct attribute *uke_fp_attrs[] = { &dev_attr_fast_path.attr, NULL };
++ATTRIBUTE_GROUPS(uke_fp);
++
++static int uke_fp_resource(struct uke_fp *fp, unsigned int index)
++{
++	const char *prop = index ? "qcom,llcc-bcm-name" : "qcom,ddr-bcm-name";
++	const char *name;
++	const u8 *data;
++	size_t size;
++
++	if (of_property_read_string(fp->dev->of_node, prop, &name) ||
++	    strcmp(name, index ? "SH5" : "MC4") ||
++	    cmd_db_read_slave_id(name) != CMD_DB_HW_BCM)
++		return -ENODEV;
++	fp->cmd[index].addr = cmd_db_read_addr(name);
++	data = cmd_db_read_aux_data(name, &size);
++	if (!fp->cmd[index].addr || IS_ERR_OR_NULL(data) || size != 8 ||
++	    !get_unaligned_le32(data) || !get_unaligned_le16(data + 4) ||
++	    data[6] != index || data[7])
++		return -EINVAL;
++	if (index) {
++		fp->unit = get_unaligned_le32(data) / 1000;
++		fp->width = get_unaligned_le16(data + 4);
++	}
++	fp->cmd[index].data = BCM_TCS_CMD(1, 1, 0, 0);
++	return 0;
++}
++
++static int uke_fp_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct rsc_drv *drv;
++	struct tcs_group *tcs;
++	struct uke_fp *fp;
++	struct device_node *hw, *path, *voter, *table;
++	unsigned int i;
++	u32 id, val;
++	int ret;
++
++	if (!of_machine_is_compatible("xiaomi,uke") ||
++	    !of_machine_is_compatible("qcom,sm7675") || !dev->parent ||
++	    !dev->parent->parent ||
++	    !of_device_is_compatible(dev->parent->parent->of_node, "qcom,rpmh-rsc") ||
++	    of_property_read_u32(dev->parent->of_node, "qcom,drv-id", &id) || id != 2 ||
++	    cmd_db_is_standalone())
++		return -ENODEV;
++	drv = dev_get_drvdata(dev->parent);
++	if (!drv || drv->dev != dev->parent || !drv->initialized ||
++	    drv->id != 2 || drv->num_channels != 1)
++		return -ENODEV;
++	tcs = &drv->ch[0].tcs[FAST_PATH_TCS];
++	if (tcs->num_tcs != 1 || tcs->ncpt < 2)
++		return -ENODEV;
++	fp = devm_kzalloc(dev, sizeof(*fp), GFP_KERNEL);
++	if (!fp)
++		return -ENOMEM;
++	fp->dev = dev;
++	mutex_init(&fp->lock);
++	for (i = 0; i < ARRAY_SIZE(fp->cmd); i++) {
++		ret = uke_fp_resource(fp, i);
++		if (ret)
++			return ret;
++		hw = of_find_node_by_path(i ? "/soc/qcom,dcvs/llcc" : "/soc/qcom,dcvs/ddr");
++		if (!hw)
++			return -ENODEV;
++		path = of_get_child_by_name(hw, "fp");
++		table = of_parse_phandle(hw, "qcom,freq-tbl", 0);
++		voter = path ? of_parse_phandle(path, "qcom,fp-voter", 0) : NULL;
++		if (!of_device_is_available(hw) || !path || !of_device_is_available(path) ||
++		    !of_device_is_compatible(path, "qcom,dcvs-path") ||
++		    voter != dev->of_node || !table ||
++		    of_property_read_u32(path, "qcom,dcvs-path-type", &val) || val != 1)
++			ret = -EINVAL;
++		if (!ret && i &&
++		    (of_property_count_u32_elems(table, "qcom,freq-tbl") != ARRAY_SIZE(fp->table) ||
++		     of_property_read_u32_array(table, "qcom,freq-tbl", fp->table,
++						ARRAY_SIZE(fp->table))))
++			ret = -EINVAL;
++		of_node_put(table);
++		of_node_put(voter);
++		of_node_put(path);
++		of_node_put(hw);
++		if (ret)
++			return ret;
++	}
++	if (fp->cmd[0].addr == fp->cmd[1].addr)
++		return -EINVAL;
++	for (i = 0; i < ARRAY_SIZE(fp->table); i++)
++		if (!fp->table[i] || (i && fp->table[i] <= fp->table[i - 1]) ||
++		    uke_fp_encode(fp, fp->table[i], &val))
++			return -ERANGE;
++
++	/* Match OEM sleep/wake handling. Never trigger an active DDR request
++	 * from LLCC demand or substitute a guessed DDR monitor.
++	 */
++	ret = rpmh_init_fast_path(dev, fp->cmd, ARRAY_SIZE(fp->cmd));
++	if (!ret)
++		ret = rpmh_write_async(dev, RPMH_SLEEP_STATE, fp->cmd, ARRAY_SIZE(fp->cmd));
++	if (ret)
++		return ret;
++	for (i = 0; i < ARRAY_SIZE(fp->cmd); i++)
++		fp->cmd[i].data = BCM_TCS_CMD(1, 1, 0, 1);
++	ret = rpmh_write_async(dev, RPMH_WAKE_ONLY_STATE, fp->cmd, ARRAY_SIZE(fp->cmd));
++	if (ret)
++		return ret;
++	for (i = 0; i < ARRAY_SIZE(fp->cmd); i++)
++		fp->cmd[i].data = BCM_TCS_CMD(1, 1, 0, 0);
++	platform_set_drvdata(pdev, fp);
++	return 0;
++}
++
++static const struct of_device_id uke_fp_match[] = {
++	{ .compatible = "qcom,dcvs-fp" }, { }
++};
++static struct platform_driver uke_fp_driver = {
++	.probe = uke_fp_probe,
++	.driver = {
++		.name = "uke-dcvs-fp",
++		.of_match_table = uke_fp_match,
++		.dev_groups = uke_fp_groups,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(uke_fp_driver);
++
++/* The APPS controller is built in and the DT is fixed. A consumer link
++ * orders teardown. Keep the normal ICC path if no qualified voter binds.
++ */
++static struct uke_fp *uke_fp_get(struct device *dev)
++{
++	struct device_node *grp, *path, *voter;
++	struct platform_device *supplier;
++	struct uke_fp *fp = NULL;
++
++	grp = of_get_child_by_name(dev->of_node, "llcc");
++	if (!grp)
++		return NULL;
++	path = of_parse_phandle(grp, "qcom,sampling-path", 0);
++	of_node_put(grp);
++	if (!path)
++		return NULL;
++	if (!of_node_name_eq(path->parent, "llcc") || !of_device_is_available(path)) {
++		of_node_put(path);
++		return NULL;
++	}
++	voter = of_parse_phandle(path, "qcom,fp-voter", 0);
++	of_node_put(path);
++	if (!voter)
++		return NULL;
++	supplier = of_find_device_by_node(voter);
++	of_node_put(voter);
++	if (!supplier)
++		return NULL;
++	if (supplier->dev.driver == &uke_fp_driver.driver &&
++	    device_link_add(dev, &supplier->dev, DL_FLAG_AUTOREMOVE_CONSUMER))
++		fp = platform_get_drvdata(supplier);
++	put_device(&supplier->dev);
++	return fp;
++}
+diff --git a/drivers/soc/qcom/uke-memlat.c b/drivers/soc/qcom/uke-memlat.c
+index f8246d56e17f488fd85b07d600935f49597af943..d16183030c80d727fece3d43054a3309e10004ba 100644
+--- a/drivers/soc/qcom/uke-memlat.c
++++ b/drivers/soc/qcom/uke-memlat.c
+@@ -21,6 +21,13 @@
+ #include <linux/smp.h>
+ #include <linux/workqueue.h>
+ #include "uke-memlat-policy.h"
++#if IS_ENABLED(CONFIG_QCOM_RPMH_UKE)
++#include "uke-dcvs-fp.h"
++#else
++struct uke_fp;
++static struct uke_fp *uke_fp_get(struct device *dev) { return NULL; }
++static int uke_fp_llcc(struct uke_fp *fp, u32 khz) { return -ENODEV; }
++#endif
+ 
+ #define UKE_MEMLAT_MONITORS 7
+ #define UKE_MEMLAT_SAMPLE_MS 8
+@@ -39,6 +46,7 @@ struct uke_memlat_monitor {
+ };
+ 
+ struct uke_memlat {
++	struct uke_fp *fp;
+ 	struct device *dev;
+ 	struct mutex lock;
+ 	struct delayed_work work;
+@@ -151,7 +159,10 @@ static int uke_memlat_commit(struct uke_memlat *p, const u32 vote[2])
+ 				p->l3_limited_votes++;
+ 			continue;
+ 		}
+-		ret = icc_set_bw(p->path[i], 0, target * width[i]);
++		if (!i && p->fp)
++			ret = uke_fp_llcc(p->fp, target);
++		else
++			ret = icc_set_bw(p->path[i], 0, target * width[i]);
+ 		if (i == 1 && target && ret == -ERANGE) {
+ 			u32 next;
+ 
+@@ -422,6 +433,7 @@ static int uke_memlat_probe(struct platform_device *pdev)
+ 		if (!p->path[i])
+ 			return -ENODEV;
+ 	}
++	p->fp = uke_fp_get(p->dev);
+ 	p->queue = alloc_workqueue("uke-memlat", WQ_FREEZABLE | WQ_UNBOUND, 1);
+ 	if (!p->queue)
+ 		return -ENOMEM;
+diff --git a/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c b/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+index 758da50ef688b079edf68b11b62814a471e0d798..0cbea1d7c37882330e92b155321ada2a84dc566f 100644
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+@@ -28,6 +28,9 @@
+ #define UKE_FS19XX_DEVICE_SCENARIO 0xffffffffU /* APM_PROP_ID_DONT_CARE */
+ 
+ struct q6apm_fs19xx {
++	u64 attempts, prepared, failed;
++	int prepare_error;
++	bool vi_map_ack, tx_ack, rx_ack;
+ 	struct mutex lock;
+ 	struct q6apm *apm;
+ 	struct delayed_work bsg_work;
+@@ -48,6 +51,32 @@ struct q6apm_fs19xx {
+ };
+ 
+ #include "uke-fs19xx-initial-ready.h"
++/* Observe only existing, synchronous SET_CFG completions. No new DSP
++ * command, payload, calibration or writable control is exposed here.
++ */
++static ssize_t fs19xx_dsp_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct q6apm *apm = dev_get_drvdata(dev);
++	struct q6apm_fs19xx *fs = apm ? apm->fs19xx : NULL;
++	bool live;
++
++	if (!fs)
++		return -ENODEV;
++	guard(mutex)(&fs->lock);
++	if (!fs->admitted || fs->removing)
++		return -ENODEV;
++	live = fs->owner && fs->data.calibrated &&
++		(fs->data.status == UKE_FS_PREPARED || fs->data.status == UKE_FS_RUNNING);
++	return sysfs_emit(buf,
++			  "attempts=%llu prepared=%llu failed=%llu running=%u vi_map_ack=%u tx_ack=%u rx_ack=%u last_error=%d\n",
++			  fs->attempts, fs->prepared, fs->failed,
++			  live && fs->data.status == UKE_FS_RUNNING,
++			  live && fs->vi_map_ack, live && fs->tx_ack,
++			  live && fs->rx_ack, fs->prepare_error);
++}
++static DEVICE_ATTR_ADMIN_RO(fs19xx_dsp);
++static struct attribute *fs19xx_dsp_attrs[] = { &dev_attr_fs19xx_dsp.attr, NULL };
++static const struct attribute_group fs19xx_dsp_group = { .attrs = fs19xx_dsp_attrs };
+ 
+ /* No pointer into a removable APM device is exposed to an amplifier. */
+ static DEFINE_MUTEX(fs19xx_listeners_lock);
+@@ -413,6 +442,8 @@ int q6apm_fs19xx_init(struct q6apm *apm)
+ 	if (ret)
+ 		return admitted ? ret : 0;
+ 	apm->fs19xx = fs;
++	if (admitted && devm_device_add_group(apm->dev, &fs19xx_dsp_group))
++		dev_warn(apm->dev, "DSP status unavailable\n");
+ 	return 0;
+ }
+ 
+@@ -836,6 +867,15 @@ static int fs19xx_send(void *context, u32 instance, u32 parameter, const u8 *dat
+ 	header->error_code = 0;
+ 	memcpy(header + 1, data, bytes);
+ 	ret = q6apm_send_cmd_sync(graph->apm, pkt, 0);
++	if (!ret && bytes == 4) {
++		struct q6apm_fs19xx *fs = graph->apm->fs19xx;
++
++		lockdep_assert_held(&fs->lock);
++		if (instance == UKE_FS19XX_TX_IID && parameter == 0x11111601)
++			fs->tx_ack = data[0] == 1;
++		if (instance == UKE_FS19XX_RX_IID && parameter == 0x11111611)
++			fs->rx_ack = data[0] == 1;
++	}
+ 	memzero_explicit(header + 1, bytes);
+ 	kfree(pkt);
+ 	return ret;
+@@ -853,11 +893,18 @@ int q6apm_fs19xx_prepare(struct q6apm_graph *graph)
+ 	if (!q6apm_fs19xx_bsg_reusable())
+ 		return -EBUSY;
+ 	fs19xx_gate(0);
++	fs->attempts++;
++	fs->tx_ack = fs->rx_ack = false;
+ 	ret = fs19xx_send(graph, 0x4960, 0x0800108a, vi_map, sizeof(vi_map));
++	fs->vi_map_ack = !ret;
+ 	if (fs->data.status == UKE_FS_PREPARED)
+ 		fs->data.status = UKE_FS_READY;
+ 	if (!ret) ret = uke_fs19xx_prepare(&fs->data, fs19xx_send, graph);
++	fs->prepare_error = ret;
++	if (!ret)
++		fs->prepared++;
+ 	if (ret) {
++		fs->failed++;
+ 		uke_fs19xx_erase(&fs->data);
+ 		fs->data.status = UKE_FS_FAULT;
+ 	}
+diff --git a/drivers/iio/common/uke-ssc/uke-ssc-dual-light.h b/drivers/iio/common/uke-ssc/uke-ssc-dual-light.h
+index a5b615234609ac239eaa6ac2ab1295552c48d774..2fac9e96587432fd3dff7b2651b26dead3c8afd7 100644
+--- a/drivers/iio/common/uke-ssc/uke-ssc-dual-light.h
++++ b/drivers/iio/common/uke-ssc/uke-ssc-dual-light.h
+@@ -5,6 +5,104 @@
+ #include <linux/errno.h>
+ #include <linux/types.h>
+ 
++/* The direct reader opens a new SSC epoch for each read. Keep short-lived
++ * optical history separate from sample validity. Never produce a value
++ * without an admitted front measurement. All lux values are millionths.
++ */
++struct uke_front_history {
++	u64 sampled_ms, rise_until, dim_until, rear_ms;
++	s64 output, front, rear, reference, reflected;
++	unsigned int code;
++	bool valid, reference_valid;
++};
++
++static inline s64 uke_light_distance(s64 a, s64 b)
++{
++	return a > b ? a - b : b - a;
++}
++
++static inline void uke_rear_sample(struct uke_front_history *h, u64 now, s64 rear)
++{
++	if (h->valid && !h->reference_valid && now >= h->sampled_ms &&
++	    now - h->sampled_ms <= 500) {
++		h->reference = rear;
++		h->reference_valid = true;
++	}
++	h->rear = rear;
++	h->rear_ms = now;
++}
++
++/* The thresholds are noise/settling policy, not optical calibration.
++ * Admit a large front-only step immediately. Suppress only a bounded
++ * increase following a confirmed increase in the applied panel code.
++ */
++static inline s64 uke_front_sample(struct uke_front_history *h, u64 now,
++				   u64 panel, s64 front)
++{
++	u64 changed = panel >> 16;
++	unsigned int code = panel & 0xffff;
++	bool rear_ok = h->rear_ms && now >= h->rear_ms && now - h->rear_ms <= 3000;
++	s64 value = front, noise, limit;
++	bool corroborated;
++
++	if (!h->valid || now < h->sampled_ms || now - h->sampled_ms > 5000 ||
++	    !code || !h->code) {
++		h->reflected = 0;
++		h->rise_until = h->dim_until = 0;
++		goto accept;
++	}
++
++	noise = h->output / 25 + 250000;
++	limit = h->output / 4 + 2000000;
++	corroborated = front > h->front && front - h->front > noise &&
++		rear_ok && h->reference_valid && h->rear > h->reference &&
++		h->rear - h->reference > h->reference / 10 + 500000;
++	if (code < h->code) {
++		h->rise_until = 0;
++		h->reflected = 0;
++	} else if (code > h->code && changed >= h->sampled_ms && changed <= now) {
++		h->rise_until = changed + 2000;
++	}
++
++	if (corroborated || front < h->output ||
++	    (now > h->rise_until && uke_light_distance(front, h->front) > noise) ||
++	    (front > h->output && front - h->output > limit)) {
++		h->reflected = 0;
++		h->rise_until = 0;
++	} else if (now <= h->rise_until && rear_ok && h->reference_valid &&
++		   uke_light_distance(h->rear, h->reference) <= h->reference / 10 + 500000 &&
++		   front > h->front && front > h->output) {
++		h->reflected = front - h->output;
++	}
++	if (front >= h->reflected)
++		value -= h->reflected;
++
++	/* A hand crossing the sensor should not cause an immediate blackout.
++	 * The owner also expires the hold for on-change buffered streams.
++	 */
++	if (value < h->output / 3 && h->output > 2000000 &&
++	    !(rear_ok && h->reference_valid && h->rear < h->reference / 2)) {
++		if (!h->dim_until)
++			h->dim_until = now + 1200;
++		if (now < h->dim_until) {
++			value = h->output;
++			goto accept;
++		}
++	}
++	h->dim_until = 0;
++	if (uke_light_distance(value, h->output) <= noise)
++		value = h->output;
++accept:
++	h->front = front;
++	h->output = value;
++	h->code = code;
++	h->sampled_ms = now;
++	h->valid = true;
++	h->reference_valid = rear_ok;
++	h->reference = h->rear;
++	return value;
++}
++
+ /* Measurement reduction only. The owner serializes access and admits SSC ACK,
+  * metadata, sample status and channel units before calling these functions.
+  * Acquisition epochs must advance across every stop/restart, including one
+@@ -36,11 +134,10 @@ static inline int uke_ssc_light_result(struct uke_ssc_light_pair *pair, s64 *out
+ 
+ 	if (!pair->active)
+ 		return -ENODEV;
+-	if ((pair->valid & required) != required)
++	/* The rear stream is advisory while the cover is open. */
++	if (!(pair->valid & (required == 2U ? 2U : 1U)))
+ 		return -EAGAIN;
+-	value = pair->micro_lux[UKE_SSC_LIGHT_REAR];
+-	if (required == 3U && pair->micro_lux[UKE_SSC_LIGHT_FRONT] > value)
+-		value = pair->micro_lux[UKE_SSC_LIGHT_FRONT];
++	value = pair->micro_lux[required == 2U ? UKE_SSC_LIGHT_REAR : UKE_SSC_LIGHT_FRONT];
+ 	if (pair->have_output && pair->last_output == value)
+ 		return 0;
+ 	pair->last_output = value;
+diff --git a/drivers/video/backlight/ktz8866.c b/drivers/video/backlight/ktz8866.c
+index b58f531928705c22b6e75c28f97c3d59969f660f..aa696ec1f9254921965ae539076ddf29581f451f 100644
+--- a/drivers/video/backlight/ktz8866.c
++++ b/drivers/video/backlight/ktz8866.c
+@@ -16,9 +16,28 @@
+ #include <linux/of.h>
+ #include <linux/regmap.h>
+ #include <linux/sysfs.h>
++#include <linux/timekeeping.h>
+ 
+ #include "ktz8866-uke-levels.h"
+ 
++/* Uke has one paired panel. The SSC callback cannot sleep or read I2C.
++ * Publish the last successful code transition in one atomic snapshot.
++ */
++static atomic64_t uke_light_state = ATOMIC64_INIT(0);
++
++u64 ktz8866_uke_light_state(void)
++{
++	return atomic64_read(&uke_light_state);
++}
++EXPORT_SYMBOL_GPL(ktz8866_uke_light_state);
++
++static void ktz8866_uke_note_light(unsigned int code)
++{
++	if ((ktz8866_uke_light_state() & 0xffff) != code)
++		atomic64_set(&uke_light_state,
++			     ((u64)ktime_to_ms(ktime_get_boottime()) << 16) | code);
++}
++
+ #define DEFAULT_BRIGHTNESS 1500
+ #define MAX_BRIGHTNESS 2047
+ #define REG_MAX 0x15
+@@ -596,6 +615,10 @@ restore:
+ 		ret = rollback;
+ 	}
+ unlock:
++	if (!ret)
++		ktz8866_uke_note_light(code);
++	else if (rollback)
++		ktz8866_uke_note_light(0);
+ 	if (!ret && !backlight_is_blank(backlight_dev))
+ 		backlight_dev->props.brightness = level;
+ 	mutex_unlock(&ktz->lock);
+@@ -680,6 +703,7 @@ static int ktz8866_uke_probe(struct ktz8866 *ktz)
+ 	ktz->wake_ms = 128;
+ 	ktz->wake_linear = true;
+ 	ktz->sleep_ms = 256;
++	ktz8866_uke_note_light(ktz8866_uke_code(ret));
+ 	props.brightness = ret;
+ 	ktz->backlight = devm_backlight_device_register(&ktz->client->dev, "uke-backlight",
+ 		&ktz->client->dev, ktz, &ktz8866_uke_backlight_ops, &props);
+@@ -821,8 +845,11 @@ static void ktz8866_remove(struct i2c_client *client)
+ 	struct ktz8866 *ktz = i2c_get_clientdata(client);
+ 	struct backlight_device *backlight_dev = ktz->backlight;
+ 
+-	if (ktz->uke)
++	if (ktz->uke) {
++		if (backlight_dev)
++			ktz8866_uke_note_light(0);
+ 		return;
++	}
+ 	backlight_dev->props.brightness = 0;
+ 	backlight_update_status(backlight_dev);
+ }
+diff --git a/include/linux/ktz8866-uke.h b/include/linux/ktz8866-uke.h
+index 2d2884f717fc0e60dac5e2f3a2eca10599d85089..2e4f1a5d94838baea2c851167ce23c87aab7e3d0 100644
+--- a/include/linux/ktz8866-uke.h
++++ b/include/linux/ktz8866-uke.h
+@@ -5,7 +5,9 @@
+ 
+ #if IS_REACHABLE(CONFIG_BACKLIGHT_KTZ8866)
+ int ktz8866_uke_panel_power(struct backlight_device *bd, bool on);
++u64 ktz8866_uke_light_state(void);
+ #else
++static inline u64 ktz8866_uke_light_state(void) { return 0; }
+ static inline int ktz8866_uke_panel_power(struct backlight_device *bd, bool on)
+ {
+ 	return on ? backlight_enable(bd) : backlight_disable(bd);
+--- a/sound/soc/qcom/qdsp6/audioreach.c
++++ b/sound/soc/qcom/qdsp6/audioreach.c
+@@ -2,6 +2,8 @@
+ // Copyright (c) 2020, Linaro Limited
+ 
+ #include <linux/kernel.h>
++#include <linux/of.h>
++#include <linux/unaligned.h>
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/apr.h>
+ #include <sound/soc.h>
+@@ -946,6 +948,75 @@
+ 	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
+ }
+ 
++/*
++ * Uke, AudioReach media_fmt_api_ext.h. All wire lengths exclude the
++ * common media header. Use explicit offsets even on unaligned buffers.
++ */
++static unsigned int uke_decoder_size(unsigned int id)
++{
++	switch (id) {
++	case SND_AUDIOCODEC_ALAC:
++		return 28;
++	case SND_AUDIOCODEC_APE:
++		return 32;
++	case SND_AUDIOCODEC_VORBIS:
++		return 4;
++	default:
++		return 0;
++	}
++}
++
++static int uke_decoder_format(struct media_format *h, const struct snd_codec *c)
++{
++	const struct snd_dec_alac *alac = &c->options.alac_d;
++	const struct snd_dec_ape *ape = &c->options.ape_d;
++	u8 *b = (u8 *)(h + 1);
++
++	if (c->ch_in != 2 || c->ch_out != 2 || c->sample_rate != 48000)
++		return -EINVAL;
++
++	h->data_format = DATA_FORMAT_RAW_COMPRESSED;
++	h->payload_size = uke_decoder_size(c->id);
++	switch (c->id) {
++	case SND_AUDIOCODEC_ALAC:
++		h->fmt_id = 0x09001002;
++		put_unaligned_le32(alac->frame_length, b);
++		b[4] = alac->compatible_version;
++		b[5] = 16;
++		b[6] = alac->pb;
++		b[7] = alac->mb;
++		b[8] = alac->kb;
++		b[9] = c->ch_in;
++		put_unaligned_le16(alac->max_run, b + 10);
++		put_unaligned_le32(alac->max_frame_bytes, b + 12);
++		put_unaligned_le32(c->bit_rate, b + 16);
++		put_unaligned_le32(c->sample_rate, b + 20);
++		put_unaligned_le32(0, b + 24); /* no multichannel layout */
++		break;
++	case SND_AUDIOCODEC_APE:
++		h->fmt_id = 0x09001003;
++		put_unaligned_le16(ape->compatible_version, b);
++		put_unaligned_le16(ape->compression_level, b + 2);
++		put_unaligned_le32(ape->format_flags, b + 4);
++		put_unaligned_le32(ape->blocks_per_frame, b + 8);
++		put_unaligned_le32(ape->final_frame_blocks, b + 12);
++		put_unaligned_le32(ape->total_frames, b + 16);
++		put_unaligned_le16(16, b + 20);
++		put_unaligned_le16(c->ch_in, b + 22);
++		put_unaligned_le32(c->sample_rate, b + 24);
++		put_unaligned_le32(ape->seek_table_present, b + 28);
++		break;
++	case SND_AUDIOCODEC_VORBIS:
++		h->fmt_id = 0x09001005;
++		/* Each packet is prefixed by its length. No Ogg demux. */
++		put_unaligned_le32(1, b);
++		break;
++	default:
++		return -EINVAL;
++	}
++	return 0;
++}
++
+ static int audioreach_set_compr_media_format(struct media_format *media_fmt_hdr,
+ 					     void *p,
+ 					     const struct audioreach_module_config *mcfg)
+@@ -955,6 +1026,12 @@
+ 	struct payload_media_fmt_flac_t *flac_cfg;
+ 	struct payload_media_fmt_opus_t *opus_cfg;
+ 
++	if (uke_decoder_size(mcfg->fmt)) {
++		if (mcfg->fmt != mcfg->codec.id)
++			return -EINVAL;
++		return uke_decoder_format(media_fmt_hdr, &mcfg->codec);
++	}
++
+ 	switch (mcfg->fmt) {
+ 	case SND_AUDIOCODEC_MP3:
+ 		media_fmt_hdr->data_format = DATA_FORMAT_RAW_COMPRESSED;
+@@ -977,7 +1054,9 @@
+ 		p = p + sizeof(*media_fmt_hdr);
+ 		aac_cfg = p;
+ 		aac_cfg->aac_fmt_flag = 0;
+-		aac_cfg->audio_obj_type = 5;
++		/* ADTS AAC-LC uses MPEG-4 Audio Object Type 2. */
++		aac_cfg->audio_obj_type = mcfg->codec.ch_mode == SND_AUDIOMODE_AAC_LC ||
++			(!mcfg->codec.ch_mode && of_machine_is_compatible("xiaomi,uke")) ? 2 : 5;
+ 		aac_cfg->num_channels = mcfg->num_channels;
+ 		aac_cfg->total_size_of_PCE_bits = 0;
+ 		aac_cfg->sample_rate = mcfg->sample_rate;
+@@ -1038,6 +1117,16 @@
+ 	int iid = graph->shm_iid;
+ 	int payload_size = sizeof(struct apm_sh_module_media_fmt_cmd);
+ 
++	/* A gapless update carries the same typed body as initial setup. */
++	if (uke_decoder_size(mcfg->fmt))
++		payload_size = sizeof(*header) + uke_decoder_size(mcfg->fmt);
++	else if (mcfg->fmt == SND_AUDIOCODEC_OPUS_RAW)
++		payload_size = sizeof(*header) + sizeof(struct payload_media_fmt_opus_t);
++	else if (mcfg->fmt == SND_AUDIOCODEC_FLAC)
++		payload_size = sizeof(*header) + sizeof(struct payload_media_fmt_flac_t);
++	else if (mcfg->fmt == SND_AUDIOCODEC_AAC)
++		payload_size = sizeof(*header) + sizeof(struct payload_media_fmt_aac_t);
++
+ 	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_cmd_pkt(payload_size,
+ 					DATA_CMD_WR_SH_MEM_EP_MEDIA_FORMAT,
+ 					0, graph->port->id, iid);
+@@ -1460,6 +1549,14 @@
+ 
+ 	/* Compressed descriptors include their own channel information. */
+ 	switch (mcfg->fmt) {
++	case SND_AUDIOCODEC_ALAC:
++	case SND_AUDIOCODEC_APE:
++	case SND_AUDIOCODEC_VORBIS:
++		payload_size = ALIGN(sizeof(*header) + uke_decoder_size(mcfg->fmt), 8);
++		break;
++	case SND_AUDIOCODEC_AAC:
++		payload_size = ALIGN(sizeof(*header) + sizeof(struct payload_media_fmt_aac_t), 8);
++		break;
+ 	case SND_AUDIOCODEC_OPUS_RAW:
+ 		payload_size = ALIGN(sizeof(*header) + sizeof(struct payload_media_fmt_opus_t), 8);
+ 		break;
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -612,6 +612,20 @@
+ 		}
+ 	}
+ 
++	if (graph_id == 0 && substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
++	    of_machine_is_compatible("xiaomi,uke") && cpu_dai->driver->name &&
++	    !strcmp(cpu_dai->driver->name, "MultiMedia1 Playback")) {
++		static const unsigned int channels[] = { 2, 6, 8 };
++		static const struct snd_pcm_hw_constraint_list dp = {
++			.count = ARRAY_SIZE(channels),
++			.list = channels,
++		};
++
++		ret = snd_pcm_hw_constraint_list(runtime, 0, SNDRV_PCM_HW_PARAM_CHANNELS, &dp);
++		if (ret < 0)
++			goto err;
++	}
++
+ 	ret = uke_surround_fe_open(substream, graph_id);
+ 	if (ret < 0)
+ 		goto err;
+@@ -977,6 +991,11 @@
+ 	caps->codecs[1] = SND_AUDIOCODEC_AAC;
+ 	caps->codecs[2] = SND_AUDIOCODEC_FLAC;
+ 	caps->codecs[3] = SND_AUDIOCODEC_OPUS_RAW;
++	if (of_machine_is_compatible("xiaomi,uke")) {
++		caps->codecs[caps->num_codecs++] = SND_AUDIOCODEC_ALAC;
++		caps->codecs[caps->num_codecs++] = SND_AUDIOCODEC_APE;
++		caps->codecs[caps->num_codecs++] = SND_AUDIOCODEC_VORBIS;
++	}
+ 
+ 	return 0;
+ }
+@@ -985,6 +1004,33 @@
+ 					  struct snd_compr_stream *stream,
+ 					  struct snd_compr_codec_caps *codec)
+ {
++	if (of_machine_is_compatible("xiaomi,uke") &&
++	    (codec->codec == SND_AUDIOCODEC_AAC || codec->codec == SND_AUDIOCODEC_FLAC ||
++	     codec->codec == SND_AUDIOCODEC_ALAC || codec->codec == SND_AUDIOCODEC_APE ||
++	     codec->codec == SND_AUDIOCODEC_VORBIS)) {
++		struct snd_codec_desc *desc = &codec->descriptor[0];
++
++		memset(desc, 0, sizeof(*desc));
++		codec->num_descriptors = 1;
++		desc->max_ch = 2;
++		desc->num_sample_rates = 1;
++		desc->sample_rates[0] = 48000;
++		if (codec->codec == SND_AUDIOCODEC_AAC) {
++			desc->profiles = SND_AUDIOPROFILE_AAC;
++			desc->modes = SND_AUDIOMODE_AAC_LC | SND_AUDIOMODE_AAC_HE;
++			desc->formats = SND_AUDIOSTREAMFORMAT_MP4ADTS |
++					SND_AUDIOSTREAMFORMAT_MP2ADTS;
++		} else if (codec->codec == SND_AUDIOCODEC_VORBIS) {
++			desc->profiles = SND_AUDIOPROFILE_VORBIS;
++			desc->modes = SND_AUDIOMODE_VORBIS;
++			desc->formats = 1; /* AudioReach length-prefixed packets */
++		} else if (codec->codec == SND_AUDIOCODEC_FLAC) {
++			desc->profiles = SND_AUDIOPROFILE_FLAC;
++			desc->formats = SND_AUDIOSTREAMFORMAT_FLAC;
++		}
++		return 0;
++	}
++
+ 	switch (codec->codec) {
+ 	case SND_AUDIOCODEC_MP3:
+ 		*codec = q6apm_compr_caps;
+@@ -1076,6 +1122,53 @@
+ 	return count;
+ }
+ 
++/* PipeWire can leave mode and format unset for a complete stream. */
++static bool uke_compr_valid(const struct snd_codec *c)
++{
++	const struct snd_dec_flac *flac = &c->options.flac_d;
++	const struct snd_dec_alac *alac = &c->options.alac_d;
++	const struct snd_dec_ape *ape = &c->options.ape_d;
++
++	if (c->id == SND_AUDIOCODEC_APE || c->id == SND_AUDIOCODEC_ALAC ||
++	    c->id == SND_AUDIOCODEC_VORBIS) {
++		if (c->ch_in != 2 || c->ch_out != 2 || c->sample_rate != 48000 ||
++		    c->pcm_format)
++			return false;
++		if (c->id == SND_AUDIOCODEC_VORBIS)
++			return c->format == 1 && c->profile == SND_AUDIOPROFILE_VORBIS &&
++			       c->ch_mode == SND_AUDIOMODE_VORBIS;
++		if (c->format || c->ch_mode || c->profile)
++			return false;
++		if (c->id == SND_AUDIOCODEC_ALAC)
++			return alac->frame_length == 4096 && !alac->compatible_version &&
++			       alac->pb == 40 && alac->mb == 10 && alac->kb == 14 &&
++			       alac->max_run == 255;
++		return !ape->compatible_version && !ape->format_flags &&
++		       ape->compression_level >= 1000 && ape->compression_level <= 5000 &&
++		       !(ape->compression_level % 1000) && ape->total_frames &&
++		       ape->blocks_per_frame && ape->final_frame_blocks &&
++		       ape->final_frame_blocks <= ape->blocks_per_frame &&
++		       ape->seek_table_present <= 1;
++	}
++
++	if (c->id != SND_AUDIOCODEC_AAC && c->id != SND_AUDIOCODEC_FLAC)
++		return true;
++	if (c->ch_in != 2 || c->ch_out != 2 ||
++	    c->sample_rate != 48000)
++		return false;
++
++	if (c->id == SND_AUDIOCODEC_AAC)
++		return (!c->format || c->format == SND_AUDIOSTREAMFORMAT_MP2ADTS ||
++			c->format == SND_AUDIOSTREAMFORMAT_MP4ADTS) &&
++		       (!c->ch_mode || c->ch_mode == SND_AUDIOMODE_AAC_LC ||
++			c->ch_mode == SND_AUDIOMODE_AAC_HE);
++
++	return (!c->format || c->format == SND_AUDIOSTREAMFORMAT_FLAC) &&
++	       (!flac->sample_size || flac->sample_size == 16 || flac->sample_size == 24) &&
++	       flac->min_blk_size >= 16 && flac->min_blk_size <= flac->max_blk_size &&
++	       (!flac->max_frame_size || flac->min_frame_size <= flac->max_frame_size);
++}
++
+ static int q6apm_dai_compr_set_params(struct snd_soc_component *component,
+ 				      struct snd_compr_stream *stream,
+ 				      struct snd_compr_params *params)
+@@ -1092,6 +1185,11 @@
+ 	if (!pdata)
+ 		return -EINVAL;
+ 
++	if (of_machine_is_compatible("xiaomi,uke") &&
++	    (!uke_compr_valid(codec) ||
++	     (prtd->next_track && prtd->codec.id != codec->id)))
++		return -EINVAL;
++
+ 	if (runtime->buffer_size > prtd->dma_buffer.bytes)
+ 		return -EINVAL;
+ 
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -574,6 +574,21 @@
+ 	case SND_AUDIOCODEC_FLAC:
+ 		module_id = MODULE_ID_FLAC_DEC;
+ 		break;
++	case SND_AUDIOCODEC_ALAC:
++		if (!of_machine_is_compatible("xiaomi,uke"))
++			return -EINVAL;
++		module_id = 0x0700102b;
++		break;
++	case SND_AUDIOCODEC_APE:
++		if (!of_machine_is_compatible("xiaomi,uke"))
++			return -EINVAL;
++		module_id = 0x0700102c;
++		break;
++	case SND_AUDIOCODEC_VORBIS:
++		if (!of_machine_is_compatible("xiaomi,uke"))
++			return -EINVAL;
++		module_id = 0x07001030;
++		break;
+ 	case SND_AUDIOCODEC_OPUS_RAW:
+ 		module_id = MODULE_ID_OPUS_DEC;
+ 		break;
+--- a/sound/soc/qcom/uke-audio-card.c
++++ b/sound/soc/qcom/uke-audio-card.c
+@@ -54,8 +54,14 @@
+ 	struct snd_interval *channels = hw_param_interval(params, SNDRV_PCM_HW_PARAM_CHANNELS);
+ 	struct snd_mask *format = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
+ 
++	/* Keep the negotiated LPCM width. The codec checks the live ELD. */
++	if (channels->min != channels->max ||
++	    (channels->min != 2 && channels->min != 6 && channels->min != 8))
++		return -EINVAL;
++	if (channels->min > 2 && (params_rate(params) != 48000 ||
++				  params_format(params) != SNDRV_PCM_FORMAT_S16_LE))
++		return -EINVAL;
+ 	rate->min = rate->max = 48000;
+-	channels->min = channels->max = 2;
+ 	snd_mask_none(format);
+ 	snd_mask_set_format(format, SNDRV_PCM_FORMAT_S16_LE);
+ 	return 0;
+@@ -182,6 +188,18 @@
+ 			    cpu->id > (data->microphones ? UKE_COMPRESSED_FE : 1) ||
+ 			    (fe_seen & BIT(cpu->id)))
+ 				return -EINVAL;
++			/* The legacy topology advertises stereo for the dedicated DP FE.
++			 * Only expand that per-card DAI. The codec checks the current
++			 * ELD before accepting a 5.1 or 7.1 stream.
++			 */
++			if (cpu->id == 0 && cpu->driver->name &&
++			    !strcmp(cpu->driver->name, "MultiMedia1 Playback") &&
++			    cpu->driver->playback.channels_min == 2 &&
++			    cpu->driver->playback.channels_max == 2 &&
++			    cpu->driver->playback.rate_min == 48000 &&
++			    cpu->driver->playback.rate_max == 48000 &&
++			    cpu->driver->playback.formats == SNDRV_PCM_FMTBIT_S16_LE)
++				cpu->driver->playback.channels_max = 8;
+ 			if (cpu->id == UKE_COMPRESSED_FE) {
+ 				const struct snd_soc_pcm_stream *playback = &cpu->driver->playback;
+ 
+@@ -230,6 +248,10 @@
+ 			continue;
+ 		if (!rtd->pcm)
+ 			break;
++		/* Keep card->driver_name as the firmware alias. Select the
++		 * parallel-safe UCM revision only on the fitted full card.
++		 */
++		strscpy(card->snd_card->driver, "uke7_3_9-65u");
+ 		ret = uke_dp_eld_to_frontend(card->snd_card, rtd->pcm->device);
+ 		if (ret)
+ 			dev_warn(card->dev, "DP ELD frontend mapping unavailable: %d\n", ret);
+--- a/sound/soc/codecs/hdmi-codec.c
++++ b/sound/soc/codecs/hdmi-codec.c
+@@ -535,6 +535,25 @@
+ 	hcp->busy = false;
+ }
+ 
++/* Match one LPCM SAD, never combine channels and rates across SADs. */
++static bool uke_dp_lpcm(const u8 *eld, unsigned int channels, u8 allocation)
++{
++	const u8 *sad = drm_eld_sad(eld);
++	int i, count = drm_eld_sad_count(eld);
++
++	if (!sad || drm_eld_size(eld) > MAX_ELD_BYTES ||
++	    drm_eld_calc_baseline_block_size(eld) + DRM_ELD_HEADER_BLOCK_SIZE > drm_eld_size(eld))
++		return false;
++	if (!((channels == 6 && allocation == 0x0b) ||
++	      (channels == 8 && allocation == 0x13)))
++		return false;
++	for (i = 0; i < count; i++, sad += 3)
++		if ((sad[0] >> 3) == 1 && (sad[0] & 7) + 1U >= channels &&
++		    (sad[1] & BIT(2)) && (sad[2] & BIT(0)))
++			return true;
++	return false;
++}
++
+ static int hdmi_codec_fill_codec_params(struct snd_soc_dai *dai,
+ 					unsigned int sample_width,
+ 					unsigned int sample_rate,
+@@ -560,6 +579,11 @@
+ 		ca_id = hdmi_codec_channel_alloc[idx].ca_id;
+ 	}
+ 
++	if (channels > 2 && of_machine_is_compatible("xiaomi,uke") &&
++	    (!pcm_audio || sample_width != 16 || sample_rate != 48000 ||
++	     !uke_dp_lpcm(hcp->eld, channels, ca_id)))
++		return -EINVAL;
++
+ 	memset(hp, 0, sizeof(*hp));
+ 
+ 	hdmi_audio_infoframe_init(&hp->cea);
+diff --git a/drivers/i2c/busses/i2c-qcom-cci.c b/drivers/i2c/busses/i2c-qcom-cci.c
+--- a/drivers/i2c/busses/i2c-qcom-cci.c
++++ b/drivers/i2c/busses/i2c-qcom-cci.c
+@@ -131,6 +131,7 @@
+ 	struct clk_bulk_data *clocks;
+ 	int nclocks;
+ 	int nbus_clocks;
++	bool uke;
+ 	struct cci_master master[NUM_MASTERS];
+ };
+ 
+@@ -282,8 +283,7 @@
+ 	writel(CCI_RESET_CMD_MASK, cci->base + CCI_RESET_CMD);
+ 
+ 	/* The fitted Uke CCI controller requires a separate reset release. */
+-	if (of_machine_is_compatible("xiaomi,uke") &&
+-	    of_device_is_compatible(cci->dev->of_node, "qcom,sm7675-cci"))
++	if (cci->uke)
+ 		writel(1, cci->base + CCI_RESET_CMD);
+ 
+ 	if (!wait_for_completion_timeout(&cci->master[0].irq_complete,
+@@ -312,7 +312,9 @@
+ 					 CCI_TIMEOUT)) {
+ 		dev_err(cci->dev, "master %d queue %d timeout\n",
+ 			master, queue);
+-		cci_reset(cci);
++		/* A failed reset cannot admit a second fitted identity read. */
++		if (cci_reset(cci) && cci->uke)
++			return -EIO;
+ 		return -ETIMEDOUT;
+ 	}
+ 
+@@ -555,6 +557,9 @@
+ {
+ 	struct cci *cci = dev_get_drvdata(dev);
+ 
++	/* The ISR reads CCI registers behind the fitted CPAS clock. */
++	if (cci->uke)
++		disable_irq(cci->irq);
+ 	cci_disable_clocks(cci);
+ 	return 0;
+ }
+@@ -569,6 +574,8 @@
+ 		return ret;
+ 
+ 	cci_init(cci);
++	if (cci->uke)
++		enable_irq(cci->irq);
+ 	return 0;
+ }
+ 
+@@ -603,6 +610,8 @@
+ 		return -ENOMEM;
+ 
+ 	cci->dev = dev;
++	cci->uke = of_machine_is_compatible("xiaomi,uke") &&
++		   of_device_is_compatible(dev->of_node, "qcom,sm7675-cci");
+ 	platform_set_drvdata(pdev, cci);
+ 	cci->data = device_get_match_data(dev);
+ 	if (!cci->data)
+@@ -701,20 +710,20 @@
+ 	    (!val || val == U32_MAX)) {
+ 		ret = dev_err_probe(dev, -ENODEV,
+ 				    "CCI HW version 0x%08x unavailable\n", val);
+-		goto disable_clocks;
++		goto free_irq;
+ 	}
+ 	dev_dbg(dev, "CCI HW version = 0x%08x", val);
+ 
+ 	ret = cci_reset(cci);
+ 	if (ret < 0) {
+ 		dev_err_probe(dev, ret, "CCI HW version 0x%08x reset failed\n", val);
+-		goto disable_clocks;
++		goto free_irq;
+ 	}
+ 
+ 	pm_runtime_set_autosuspend_delay(dev, MSEC_PER_SEC);
+ 	ret = devm_pm_runtime_set_active_enabled(dev);
+ 	if (ret)
+-		goto disable_clocks;
++		goto free_irq;
+ 
+ 	pm_runtime_use_autosuspend(dev);
+ 
+@@ -741,6 +750,8 @@
+ 			i2c_del_adapter(&cci->master[i].adap);
+ 	}
+ 	pm_runtime_put_noidle(dev);
++free_irq:
++	devm_free_irq(dev, cci->irq, cci);
+ disable_clocks:
+ 	cci_disable_clocks(cci);
+ 
+diff --git a/drivers/media/i2c/uke-rear-camera-power.h b/drivers/media/i2c/uke-rear-camera-power.h
+--- a/drivers/media/i2c/uke-rear-camera-power.h
++++ b/drivers/media/i2c/uke-rear-camera-power.h
+@@ -233,6 +233,14 @@
+ 	if (ret)
+ 		return ret;
+ 	uke_rear_camera_read_ids(client, sample);
++	/* Retry only a timed-out probe read, still under the same power vote.
++	 * Never replay a write, a mismatched ID or a failed controller reset.
++	 */
++	if (sample->oem_result == -ETIMEDOUT || sample->model_result == -ETIMEDOUT) {
++		dev_warn(&client->dev, "retrying rear identity after CCI timeout\n");
++		*sample = (struct uke_rear_camera_sample){};
++		uke_rear_camera_read_ids(client, sample);
++	}
+ 	return uke_rear_camera_power_off(power);
+ }
+ 
+diff --git a/drivers/power/supply/power_supply_core.c b/drivers/power/supply/power_supply_core.c
+--- a/drivers/power/supply/power_supply_core.c
++++ b/drivers/power/supply/power_supply_core.c
+@@ -25,9 +25,53 @@
+ #include "power_supply.h"
+ #include "samsung-sdi-battery.h"
+ 
++/* Owned exclusively by changed_work, allocated only for opt-in refreshes. */
++struct power_supply_refresh {
++	u64 published;
++	int len;
++	bool comparing;
++	char data[UEVENT_BUFFER_SIZE];
++};
++
++#ifdef CONFIG_SYSFS
++static bool power_supply_same_status(struct power_supply_refresh *prev,
++				     const struct kobj_uevent_env *env, u64 now)
++{
++	if (env->buflen <= 0 || env->buflen > UEVENT_BUFFER_SIZE) {
++		prev->len = 0;
++		return false;
++	}
++	if (prev->len == env->buflen && now - prev->published < 2 * NSEC_PER_SEC &&
++	    !memcmp(prev->data, env->buf, env->buflen))
++		return true;
++
++	memcpy(prev->data, env->buf, env->buflen);
++	prev->len = env->buflen;
++	prev->published = now;
++	return false;
++}
++
++static int power_supply_class_uevent(const struct device *dev, struct kobj_uevent_env *env)
++{
++	const struct power_supply *psy = dev_to_psy(dev);
++	int ret = power_supply_uevent(dev, env);
++
++	/* Never filter sysfs reads, registration, removal or synthetic events. */
++	if (ret || current_work() != &psy->changed_work ||
++	    !psy->refresh || !psy->refresh->comparing)
++		return ret;
++
++	if (power_supply_same_status(psy->refresh, env, ktime_get_boottime_ns()))
++		return -EALREADY;
++	return 0;
++}
++#endif
++
+ static const struct class power_supply_class = {
+ 	.name = "power_supply",
+-	.dev_uevent = power_supply_uevent,
++#ifdef CONFIG_SYSFS
++	.dev_uevent = power_supply_class_uevent,
++#endif
+ };
+ 
+ static BLOCKING_NOTIFIER_HEAD(power_supply_notifier);
+@@ -103,13 +147,24 @@
+ 	 * false and it will stay false for the next call as well.
+ 	 */
+ 	if (likely(psy->changed)) {
++		bool refresh = psy->refresh_only;
++
+ 		psy->changed = false;
+ 		spin_unlock_irqrestore(&psy->changed_lock, flags);
+ 		power_supply_for_each_psy(psy, __power_supply_changed_work);
+ 		power_supply_update_leds(psy);
+ 		blocking_notifier_call_chain(&power_supply_notifier,
+ 				PSY_EVENT_PROP_CHANGED, psy);
+-		kobject_uevent(&psy->dev.kobj, KOBJ_CHANGE);
++		if (refresh && !psy->refresh)
++			psy->refresh = kzalloc(sizeof(*psy->refresh), GFP_KERNEL);
++		if (psy->refresh)
++			psy->refresh->comparing = refresh;
++		ret = kobject_uevent(&psy->dev.kobj, KOBJ_CHANGE);
++		if (psy->refresh) {
++			psy->refresh->comparing = false;
++			if (!refresh || (ret && ret != -EALREADY))
++				psy->refresh->len = 0;
++		}
+ 		spin_lock_irqsave(&psy->changed_lock, flags);
+ 	}
+ 
+@@ -147,20 +202,37 @@
+ }
+ EXPORT_SYMBOL_GPL(power_supply_for_each_psy);
+ 
+-void power_supply_changed(struct power_supply *psy)
++static void power_supply_queue_change(struct power_supply *psy, bool refresh)
+ {
+ 	unsigned long flags;
+ 
+ 	dev_dbg(&psy->dev, "%s\n", __func__);
+ 
+ 	spin_lock_irqsave(&psy->changed_lock, flags);
++	/* An ordinary change always wins when requests share a work item. */
++	if (!psy->changed || !refresh)
++		psy->refresh_only = refresh;
+ 	psy->changed = true;
+ 	pm_stay_awake(&psy->dev);
+ 	spin_unlock_irqrestore(&psy->changed_lock, flags);
+ 	schedule_work(&psy->changed_work);
+ }
++
++void power_supply_changed(struct power_supply *psy)
++{
++	power_supply_queue_change(psy, false);
++}
+ EXPORT_SYMBOL_GPL(power_supply_changed);
+ 
++/* Keep all property reads and kernel notifications for a periodic refresh.
++ * Only an identical userspace event can be elided, for at most two seconds.
++ */
++void power_supply_refresh_status(struct power_supply *psy)
++{
++	power_supply_queue_change(psy, true);
++}
++EXPORT_SYMBOL_GPL(power_supply_refresh_status);
++
+ /*
+  * Notify that power supply was registered after parent finished the probing.
+  *
+@@ -1640,6 +1712,7 @@
+ 	struct power_supply *psy = to_power_supply(dev);
+ 
+ 	dev_dbg(dev, "%s\n", __func__);
++	kfree(psy->refresh);
+ 	kfree(psy);
+ }
+ 
+diff --git a/include/linux/power_supply.h b/include/linux/power_supply.h
+--- a/include/linux/power_supply.h
++++ b/include/linux/power_supply.h
+@@ -346,6 +346,8 @@
+ 	struct delayed_work deferred_register_work;
+ 	spinlock_t changed_lock;
+ 	bool changed;
++	bool refresh_only;
++	struct power_supply_refresh *refresh;
+ 	bool update_groups;
+ 	bool initialized;
+ 	bool removing;
+@@ -887,6 +889,7 @@
+ extern bool power_supply_battery_bti_in_range(struct power_supply_battery_info *info,
+ 					      int resistance);
+ extern void power_supply_changed(struct power_supply *psy);
++extern void power_supply_refresh_status(struct power_supply *psy);
+ extern int power_supply_am_i_supplied(struct power_supply *psy);
+ int power_supply_get_property_from_supplier(struct power_supply *psy,
+ 					    enum power_supply_property psp,
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -3143,7 +3143,7 @@
+ unlock:
+ 	spin_unlock_irqrestore(&battmgr->transaction.lock, flags);
+ 	if (battery)
+-		power_supply_changed(battery);
++		power_supply_refresh_status(battery);
+ }
+ 
+ static void qcom_battmgr_uke_notify_battery_status(struct qcom_battmgr *battmgr,
+diff --git a/arch/arm64/kernel/uke-abl.c b/arch/arm64/kernel/uke-abl.c
+--- a/arch/arm64/kernel/uke-abl.c
++++ b/arch/arm64/kernel/uke-abl.c
+@@ -394,16 +394,170 @@
+ 	return node == -FDT_ERR_NOTFOUND ? 0 : node;
+ }
+ 
++/*
++ * The original Uke FastRPC provider describes the audio heap on a
++ * separate platform device. Mainline consumes this on its ADSP channel.
++ * Preserve the allocator's bounds and the two OEM recipients. A static
++ * audio PD keeps its heap across userspace restarts, so never hand it
++ * pages that Linux can still allocate from a reusable CMA pool.
++ */
++static int UKE_INIT uke_audio_cells(const void *fdt, int node, const char *name,
++				     const unsigned int *cells, int count)
++{
++	const fdt32_t *data;
++	int i, len;
++
++	data = fdt_getprop(fdt, node, name, &len);
++	if (!data || len != count * (int)sizeof(*data))
++		return 0;
++	for (i = 0; i < count; i++)
++		if (fdt32_to_cpu(data[i]) != cells[i])
++			return 0;
++	return 1;
++}
++
++static int UKE_INIT uke_audio_pd_heap(void *fdt, const char *path)
++{
++	static const unsigned int bytes[] = { 0, 0xc00000 };
++	static const unsigned int alignment[] = { 0, 0x400000 };
++	static const unsigned int bounds[] = { 0, 0, 0, 0xffffffff };
++	/* QCOM_SCM_VMID_LPASS and QCOM_SCM_VMID_ADSP_HEAP */
++	static const unsigned int recipients[] = { 0x16, 0x25 };
++	const char *owner_path = "/soc/qcom,msm-adsprpc-mem";
++	const char *pool_path = "/reserved-memory/adsp_heap_region";
++	int owner = fdt_path_offset(fdt, owner_path);
++	int provider = fdt_path_offset(fdt, "/soc/qcom,msm_fastrpc");
++	int pool = fdt_path_offset(fdt, pool_path);
++	int channel = fdt_path_offset(fdt, path);
++	unsigned int handle;
++	fdt32_t vmids[2];
++	int node, len, i, ret;
++	const fdt32_t *refs;
++
++	/* Unknown boards, pre-existing bindings and competing owners keep
++	 * their original memory policy. Sensor and root PDs stay independent.
++	 */
++	if (owner < 0 || provider < 0 || pool < 0 || channel < 0 ||
++	    fdt_node_check_compatible(fdt, owner, "qcom,msm-adsprpc-mem-region") ||
++	    fdt_node_check_compatible(fdt, provider, "qcom,msm-fastrpc-compute") ||
++	    fdt_node_check_compatible(fdt, pool, "shared-dma-pool") ||
++	    fdt_node_check_compatible(fdt, channel, "qcom,fastrpc") ||
++	    fdt_getprop(fdt, owner, "status", NULL) ||
++	    fdt_getprop(fdt, pool, "status", NULL) ||
++	    fdt_getprop(fdt, provider, "status", NULL) ||
++	    fdt_getprop(fdt, channel, "status", NULL) ||
++	    !fdt_getprop(fdt, owner, "restrict-access", &len) || len ||
++	    !fdt_getprop(fdt, provider, "qcom,fastrpc-adsp-audio-pdr", &len) || len ||
++	    !fdt_getprop(fdt, pool, "reusable", &len) || len ||
++	    fdt_getprop(fdt, pool, "reg", NULL) ||
++	    fdt_getprop(fdt, pool, "no-map", NULL) ||
++	    fdt_getprop(fdt, pool, "linux,cma-default", NULL) ||
++	    fdt_getprop(fdt, pool, "linux,dma-default", NULL) ||
++	    fdt_getprop(fdt, channel, "memory-region", NULL) ||
++	    fdt_getprop(fdt, channel, "qcom,vmids", NULL))
++		return 0;
++
++	handle = fdt_get_phandle(fdt, pool);
++	if (!handle || handle == ~0U ||
++	    !uke_audio_cells(fdt, owner, "memory-region", &handle, 1) ||
++	    !uke_audio_cells(fdt, pool, "size", bytes, 2) ||
++	    !uke_audio_cells(fdt, pool, "alignment", alignment, 2) ||
++	    !uke_audio_cells(fdt, pool, "alloc-ranges", bounds, 4) ||
++	    !uke_audio_cells(fdt, provider, "qcom,adsp-remoteheap-vmid", recipients, 2))
++		return 0;
++
++	for (node = fdt_next_node(fdt, -1, NULL); node >= 0;
++	     node = fdt_next_node(fdt, node, NULL)) {
++		if (node == owner)
++			continue;
++		refs = fdt_getprop(fdt, node, "memory-region", &len);
++		if (!refs)
++			continue;
++		for (i = 0; i < len / (int)sizeof(*refs); i++)
++			if (fdt32_to_cpu(refs[i]) == handle)
++				return 0;
++	}
++	if (node != -FDT_ERR_NOTFOUND)
++		return node;
++
++	memcpy(vmids, fdt_getprop(fdt, provider, "qcom,adsp-remoteheap-vmid", NULL),
++	       sizeof(vmids));
++	/* The caller discards the whole output FDT on a mutation failure. */
++	ret = fdt_setprop_string(fdt, owner, "status", "disabled");
++	if (ret)
++		return ret;
++	ret = fdt_delprop(fdt, owner, "memory-region");
++	if (ret)
++		return ret;
++	pool = fdt_path_offset(fdt, pool_path);
++	ret = fdt_delprop(fdt, pool, "reusable");
++	if (ret)
++		return ret;
++	ret = fdt_delprop(fdt, pool, "compatible");
++	if (ret)
++		return ret;
++	ret = fdt_setprop(fdt, pool, "no-map", NULL, 0);
++	if (ret)
++		return ret;
++	channel = fdt_path_offset(fdt, path);
++	ret = fdt_setprop(fdt, channel, "qcom,vmids", vmids, sizeof(vmids));
++	if (ret)
++		return ret;
++	ret = fdt_setprop_u32(fdt, channel, "memory-region", handle);
++	/* Distinguish a complete transfer from an untouched OEM heap. */
++	return ret ? ret : 1;
++}
++
++/*
++ * Downstream PD types: root 1, sensors 3, audio 2. The native driver
++ * allocates the first free context, so keep the same order as the
++ * dependent root, sensors and audio listeners. Do not duplicate a SID
++ * or import the OEM shared-cb count as additional Linux sessions.
++ */
++static int UKE_INIT uke_sensor_bank(const void *fdt, unsigned int smmu,
++				    fdt32_t *map)
++{
++	const char *path = "/soc/qcom,msm_fastrpc/qcom,msm_fastrpc_compute_cb11";
++	const unsigned int ids[] = { smmu, 0x1004, 0x80, smmu, 0x1044, 0x20 };
++	const unsigned int pd = 3, shared = 8;
++	const unsigned int pool[] = { 0x10000000, 0xf0000000 };
++	int node = fdt_path_offset(fdt, path);
++	const char *label;
++	int len;
++
++	if (node < 0 || !smmu ||
++	    fdt_node_check_compatible(fdt, node, "qcom,msm-fastrpc-compute-cb") ||
++	    fdt_getprop(fdt, node, "qcom,secure-context-bank", NULL) ||
++	    !fdt_getprop(fdt, node, "dma-coherent", &len) || len ||
++	    !uke_audio_cells(fdt, node, "pd-type", &pd, 1) ||
++	    !uke_audio_cells(fdt, node, "shared-cb", &shared, 1) ||
++	    !uke_audio_cells(fdt, node, "qcom,iommu-dma-addr-pool", pool, 2) ||
++	    !uke_audio_cells(fdt, node, "iommus", ids, 6))
++		return 0;
++	/* The SMMU scoping pass must have retired the OEM client. */
++	label = fdt_getprop(fdt, node, "status", &len);
++	if (!label || len != sizeof("disabled") ||
++	    memcmp(label, "disabled", len))
++		return 0;
++	label = fdt_getprop(fdt, node, "label", &len);
++	if (!label || len != sizeof("adsprpc-smd") ||
++	    memcmp(label, "adsprpc-smd", len))
++		return 0;
++	memcpy(map, fdt_getprop(fdt, node, "iommus", NULL), sizeof(ids));
++	return 1;
++}
++
+ static int UKE_INIT uke_sensor_fastrpc(void *fdt)
+ {
+ 	static const char * const source[] = {
+ 		"/soc/qcom,msm_fastrpc/qcom,msm_fastrpc_compute_cb10",
+ 		"/soc/qcom,msm_fastrpc/qcom,msm_fastrpc_compute_cb12",
+ 	};
+-	static const char * const names[] = { "compute-cb@3", "compute-cb@5" };
+-	static const unsigned int ids[] = { 3, 5 }, pd[] = { 1, 2 };
++	static const char * const names[] = { "compute-cb@3", "compute-cb@4", "compute-cb@5" };
++	static const unsigned int ids[] = { 3, 4, 5 }, pd[] = { 1, 3, 2 };
+ 	const char *path = "/soc/remoteproc-adsp@03000000/glink-edge/qcom,msm_fastrpc_rpmsg";
+-	fdt32_t maps[2][6];
++	fdt32_t maps[3][6];
++	int sensor;
+ 	int smmu = fdt_path_offset(fdt, "/soc/apps-smmu@15000000");
+ 	unsigned int phandle = smmu < 0 ? 0 : fdt_get_phandle(fdt, smmu);
+ 	int node, length, ret, i;
+@@ -419,8 +573,9 @@
+ 	if (!label || length != sizeof("fastrpcglink-apps-dsp") ||
+ 	    memcmp(label, "fastrpcglink-apps-dsp", length))
+ 		return -FDT_ERR_BADVALUE;
+-	for (i = 0; i < 2; i++) {
+-		node = fdt_path_offset(fdt, source[i]);
++	sensor = uke_sensor_bank(fdt, phandle, maps[1]);
++	for (i = 0; i <= 2; i += 2) {
++		node = fdt_path_offset(fdt, source[i / 2]);
+ 		if (node < 0 || fdt_node_check_compatible(fdt, node, "qcom,msm-fastrpc-compute-cb"))
+ 			return -FDT_ERR_BADVALUE;
+ 		label = fdt_getprop(fdt, node, "label", &length);
+@@ -440,9 +595,7 @@
+ 		    fdt_getprop(fdt, node, "qcom,secure-context-bank", NULL))
+ 			return -FDT_ERR_BADVALUE;
+ 	}
+-	/* Keep OEM context banks disabled; only the root/sensor maps are copied.
+-	 * No remote heap, VMID reassignment, CDSP or audio context is admitted.
+-	 */
++	/* Leave the original vendor nodes disabled. */
+ 	node = fdt_path_offset(fdt, path);
+ 	ret = fdt_setprop_string(fdt, node, "compatible", "qcom,fastrpc");
+ 	if (ret)
+@@ -462,7 +615,19 @@
+ 	ret = fdt_delprop(fdt, node, "qcom,intents");
+ 	if (ret && ret != -FDT_ERR_NOTFOUND)
+ 		return ret;
+-	for (i = 1; i >= 0; i--) {
++	/*
++	 * Preserve the two-bank path when the optional sensor mapping
++	 * cannot be established. A refused heap must not renumber the
++	 * existing sessions. Never reuse FDT offsets after this call.
++	 */
++	ret = uke_audio_pd_heap(fdt, path);
++	if (ret < 0)
++		return ret;
++	sensor = sensor && ret;
++	/* libfdt inserts each new child first. */
++	for (i = 2; i >= 0; i--) {
++		if (i == 1 && !sensor)
++			continue;
+ 		node = fdt_add_subnode(fdt, fdt_path_offset(fdt, path), names[i]);
+ 		if (node < 0)
+ 			return node;
+--- a/drivers/hwmon/qcom-bcl-hwmon.c
++++ b/drivers/hwmon/qcom-bcl-hwmon.c
+@@ -18,7 +18,9 @@
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/power_supply.h>
+ #include <linux/property.h>
++#include <linux/thermal.h>
+ #include <linux/regmap.h>
+ #include <linux/timekeeping.h>
+ #include <linux/workqueue.h>
+@@ -309,11 +311,195 @@
+ 	"bcl-lvl0", "bcl-lvl1", "bcl-lvl2",
+ };
+ 
+-/* Preserve the retained vendor thermal graph; admit only this measured PMIC. */
+-static bool bcl_legacy_uke_match(struct device *dev)
++/*
++ * Uke's socd channel is battery depletion in percent. It has no PMIC
++ * register bank. Follow the battery across GLINK unbind and rebind.
++ */
++struct uke_socd {
++	struct notifier_block nb;
++	struct thermal_zone_device *zone;
++};
++
++static int uke_socd_value(int error, int capacity)
++{
++	if (error || capacity < 0 || capacity > 100)
++		return THERMAL_TEMP_INVALID;
++	return 100 - capacity;
++}
++
++static int uke_socd_read(struct thermal_zone_device *zone, int *value)
++{
++	union power_supply_propval capacity = {};
++	struct power_supply *bat;
++	int ret;
++
++	bat = power_supply_get_by_name("qcom-battmgr-bat");
++	if (!bat) {
++		*value = THERMAL_TEMP_INVALID;
++		return 0;
++	}
++	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CAPACITY, &capacity);
++	power_supply_put(bat);
++	/* A transport outage must neither trip the zone nor start retry polling. */
++	*value = uke_socd_value(ret, capacity.intval);
++	return 0;
++}
++
++static int uke_socd_changed(struct notifier_block *nb, unsigned long event, void *data)
++{
++	struct uke_socd *soc = container_of(nb, struct uke_socd, nb);
++	struct power_supply *psy = data;
++
++	if (event != PSY_EVENT_PROP_CHANGED ||
++	    strcmp(psy->desc->name, "qcom-battmgr-bat"))
++		return NOTIFY_DONE;
++
++	/* The blocking notifier runs outside the supply's changed_lock. */
++	thermal_zone_device_update(soc->zone, THERMAL_EVENT_UNSPECIFIED);
++	return NOTIFY_OK;
++}
++
++static void uke_socd_unregister(void *data)
++{
++	struct uke_socd *soc = data;
++
++	power_supply_unreg_notifier(&soc->nb);
++}
++
++static int uke_socd_probe(struct device *dev)
++{
++	static const struct thermal_zone_device_ops ops = { .get_temp = uke_socd_read };
++	struct uke_socd *soc;
++	struct device_node *node;
++	u32 cells;
++	int ret;
++
++	if (!of_machine_is_compatible("xiaomi,uke") ||
++	    !of_machine_is_compatible("qcom,sm7675"))
++		return -ENODEV;
++	node = of_find_node_by_path("/soc/qcom,spmi@c42d000/qcom,pm7550ba@7/bcl-soc");
++	ret = !node || node != dev->of_node;
++	of_node_put(node);
++	if (ret || of_property_read_u32(dev->of_node, "#thermal-sensor-cells", &cells) ||
++	    cells || of_property_present(dev->of_node, "reg"))
++		return -ENODEV;
++
++	soc = devm_kzalloc(dev, sizeof(*soc), GFP_KERNEL);
++	if (!soc)
++		return -ENOMEM;
++	soc->zone = devm_thermal_of_zone_register(dev, 0, soc, &ops);
++	if (IS_ERR(soc->zone))
++		return PTR_ERR(soc->zone);
++
++	soc->nb.notifier_call = uke_socd_changed;
++	ret = power_supply_reg_notifier(&soc->nb);
++	if (ret)
++		return ret;
++	/* Unregister synchronously before devres destroys the thermal zone. */
++	ret = devm_add_action_or_reset(dev, uke_socd_unregister, soc);
++	if (!ret)
++		thermal_zone_device_update(soc->zone, THERMAL_EVENT_UNSPECIFIED);
++	return ret;
++}
++
++/*
++ * PMXR2230 supplies three digital alarms (OEM thermal IDs 5..7).
++ * No ADC conversion, threshold programming or monitor enable writes.
++ */
++struct uke_bcl_level {
++	struct regmap *map;
++	struct thermal_zone_device *zone;
++	unsigned int index;
++};
++
++static int uke_bcl_level_value(unsigned int status, unsigned int index)
++{
++	/*
++	 * OEM passive trips assert at 1 with hysteresis 1. Linux clears
++	 * strictly below the low boundary, so encode clear as -1, not 0.
++	 */
++	return status & BIT(index) ? 1 : -1;
++}
++
++static int uke_bcl_level_read(struct thermal_zone_device *zone, int *value)
++{
++	struct uke_bcl_level *level = thermal_zone_device_priv(zone);
++	unsigned int status;
++	int ret;
++
++	ret = regmap_read(level->map, 0x4700 + STATUS, &status);
++	if (ret)
++		return ret;
++	*value = uke_bcl_level_value(status, level->index);
++	return 0;
++}
++
++static irqreturn_t uke_bcl_level_irq(int irq, void *data)
++{
++	struct uke_bcl_level *level = data;
++
++	thermal_zone_device_update(level->zone, THERMAL_EVENT_UNSPECIFIED);
++	return IRQ_HANDLED;
++}
++
++static int uke_bcl_levels_probe(struct platform_device *pdev)
++{
++	static const struct thermal_zone_device_ops ops = { .get_temp = uke_bcl_level_read };
++	struct device *dev = &pdev->dev;
++	struct uke_bcl_level *levels;
++	struct regmap *map;
++	unsigned int enabled, cells;
++	int irq[ARRAY_SIZE(bcl_uke_int_names)];
++	int ret, i;
++
++	if (!of_property_present(dev->of_node, "qcom,pmic7-threshold") ||
++	    of_property_read_u32(dev->of_node, "#thermal-sensor-cells", &cells) ||
++	    cells != 1)
++		return -ENODEV;
++
++	map = dev_get_regmap(dev->parent, NULL);
++	if (!map)
++		return -ENODEV;
++	ret = regmap_read(map, 0x4700 + EN_CTL1, &enabled);
++	if (ret)
++		return ret;
++	if (!(enabled & BIT(7)))
++		return -ENODEV;
++
++	for (i = 0; i < ARRAY_SIZE(irq); i++) {
++		irq[i] = platform_get_irq_byname(pdev, bcl_uke_int_names[i]);
++		if (irq[i] < 0)
++			return irq[i];
++	}
++	levels = devm_kcalloc(dev, ARRAY_SIZE(irq), sizeof(*levels), GFP_KERNEL);
++	if (!levels)
++		return -ENOMEM;
++
++	for (i = 0; i < ARRAY_SIZE(irq); i++) {
++		struct uke_bcl_level *level = &levels[i];
++
++		level->index = i;
++		level->map = map;
++		level->zone = devm_thermal_of_zone_register(dev, 5 + i, level, &ops);
++		if (IS_ERR(level->zone))
++			return PTR_ERR(level->zone);
++		/* The SPMI domain rejects non-AP IRQ owners on activation. */
++		ret = devm_request_threaded_irq(dev, irq[i], NULL, uke_bcl_level_irq,
++						IRQF_ONESHOT | IRQF_TRIGGER_RISING,
++						bcl_uke_int_names[i], level);
++		if (ret)
++			return ret;
++		/* Catch an assertion between zone registration and IRQ activation. */
++		thermal_zone_device_update(level->zone, THERMAL_EVENT_UNSPECIFIED);
++	}
++	return 0;
++}
++
++static bool bcl_legacy_uke_match(struct device *dev, bool pmxr)
+ {
+ 	static const u32 expected_reg[] = { 0x4700, 0x100 };
+-	static const u32 expected_irqs[] = { 7, 0x47, 0, 0, 7, 0x47, 1, 0, 7, 0x47, 2, 0 };
++	const u32 sid = pmxr ? 1 : 7;
++	const u32 expected_irqs[] = { sid, 0x47, 0, 0, sid, 0x47, 1, 0, sid, 0x47, 2, 0 };
+ 	struct device_node *node;
+ 	u32 reg[2], irqs[12];
+ 	bool match;
+@@ -323,7 +509,9 @@
+ 	    !of_machine_is_compatible("qcom,sm7675") ||
+ 	    !of_device_is_compatible(dev->of_node, "qcom,bcl-v5"))
+ 		return false;
+-	node = of_find_node_by_path("/soc/qcom,spmi@c42d000/qcom,pm7550ba@7/bcl@4700");
++	node = of_find_node_by_path(pmxr ?
++		"/soc/qcom,spmi@c42d000/qcom,pmxr2230@1/bcl@4700" :
++		"/soc/qcom,spmi@c42d000/qcom,pm7550ba@7/bcl@4700");
+ 	match = node && node == dev->of_node;
+ 	of_node_put(node);
+ 	if (!match || !dev->parent || dev->parent->of_node != dev->of_node->parent ||
+@@ -333,7 +521,7 @@
+ 	    !of_device_is_compatible(dev->parent->of_node, "qcom,spmi-pmic") ||
+ 	    of_property_count_u32_elems(dev->parent->of_node, "reg") != 2 ||
+ 	    of_property_read_u32_array(dev->parent->of_node, "reg", reg, 2) ||
+-	    reg[0] != 7 || reg[1] != 0 ||
++	    reg[0] != sid || reg[1] != 0 ||
+ 	    of_property_count_u32_elems(dev->of_node, "reg") != 2 ||
+ 	    of_property_read_u32_array(dev->of_node, "reg", reg, 2) ||
+ 	    memcmp(reg, expected_reg, sizeof(reg)) ||
+@@ -1503,7 +1691,11 @@
+ 	bcl->dev = &pdev->dev;
+ 	bcl->desc = device_get_match_data(&pdev->dev);
+ 	if (!bcl->desc) {
+-		if (!bcl_legacy_uke_match(&pdev->dev))
++		if (of_device_is_compatible(pdev->dev.of_node, "qcom,msm-bcl-soc"))
++			return uke_socd_probe(&pdev->dev);
++		if (bcl_legacy_uke_match(&pdev->dev, true))
++			return uke_bcl_levels_probe(pdev);
++		if (!bcl_legacy_uke_match(&pdev->dev, false))
+ 			return -ENODEV;
+ 		bcl->desc = &pm7550ba_data;
+ 		bcl->legacy_uke = true;
+@@ -1570,6 +1762,7 @@
+ 
+ static const struct of_device_id bcl_match[] = {
+ 	{ .compatible = "qcom,bcl-v5" },
++	{ .compatible = "qcom,msm-bcl-soc" },
+ 	{
+ 		.compatible = "qcom,pm7250b-bcl",
+ 		.data = &pm7250b_data,
+--- a/drivers/media/platform/qcom/sm7675-eva-platform.c
++++ b/drivers/media/platform/qcom/sm7675-eva-platform.c
+@@ -377,9 +377,183 @@
+ }
+ static DEVICE_ATTR_WO(selftest);
+ 
++/*
++ * IPCLite v1.0, Qualcomm synx-kernel/msm/synx/ipclite.{c,h}
++ * (Qualcomm Innovation Center, Inc., GPL-2.0-only).
++ * Never follow offsets from shared memory. Inspect only fixed metadata.
++ */
++#define EVA_IPC_BASE 0x82600000
++#define EVA_IPC_PEERS 4
++#define EVA_IPC_LINKS 7
++
++struct eva_ipc_sample {
++	u32 header[12];
++	u32 offsets[4];
++	u32 hosts;
++	u32 global[5];
++	u32 partitions[2];
++	u32 entry[EVA_IPC_LINKS][5];
++	u32 region[3];
++	u32 channel[EVA_IPC_LINKS][8];
++};
++
++static int eva_ipc_header(const struct eva_ipc_sample *s)
++{
++	u32 sum = 0;
++	int i;
++
++	if (!s->header[1])
++		return -ENODATA;
++	if (s->header[1] != 1 || s->header[2] != 1 || s->header[3] ||
++	    s->header[4] != 3 || s->header[5])
++		return -EPROTONOSUPPORT;
++	for (i = 0; i < 12; i++)
++		sum ^= s->header[i];
++	return sum == ~0U ? 0 : -EBADMSG;
++}
++
++static int eva_ipc_table(const struct eva_ipc_sample *s)
++{
++	static const u32 offsets[] = { 256, 264, 288, 296 };
++	static const u32 global[] = { 4096, 131072, 3, 254, 254 };
++	static const u32 peers[] = { 0, 5, 6, 7 };
++	int i, j, n = 0;
++	int ret = eva_ipc_header(s);
++
++	if (ret)
++		return ret;
++	if (memcmp(s->offsets, offsets, sizeof(offsets)) ||
++	    s->hosts != (BIT(0) | BIT(5) | BIT(6) | BIT(7)) ||
++	    memcmp(s->global, global, sizeof(global)) ||
++	    s->partitions[0] != EVA_IPC_LINKS || s->partitions[1] != 24)
++		return -EPROTO;
++
++	for (i = 0; i < EVA_IPC_PEERS; i++) {
++		for (j = i ? i + 1 : 0; j < EVA_IPC_PEERS; j++, n++) {
++			const u32 *p = s->entry[n];
++
++			if (p[0] != 135168U + 32768U * n || p[1] != 32768 ||
++			    p[2] != 3 || p[3] != peers[i] || p[4] != peers[j])
++				return -EPROTO;
++		}
++	}
++	return 0;
++}
++
++static int eva_ipc_snapshot(void __iomem *base, struct eva_ipc_sample *s)
++{
++	static const u32 region[] = { 255, 4096, 126976 };
++	int i, ret;
++
++	memset(s, 0, sizeof(*s));
++	memcpy_fromio(s->header, base, sizeof(s->header));
++	ret = eva_ipc_header(s);
++	if (ret)
++		return ret;
++	memcpy_fromio(s->offsets, base + 48, sizeof(s->offsets));
++	s->hosts = readl(base + 260);
++	memcpy_fromio(s->global, base + 264, sizeof(s->global));
++	memcpy_fromio(s->partitions, base + 288, sizeof(s->partitions));
++	for (i = 0; i < EVA_IPC_LINKS; i++)
++		memcpy_fromio(s->entry[i], base + 296 + 24 * i, sizeof(s->entry[i]));
++	ret = eva_ipc_table(s);
++	if (ret)
++		return ret;
++
++	memcpy_fromio(s->region, base + 4096, sizeof(s->region));
++	if (memcmp(s->region, region, sizeof(region)))
++		return -EPROTO;
++	for (i = 0; i < EVA_IPC_LINKS; i++) {
++		u32 *c = s->channel[i];
++
++		memcpy_fromio(c, base + 135168 + 32768 * i, sizeof(s->channel[i]));
++		if (c[0] != (i == 0) || c[1] != 1024 || c[2] != 3072 ||
++		    c[3] != 4096 || c[4] != 8192 ||
++		    c[5] != (i ? 12288 : 4096) || c[6] != 8192 ||
++		    c[7] > 2)
++			return -EPROTO;
++	}
++	return 0;
++}
++
++static bool eva_ipc_topology(struct device *dev)
++{
++	struct device_node *ipc __free(device_node) = of_find_node_by_path("/soc/ipclite");
++	struct device_node *mem __free(device_node) = NULL;
++	struct reserved_mem *region;
++	u32 mapping[3], major, minor, lo, hi, hosts = 0;
++
++	if (!of_machine_is_compatible("xiaomi,uke") ||
++	    !of_machine_is_compatible("qcom,sm7675") ||
++	    !of_device_is_available(ipc) || !of_device_is_compatible(ipc, "qcom,ipclite") ||
++	    of_property_read_u32(ipc, "major_version", &major) || major != 1 ||
++	    of_property_read_u32(ipc, "minor_version", &minor) || minor ||
++	    of_property_read_u32(ipc, "feature_mask_low", &lo) || lo != 3 ||
++	    of_property_read_u32(ipc, "feature_mask_high", &hi) || hi ||
++	    of_property_count_u32_elems(ipc, "memory-region") != 1 ||
++	    of_property_count_u32_elems(dev->of_node, "ipclite_mappings") != 3 ||
++	    of_property_read_u32_array(dev->of_node, "ipclite_mappings", mapping, 3) ||
++	    mapping[0] != 0xfe500000 || mapping[1] != SZ_1M || mapping[2] != EVA_IPC_BASE)
++		return false;
++
++	for_each_available_child_of_node_scoped(ipc, peer) {
++		u32 id;
++
++		if (of_property_read_u32(peer, "qcom,remote-pid", &id) ||
++		    id > 7 || (hosts & BIT(id)))
++			return false;
++		hosts |= BIT(id);
++	}
++	if (hosts != (BIT(0) | BIT(5) | BIT(6) | BIT(7)))
++		return false;
++	mem = of_parse_phandle(ipc, "memory-region", 0);
++	if (!mem || !of_property_present(mem, "no-map") ||
++	    of_property_present(mem, "reusable"))
++		return false;
++	region = of_reserved_mem_lookup(mem);
++	return region && region->base == EVA_IPC_BASE && region->size == SZ_1M;
++}
++
++static ssize_t ipclite_status_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct sm7675_eva_native *eva = dev_get_drvdata(dev);
++	struct eva_ipc_sample first, second;
++	void __iomem *base;
++	int ret;
++
++	guard(mutex)(&eva->owner_lock);
++	if (eva->held || eva->link_initialized)
++		return -EBUSY;
++	if (!eva_ipc_topology(dev))
++		return -ENODEV;
++
++	/* No TOC initialization, FIFO access, channel kicks or clock votes. */
++	base = ioremap_wc(EVA_IPC_BASE, SZ_1M);
++	if (!base)
++		return -ENOMEM;
++	ret = eva_ipc_snapshot(base, &first);
++	if (!ret) {
++		rmb();
++		ret = eva_ipc_snapshot(base, &second);
++		if (ret || memcmp(&first, &second, sizeof(first)))
++			ret = -EAGAIN;
++	}
++	iounmap(base);
++	if (ret == -ENODATA)
++		return sysfs_emit(buf, "initialized=0\n");
++	if (ret)
++		return ret;
++
++	return sysfs_emit(buf, "initialized=1 apss=%u cdsp=%u cvp=%u cam=%u\n",
++			  first.channel[0][7], first.channel[1][7],
++			  first.channel[2][7], first.channel[3][7]);
++}
++static DEVICE_ATTR_ADMIN_RO(ipclite_status);
++
+ static struct attribute *sm7675_eva_attrs[] = {
+ 	&dev_attr_selftest.attr,
+ 	&dev_attr_selftest_status.attr,
++	&dev_attr_ipclite_status.attr,
+ 	&dev_attr_dme_status.attr,
+ 	NULL,
+ };
+diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -154,6 +154,7 @@
+ 	bool cts_rts_swap;
+ 	bool manual_flow;
+ 	bool tx_kick_enabled;
++	bool uke_bt;
+ 	struct irq_work tx_kick;
+ 	struct qcom_geni_private_data private_data;
+ 	const struct qcom_geni_device_data *dev_data;
+@@ -1877,6 +1878,21 @@
+ 	return NOTIFY_OK;
+ }
+ 
++/* The PM workaround requires an enabled Bluetooth child and separate wake. */
++static bool qcom_geni_serial_uke_bt(struct device_node *np, int wake_irq, bool console)
++{
++	if (console || wake_irq <= 0 || !of_machine_is_compatible("xiaomi,uke") ||
++	    !of_machine_is_compatible("qcom,sm7675"))
++		return false;
++
++	for_each_available_child_of_node_scoped(np, child) {
++		if (of_device_is_compatible(child, "xiaomi,uke-wcn6750-bt"))
++			return true;
++	}
++
++	return false;
++}
++
+ static int qcom_geni_serial_probe(struct platform_device *pdev)
+ {
+ 	int ret = 0;
+@@ -1972,6 +1988,8 @@
+ 
+ 	if (!data->console)
+ 		port->wakeup_irq = platform_get_irq_optional(pdev, 1);
++	port->uke_bt = qcom_geni_serial_uke_bt(pdev->dev.of_node,
++					       port->wakeup_irq, data->console);
+ 
+ 	if (of_property_read_bool(pdev->dev.of_node, "rx-tx-swap"))
+ 		port->rx_tx_swap = true;
+@@ -2088,17 +2106,59 @@
+ 			return ret;
+ 	}
+ 
+-	if (port->se.has_opp && port->clk_rate)
+-		return dev_pm_opp_set_rate(uport->dev, port->clk_rate);
++	if (port->se.has_opp && port->clk_rate) {
++		ret = dev_pm_opp_set_rate(uport->dev, port->clk_rate);
++		if (ret && port->uke_bt && port->dev_data->power_on &&
++		    port->dev_data->power_off) {
++			int err = port->dev_data->power_off(&port->se);
++
++			if (err)
++				dev_err(dev, "Bluetooth UART power rollback failed: %d\n", err);
++		}
++		return ret;
++	}
+ 
+ 	return 0;
+ }
+ 
++static int qcom_geni_serial_restore_port(struct qcom_geni_serial_port *port)
++{
++	struct uart_port *uport = &port->uport;
++	struct qcom_geni_private_data *data = uport->private_data;
++	struct tty_port *tport;
++	int ret;
++
++	if (!port->uke_bt || uart_console(uport))
++		return uart_resume_port(data->drv, uport);
++
++	tport = &uport->state->port;
++	if (!tty_port_suspended(tport))
++		return uart_resume_port(data->drv, uport);
++
++	/*
++	 * Force-resume can defer power-up. The serial core writes mctrl
++	 * before startup takes its own runtime PM reference. Keep the
++	 * engine powered across both steps, including suspend rollback.
++	 */
++	ret = pm_runtime_resume_and_get(uport->dev);
++	if (ret < 0)
++		return ret;
++
++	ret = uart_resume_port(data->drv, uport);
++	/* uart_resume_port() can return zero after a failed startup. */
++	if (!ret && !tty_port_initialized(tport))
++		ret = -EIO;
++
++	pm_runtime_put_sync(uport->dev);
++	return ret;
++}
++
+ static int qcom_geni_serial_suspend(struct device *dev)
+ {
+ 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+ 	struct uart_port *uport = &port->uport;
+ 	struct qcom_geni_private_data *private_data = uport->private_data;
++	bool guard_irq = port->uke_bt && !uart_console(uport);
+ 	int ret;
+ 
+ 	/*
+@@ -2110,7 +2170,18 @@
+ 		geni_icc_set_bw(&port->se);
+ 	}
+ 
++	/*
++	 * serial_core sets suspended before shutdown disables the IRQ.
++	 * During that window the ISR returns IRQ_NONE and cannot clear a
++	 * pending level. Nest a temporary mask around the transition only.
++	 * shutdown keeps its own disable until startup. The dedicated RX
++	 * wake IRQ is independent of the normal GENI interrupt.
++	 */
++	if (guard_irq)
++		disable_irq(uport->irq);
+ 	ret = uart_suspend_port(private_data->drv, uport);
++	if (guard_irq)
++		enable_irq(uport->irq);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -2121,7 +2192,11 @@
+ 	if (!console_suspend_enabled && uart_console(uport))
+ 		return 0;
+ 
+-	return pm_runtime_force_suspend(dev);
++	ret = pm_runtime_force_suspend(dev);
++	if (ret && guard_irq && qcom_geni_serial_restore_port(port))
++		dev_err(dev, "failed to restore Bluetooth UART after suspend error\n");
++
++	return ret;
+ }
+ 
+ static int qcom_geni_serial_resume(struct device *dev)
+@@ -2129,7 +2204,6 @@
+ 	int ret;
+ 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+ 	struct uart_port *uport = &port->uport;
+-	struct qcom_geni_private_data *private_data = uport->private_data;
+ 
+ 	if (console_suspend_enabled || !uart_console(uport)) {
+ 		ret = pm_runtime_force_resume(dev);
+@@ -2143,7 +2217,7 @@
+ 			return ret;
+ 	}
+ 
+-	ret = uart_resume_port(private_data->drv, uport);
++	ret = qcom_geni_serial_restore_port(port);
+ 	if (uart_console(uport)) {
+ 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ALWAYS);
+ 		geni_icc_set_bw(&port->se);
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c
+@@ -787,6 +787,23 @@
+ 	of_node_put(node);
+ 	if (match)
+ 		return true;
++	/*
++	 * The fitted ADSP sensor stream uses a distinct pair of masked
++	 * stream IDs. Keep both masks and the device identity inseparable.
++	 * Allocation still goes through the boot SMMU ACTLR checks.
++	 */
++	if (spec->ids[0] == 0x801004 && spec->ids[1] == 0x201044) {
++		u32 sid;
++
++		node = of_find_node_by_path("/soc/remoteproc-adsp@03000000/glink-edge/qcom,msm_fastrpc_rpmsg/compute-cb@4");
++		match = dev->of_node == node &&
++			!of_property_read_u32(node, "reg", &sid) && sid == 4 &&
++			of_property_read_bool(node, "dma-coherent") &&
++			!of_property_read_bool(node, "qcom,nsessions") &&
++			!of_property_read_bool(node, "qcom,secure-context-bank");
++		of_node_put(node);
++		return match;
++	}
+ 	node = of_find_node_by_path("/soc/remoteproc-adsp@03000000/glink-edge/qcom,msm_fastrpc_rpmsg/compute-cb@5");
+ 	match = dev->of_node == node && spec->ids[0] == 0x801005 && spec->ids[1] == 0x201045;
+ 	of_node_put(node);

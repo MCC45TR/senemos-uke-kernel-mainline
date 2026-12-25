@@ -1,0 +1,305 @@
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -204,6 +204,37 @@
+ 	UKE_XM_FG2_TEMP = 225,
+ 	UKE_XM_HANDLE_STATE = 261,
+ 	UKE_XM_HANDLE_STOP_CHARGING = 262,
++	UKE_XM_BQ2597X_BUS_DELTA = 40,
++	UKE_XM_BQ2597X_BATTERY_PRESENT = 42,
++	UKE_XM_BQ2597X_SLAVE_BATTERY_PRESENT = 43,
++	UKE_XM_BQ2597X_BATTERY_VOLTAGE = 44,
++	UKE_XM_SOC_DECIMAL = 57,
++	UKE_XM_SOC_DECIMAL_RATE = 58,
++	UKE_XM_SMART_BATT = 119,
++	UKE_XM_SMART_FV = 120,
++	UKE_XM_AVERAGE_CURRENT = 140,
++	UKE_XM_AVERAGE_TEMPERATURE = 141,
++	UKE_XM_GET_REMAINING_TIME = 149,
++	UKE_XM_FG1_GET_DESIGN_CAPACITY = 179,
++	UKE_XM_FG2_GET_DESIGN_CAPACITY = 180,
++	UKE_XM_FG1_FAST_CHARGE = 187,
++	UKE_XM_FG1_SOC = 218,
++	UKE_XM_FG2_SOC = 219,
++	UKE_XM_FG2_QMAX = 231,
++	UKE_XM_FG1_IMAX = 236,
++	UKE_XM_DOD_COUNT = 241,
++	UKE_XM_DOD_COUNTLT = 242,
++	UKE_XM_SOH_NEW = 244,
++	UKE_XM_LPD_SBU1 = 248,
++	UKE_XM_LPD_SBU2 = 249,
++	UKE_XM_LPD_CC1 = 250,
++	UKE_XM_LPD_CC2 = 251,
++	UKE_XM_LPD_DP = 254,
++	UKE_XM_LPD_DM = 255,
++	UKE_XM_MAX_TEMP_OCCUR_TIME = 258,
++	UKE_XM_RUN_TIME = 259,
++	UKE_XM_MAX_TEMP_TIME = 260,
++	UKE_XM_QBG_CURR = 266,
+ };
+ #define USB_CURR_MAX			4
+ #define USB_INPUT_CURR_LIMIT		5
+@@ -523,6 +554,19 @@
+ 	UKE_OBSERVE_DUAL_STATE,
+ 	UKE_OBSERVE_PAIR,
+ 	UKE_OBSERVE_CAPACITY,
++	UKE_OBSERVE_XM_FRACTION,
++	UKE_OBSERVE_XM_DEPTH,
++	UKE_OBSERVE_XM_HEALTH,
++	UKE_OBSERVE_XM_THERMAL_TIME,
++	UKE_OBSERVE_XM_SMART_POLICY,
++	UKE_OBSERVE_XM_MEAN,
++	UKE_OBSERVE_XM_REMAINING,
++	UKE_OBSERVE_XM_DESIGN,
++	UKE_OBSERVE_XM_CHARGE,
++	UKE_OBSERVE_XM_PUMP,
++	UKE_OBSERVE_XM_USB_LINES,
++	UKE_OBSERVE_XM_PAIRED_DESIGN,
++	UKE_OBSERVE_XM_QBG,
+ };
+ 
+ static const u32 uke_pump_fields[] = {
+@@ -547,6 +591,64 @@
+ static const u32 uke_fg_lifetime_fields[] = {
+ 	UKE_XM_MAX_LIFE_VOL, UKE_XM_MAX_LIFE_TEMP, UKE_XM_OVER_VOL_DURATION,
+ };
++static const u32 uke_fraction_fields[] = {
++	UKE_XM_SOC_DECIMAL, UKE_XM_SOC_DECIMAL_RATE,
++};
++
++static const u32 uke_depth_fields[] = {
++	UKE_XM_DOD_COUNT, UKE_XM_DOD_COUNTLT,
++};
++
++static const u32 uke_health_fields[] = {
++	UKE_XM_SOH_NEW,
++};
++
++static const u32 uke_thermal_time_fields[] = {
++	UKE_XM_MAX_TEMP_OCCUR_TIME, UKE_XM_RUN_TIME,
++	UKE_XM_MAX_TEMP_TIME,
++};
++
++static const u32 uke_smart_policy_fields[] = {
++	UKE_XM_SMART_BATT, UKE_XM_SMART_FV,
++};
++
++static const u32 uke_mean_fields[] = {
++	UKE_XM_AVERAGE_CURRENT, UKE_XM_AVERAGE_TEMPERATURE,
++};
++
++static const u32 uke_remaining_fields[] = {
++	UKE_XM_GET_REMAINING_TIME,
++};
++
++static const u32 uke_design_fields[] = {
++	UKE_XM_FG1_GET_DESIGN_CAPACITY,
++};
++
++static const u32 uke_charge_fields[] = {
++	UKE_XM_FG1_FAST_CHARGE, UKE_XM_FG1_IMAX,
++};
++
++static const u32 uke_pump_extra_fields[] = {
++	UKE_XM_BQ2597X_BUS_DELTA, UKE_XM_BQ2597X_BATTERY_PRESENT,
++	UKE_XM_BQ2597X_SLAVE_BATTERY_PRESENT, UKE_XM_BQ2597X_BATTERY_VOLTAGE,
++};
++
++static const u32 uke_usb_lines_fields[] = {
++	UKE_XM_LPD_SBU1, UKE_XM_LPD_SBU2,
++	UKE_XM_LPD_CC1, UKE_XM_LPD_CC2,
++	UKE_XM_LPD_DP, UKE_XM_LPD_DM,
++};
++
++static const u32 uke_paired_design_fields[] = {
++	UKE_XM_FG1_VOL, UKE_XM_FG2_VOL,
++	UKE_XM_FG1_GET_DESIGN_CAPACITY, UKE_XM_FG2_GET_DESIGN_CAPACITY,
++	UKE_XM_FG1_SOC, UKE_XM_FG2_SOC,
++	UKE_XM_FG2_QMAX,
++};
++
++static const u32 uke_qbg_fields[] = {
++	UKE_XM_QBG_CURR,
++};
+ 
+ /* Read both dual-only selectors first. Single-gauge SOH and FCC may alias. */
+ static const u32 uke_dual_aging_fields[] = {
+@@ -602,6 +704,7 @@
+ 	unsigned int count;
+ 	bool gauge;
+ 	bool dual;
++	bool global;
+ } uke_snapshots[] = {
+ 	[UKE_OBSERVE_PUMPS] = UKE_SNAPSHOT(uke_pump_fields),
+ 	[UKE_OBSERVE_FG1] = UKE_SNAPSHOT(uke_fg1_fields),
+@@ -614,6 +717,32 @@
+ 	[UKE_OBSERVE_DUAL_STATE] = UKE_SNAPSHOT(uke_dual_state_fields, .gauge = true, .dual = true),
+ 	[UKE_OBSERVE_PAIR] = UKE_SNAPSHOT(uke_pair_fields, .gauge = true, .dual = true),
+ 	[UKE_OBSERVE_CAPACITY] = UKE_SNAPSHOT(uke_capacity_fields, .gauge = true),
++	[UKE_OBSERVE_XM_FRACTION] =
++		UKE_SNAPSHOT(uke_fraction_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_DEPTH] =
++		UKE_SNAPSHOT(uke_depth_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_HEALTH] =
++		UKE_SNAPSHOT(uke_health_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_THERMAL_TIME] =
++		UKE_SNAPSHOT(uke_thermal_time_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_SMART_POLICY] =
++		UKE_SNAPSHOT(uke_smart_policy_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_MEAN] =
++		UKE_SNAPSHOT(uke_mean_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_REMAINING] =
++		UKE_SNAPSHOT(uke_remaining_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_DESIGN] =
++		UKE_SNAPSHOT(uke_design_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_CHARGE] =
++		UKE_SNAPSHOT(uke_charge_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_PUMP] =
++		UKE_SNAPSHOT(uke_pump_extra_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_USB_LINES] =
++		UKE_SNAPSHOT(uke_usb_lines_fields, .gauge = true, .global = true),
++	[UKE_OBSERVE_XM_PAIRED_DESIGN] =
++		UKE_SNAPSHOT(uke_paired_design_fields, .gauge = true, .global = true, .dual = true),
++	[UKE_OBSERVE_XM_QBG] =
++		UKE_SNAPSHOT(uke_qbg_fields, .gauge = true, .global = true),
+ };
+ 
+ static bool uke_snapshot_kind(enum qcom_battmgr_uke_observation_kind kind)
+@@ -5258,6 +5387,8 @@
+ 	case UKE_XM_FG1_RSOC:
+ 	case UKE_XM_FG2_RSOC:
+ 		return value <= 10000;
++	case UKE_XM_AVERAGE_CURRENT:
++	case UKE_XM_AVERAGE_TEMPERATURE:
+ 	case UKE_XM_FG1_IBATT:
+ 	case UKE_XM_FG2_IBATT:
+ 	case UKE_XM_FG1_TEMP:
+@@ -5423,7 +5554,8 @@
+ 		return -EBUSY;
+ 	fields = uke_snapshots[kind].fields;
+ 	obs = qcom_battmgr_uke_observation_begin(battmgr, kind);
+-	if (uke_snapshots[kind].dual && !uke_pair_profile(&boot)) {
++	if ((uke_snapshots[kind].dual || uke_snapshots[kind].global) &&
++	    !uke_pair_profile(&boot)) {
+ 		ret = -EOPNOTSUPP;
+ 		goto out;
+ 	}
+@@ -5544,6 +5676,19 @@
+ UKE_GAUGE_SNAPSHOT(uke_oem_fg_aging, UKE_OBSERVE_FG_AGING);
+ UKE_GAUGE_SNAPSHOT(uke_oem_fg_stress, UKE_OBSERVE_FG_STRESS);
+ UKE_GAUGE_SNAPSHOT(uke_oem_fg_lifetime, UKE_OBSERVE_FG_LIFETIME);
++UKE_GAUGE_SNAPSHOT(uke_oem_fraction_raw, UKE_OBSERVE_XM_FRACTION);
++UKE_GAUGE_SNAPSHOT(uke_oem_depth_raw, UKE_OBSERVE_XM_DEPTH);
++UKE_GAUGE_SNAPSHOT(uke_oem_health_raw, UKE_OBSERVE_XM_HEALTH);
++UKE_GAUGE_SNAPSHOT(uke_oem_thermal_time_raw, UKE_OBSERVE_XM_THERMAL_TIME);
++UKE_GAUGE_SNAPSHOT(uke_oem_smart_policy_raw, UKE_OBSERVE_XM_SMART_POLICY);
++UKE_GAUGE_SNAPSHOT(uke_oem_mean_raw, UKE_OBSERVE_XM_MEAN);
++UKE_GAUGE_SNAPSHOT(uke_oem_remaining_raw, UKE_OBSERVE_XM_REMAINING);
++UKE_GAUGE_SNAPSHOT(uke_oem_design_raw, UKE_OBSERVE_XM_DESIGN);
++UKE_GAUGE_SNAPSHOT(uke_oem_charge_raw, UKE_OBSERVE_XM_CHARGE);
++UKE_GAUGE_SNAPSHOT(uke_oem_pump_raw, UKE_OBSERVE_XM_PUMP);
++UKE_GAUGE_SNAPSHOT(uke_oem_usb_lines_raw, UKE_OBSERVE_XM_USB_LINES);
++UKE_GAUGE_SNAPSHOT(uke_oem_paired_design_raw, UKE_OBSERVE_XM_PAIRED_DESIGN);
++UKE_GAUGE_SNAPSHOT(uke_oem_qbg_raw, UKE_OBSERVE_XM_QBG);
+ UKE_GAUGE_SNAPSHOT(uke_oem_dual_gauge_aging, UKE_OBSERVE_DUAL_AGING);
+ UKE_GAUGE_SNAPSHOT(uke_oem_dual_gauge_state, UKE_OBSERVE_DUAL_STATE);
+ 
+@@ -5773,6 +5918,19 @@
+ 	&dev_attr_uke_oem_fg_aging.attr,
+ 	&dev_attr_uke_oem_fg_stress.attr,
+ 	&dev_attr_uke_oem_fg_lifetime.attr,
++	&dev_attr_uke_oem_fraction_raw.attr,
++	&dev_attr_uke_oem_depth_raw.attr,
++	&dev_attr_uke_oem_health_raw.attr,
++	&dev_attr_uke_oem_thermal_time_raw.attr,
++	&dev_attr_uke_oem_smart_policy_raw.attr,
++	&dev_attr_uke_oem_mean_raw.attr,
++	&dev_attr_uke_oem_remaining_raw.attr,
++	&dev_attr_uke_oem_design_raw.attr,
++	&dev_attr_uke_oem_charge_raw.attr,
++	&dev_attr_uke_oem_pump_raw.attr,
++	&dev_attr_uke_oem_usb_lines_raw.attr,
++	&dev_attr_uke_oem_paired_design_raw.attr,
++	&dev_attr_uke_oem_qbg_raw.attr,
+ 	&dev_attr_uke_oem_dual_gauge_aging.attr,
+ 	&dev_attr_uke_oem_dual_gauge_state.attr,
+ 	&dev_attr_uke_oem_shutdown_delay_snapshot.attr,
+--- a/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
++++ b/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
+@@ -141,3 +141,77 @@
+ 			uke_dual_snapshot reads contribute. No traffic on
+ 			history reads. ENODATA before the first sample of a
+ 			new epoch, including after ADSP restart. RAM only.
++
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fraction_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_depth_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_health_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_thermal_time_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_smart_policy_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_mean_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_remaining_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_design_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_charge_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_pump_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_usb_lines_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_paired_design_raw
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_qbg_raw
++Date:		December 2026
++Contact:	linux-pm@vger.kernel.org
++Description:
++		Read-only, explicit CAP_SYS_ADMIN diagnostic observations.
++		Global OS3.0.304.0 only. Firmware identity and boot lifetime
++		are checked before and after transactions. Uses the existing
++		eight-field uke_oem_fg_aging header, then signed decimal raw
++		XM results in the order below. No conversion to physical
++		units. Zero may mean unavailable. No inference of freshness,
++		cell population, charging limits or protection status.
++		paired_design requires the dual observation opt-in and two
++		valid voltage channels. Never use results to set policy.
++
++		fraction:
++		  57 SOC_DECIMAL
++		  58 SOC_DECIMAL_RATE
++		depth:
++		  241 DOD_COUNT
++		  242 DOD_COUNTLT
++		health:
++		  244 SOH_NEW
++		thermal_time:
++		  258 MAX_TEMP_OCCUR_TIME
++		  259 RUN_TIME
++		  260 MAX_TEMP_TIME
++		smart_policy:
++		  119 SMART_BATT
++		  120 SMART_FV
++		mean:
++		  140 AVERAGE_CURRENT
++		  141 AVERAGE_TEMPERATURE
++		remaining:
++		  149 GET_REMAINING_TIME
++		design:
++		  179 FG1_GET_DESIGN_CAPACITY
++		charge:
++		  187 FG1_FAST_CHARGE
++		  236 FG1_IMAX
++		pump:
++		  40 BQ2597X_BUS_DELTA
++		  42 BQ2597X_BATTERY_PRESENT
++		  43 BQ2597X_SLAVE_BATTERY_PRESENT
++		  44 BQ2597X_BATTERY_VOLTAGE
++		usb_lines:
++		  248 LPD_SBU1
++		  249 LPD_SBU2
++		  250 LPD_CC1
++		  251 LPD_CC2
++		  254 LPD_DP
++		  255 LPD_DM
++		paired_design:
++		  222 FG1_VOL
++		  223 FG2_VOL
++		  179 FG1_GET_DESIGN_CAPACITY
++		  180 FG2_GET_DESIGN_CAPACITY
++		  218 FG1_SOC
++		  219 FG2_SOC
++		  231 FG2_QMAX
++		qbg:
++		  266 QBG_CURR

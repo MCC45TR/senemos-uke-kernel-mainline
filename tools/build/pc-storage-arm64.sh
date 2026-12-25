@@ -5,9 +5,12 @@ set -Eeuo pipefail
 umask 077
 export LC_ALL=C
 [[ ( $# == 2 || $# == 3 ) && $2 =~ ^[0-9a-f]{64}$ && $EUID != 0 && $(uname -m) == x86_64 ]]
+devices=0
+rtc=0
 case ${3:---test-storage-arm64} in
     --test-drivers-arm64) devices=1 ;;
-    --test-storage-arm64) devices=0 ;;
+    --test-sleep-arm64) rtc=1 ;;
+    --test-storage-arm64) ;;
     *) exit 2 ;;
 esac
 state=$(realpath -e -- "$1")
@@ -20,9 +23,12 @@ cd "$state"
 key=$(<production-keys/fingerprint)
 [[ $key =~ ^[A-F0-9]{40}$ && $key == "$(<production/fingerprint)" ]]
 release=$(<production/kernel.release)
-[[ $release =~ ^7[.]3[.]8-[1-9][0-9]*-unstable$ ]]
+[[ $release =~ ^7[.]3[.][89]-[1-9][0-9]*-unstable$ ]]
 version=${release%-unstable}.fc46
 family=senemos-uke-linux-kernel-mainline-unstable
+if [[ -f $state/production/rpms/senemos-uke-linux-kernel-mainline-dev-core-$version.aarch64.rpm ]]; then
+    family=senemos-uke-linux-kernel-mainline-dev
+fi
 core=$state/production/rpms/$family-core-$version.aarch64.rpm
 [[ -f $core && ! -L $core && $(sha256sum <"$core" |cut -d' ' -f1) == "$digest" ]] || {
     echo 'Expected the independently pinned local core RPM.' >&2
@@ -47,6 +53,10 @@ cleanup() {
     if (( rc != 0 )) && [[ -f $work/serial ]];then
         grep -aE '^UKE_|Kernel panic|Entering emergency mode|terminating on signal' "$work/serial" |
             tail -12 |cut -c1-160 >&2 || :
+        if [[ -s $work/system.raw ]];then
+            dd if="$work/system.raw" bs=4096 skip=57344 count=1 status=none |
+                tr -d '\000' |grep -a '^UKE_' |tail -12 |cut -c1-160 >&2 || :
+        fi
     fi
     cd /
     find "$work" -xdev -depth -delete || rc=1
@@ -66,10 +76,12 @@ identity=$(rpm --dbpath "$work/trust" -qp --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{
 proof=usr/share/senemos/uke/$release/unified
 modules=usr/lib/modules/$release
 files=(kernel/lib/crypto/libmd5.ko.zst kernel/drivers/md/dm-{mod,crypt}.ko.zst)
-if (( devices ));then
+if (( devices || rtc ));then
     files+=(kernel/drivers/{dma-buf/heaps/system_heap,block/zram/zram}.ko.zst
-            kernel/lib/{842/842_compress,842/842_decompress,lz4/lz4hc_compress}.ko.zst
-            kernel/net/netfilter/xt_connbytes.ko.zst)
+            kernel/lib/{842/842_compress,842/842_decompress,lz4/lz4hc_compress}.ko.zst)
+fi
+if (( devices ));then
+    files+=(kernel/net/netfilter/xt_connbytes.ko.zst)
     files+=(kernel/drivers/hid/{uhid,hid-{microsoft,sony,nintendo,playstation}}.ko.zst
             kernel/drivers/input/{joystick/xpad,ff-memless,joydev}.ko.zst
             kernel/drivers/leds/led-class-multicolor.ko.zst
@@ -106,12 +118,18 @@ for f in "${files[@]}";do
 done
 extra=()
 usb=()
+if (( devices || rtc ));then
+    extra+=("$here/../../tests/oss/pc-memory.c")
+fi
+if (( rtc ));then
+    extra+=(-DTEST_RTC)
+fi
 if (( devices ));then
     cp -L "$ar/usr/lib64/libasound.so.2" root/usr/lib64/
     echo 'pcm.guest { type hw card 0 device 0 }' >root/etc/guest-alsa.conf
-    extra=(-DTEST_PERIPHERALS "$here/../../tests/oss/pc-memory.c" "$here/../../tests/oss/pc-peripherals.c" -l:libasound.so.2)
-    usb=(-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0
-         -audiodev none,id=silence -device usb-audio,bus=xhci.0,audiodev=silence)
+    extra+=(-DTEST_PERIPHERALS "$here/../../tests/oss/pc-peripherals.c" -l:libasound.so.2)
+    usb=(-device 'qemu-xhci,id=xhci' -device 'usb-kbd,bus=xhci.0'
+         -audiodev 'none,id=silence' -device 'usb-audio,bus=xhci.0,audiodev=silence')
 fi
 clang --target=aarch64-redhat-linux --sysroot="$ar" -fuse-ld=lld -Wall -Wextra -Werror \
     --gcc-install-dir="$ar/usr/lib/gcc/aarch64-redhat-linux/16" \
@@ -139,6 +157,7 @@ unit: sectors
 start=256, size=23552, name="linux"
 start=24576, size=16384, name="uke-fbe"
 start=40960, size=16384, name="uke-fde"
+start=57344, size=256, name="uke-results"
 GPT
 mke2fs -q -F -t ext4 -L UKE_LINUX -b 4096 -E offset=1048576 -d root system.raw 23552
 dd if=data.raw of=system.raw bs=1M seek=96 conv=notrunc,sparse status=none
@@ -158,7 +177,7 @@ for milestone in "Linux version $release " 'handing PID 1 to Linux (linux)' \
     'fscrypt: AES-256-XTS using blk-crypto-fallback' 'reboot: Power down';do
     grep -aFq "$milestone" console
 done
-grep -a '^UKE_' console >observed
+if grep -aq '^UKE_' console;then exit 1;fi
 cat >expected <<RESULT
 UKE_STORAGE_GUEST $release
 UKE_FBE_OK v2 AES-XTS CTS busy remount absent wrong recovered removed
@@ -168,10 +187,18 @@ UKE_DM_PRIMARY 0
 UKE_DM_RECOVERY 1
 UKE_FDE_OK LUKS2 ext4 wrong primary close recovery read close
 RESULT
+if (( devices || rtc ));then
+    echo 'UKE_HEAP_OK system 8 sizes dup mmap sync release' >>expected
+    if (( rtc ));then
+        for marker in 'PM: suspend entry (s2idle)' 'PM: suspend exit' 'PM: Triggering wakeup from IRQ ';do
+            [[ $(grep -acF "$marker" console) == 2 ]]
+        done
+        printf 'UKE_WAKE_OK s2idle alarm pl031 irq time counters\n%.0s' 1 2 >>expected
+    fi
+    echo 'UKE_ZRAM_OK 7 algorithms 448 pages write compress read reset' >>expected
+fi
 if (( devices ));then
     cat >>expected <<'RESULT'
-UKE_HEAP_OK system 8 sizes dup mmap sync release
-UKE_ZRAM_OK 7 algorithms 448 pages write compress read reset
 UKE_CONNBYTES_OK ipv4 ipv6 registration
 UKE_USB_HID_OK xhci keyboard
 UKE_GAME_MODULES_OK xpad microsoft sony playstation nintendo
@@ -183,7 +210,12 @@ RESULT
     grep -aFq 'xiaomi 0005:0022:4D80.' console
     grep -aFq 'registered new interface driver snd-usb-audio' console
 fi
-cmp expected observed
+# Compare the entire one-MiB result area, including zero padding. Never
+# normalize a marker or discard a kernel message to make the test pass.
+dd if=system.raw of=observed bs=1M skip=224 count=1 status=none
+cp expected padded
+truncate -s 1M padded
+cmp padded observed
 dd if=system.raw of=inspect.fs bs=1M skip=96 count=64 status=none
 dd if=system.raw of=inspect.luks bs=1M skip=160 count=64 status=none
 e2fsck -fn inspect.fs >fsck.log 2>&1
@@ -198,6 +230,6 @@ for token in uke-private-{data-96c1e3ce,name-7152c314} uke-volume-{data-d8f6ebde
 done
 [[ $(sha256sum <"$core" |cut -d' ' -f1) == "$digest" ]]
 [[ $(<"$ar/.senemos-ready") == "$(sha256sum <"$sdk" |cut -d' ' -f1)" ]]
-cat observed
+head -c "$(stat -c %s expected)" observed
 echo "PASS $release core $digest with signed modules, backup header, ext4 consistency and four raw marker checks"
 echo 'Virtual hardware only. Storage uses software fallback. No UFS, TEE or encrypted-root validation.'

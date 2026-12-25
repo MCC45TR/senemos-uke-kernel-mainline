@@ -27,8 +27,11 @@ rpmkeys --dbpath "$work/trust" --import "$pubkey"
 rpmkeys --dbpath "$work/trust" -l | awk '{print $1}' | grep -Fx "$fingerprint"
 query=(rpm --dbpath "$work/trust" -qp)
 family=senemos-uke-linux-kernel-mainline-unstable
+if [[ ${srpm##*/} == senemos-uke-linux-kernel-mainline-dev-7.3.[89]-*.fc46.src.rpm ]]; then
+    family=senemos-uke-linux-kernel-mainline-dev
+fi
 evr=$("${query[@]}" --qf '%{VERSION}-%{RELEASE}' "$srpm")
-[[ $evr =~ ^7[.]3[.]8-[1-9][0-9]*[.]fc46$ ]]
+[[ $evr =~ ^7[.]3[.][89]-[1-9][0-9]*[.]fc46$ ]]
 [[ ${srpm##*/} == "$family-$evr.src.rpm" ]]
 [[ $("${query[@]}" --qf '%{NAME}:%{ARCH}:%{SOURCEPACKAGE}' "$srpm") == "$family:aarch64:1" ]]
 krel=${evr%.fc46}-unstable

@@ -10,6 +10,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <time.h>
 
 #include "pc-guest.h"
 
@@ -68,6 +69,70 @@ static void set_attr(const char *path, const char *value)
 	VERIFY(close(fd) == 0);
 }
 
+#ifdef TEST_RTC
+static unsigned long read_number(const char *path)
+{
+	unsigned long value;
+	FILE *file = fopen(path, "r");
+
+	VERIFY(file && fscanf(file, "%lu", &value) == 1);
+	VERIFY(fclose(file) == 0);
+	return value;
+}
+
+static unsigned int rtc_irq(void)
+{
+	char line[512];
+	FILE *file = fopen("/proc/interrupts", "r");
+	unsigned int irq = 0;
+
+	VERIFY(file);
+	while (fgets(line, sizeof(line), file)) {
+		if (strstr(line, "rtc-pl031")) {
+			VERIFY(sscanf(line, "%u:", &irq) == 1);
+			break;
+		}
+	}
+	VERIFY(fclose(file) == 0 && irq > 0);
+	return irq;
+}
+
+static int64_t boot_ms(void)
+{
+	struct timespec ts;
+
+	VERIFY(clock_gettime(CLOCK_BOOTTIME, &ts) == 0);
+	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Run only as PID 1 in the private QEMU virt guest. */
+static void test_rtc_wake(void)
+{
+	const char *alarm = "/sys/class/rtc/rtc0/wakealarm";
+	const char *success = "/sys/power/suspend_stats/success";
+	const char *failure = "/sys/power/suspend_stats/fail";
+	unsigned long done = read_number(success), failed = read_number(failure);
+	unsigned int irq = rtc_irq();
+	unsigned long deadline;
+	int64_t before, after;
+
+	set_attr(alarm, "0");
+	set_attr(alarm, "+5");
+	deadline = read_number(alarm);
+	VERIFY(deadline > read_number("/sys/class/rtc/rtc0/since_epoch"));
+	before = boot_ms();
+	set_attr("/sys/power/state", "freeze");
+	after = boot_ms();
+	VERIFY(read_number(success) == done + 1 && read_number(failure) == failed);
+	VERIFY(read_number("/sys/power/pm_wakeup_irq") == irq);
+	VERIFY(after - before >= 3000);
+	VERIFY(read_number("/sys/class/rtc/rtc0/since_epoch") >= deadline);
+	set_attr(alarm, "0");
+	dprintf(1, "UKE_WAKE_OK s2idle alarm pl031 irq time counters\n");
+}
+
+#endif
+
 static void require_empty(void)
 {
 	FILE *size = fopen("/sys/block/zram0/disksize", "r");
@@ -106,6 +171,10 @@ static void test_zram(void)
 		VERIFY(stats && fscanf(stats, "%lu %lu", &plain, &compressed) == 2);
 		VERIFY(fclose(stats) == 0);
 		VERIFY(plain == sizeof(original) && compressed && compressed < plain);
+#ifdef TEST_RTC
+		if (!strcmp(modes[i], "lzo-rle") || !strcmp(modes[i], "zstd"))
+			test_rtc_wake();
+#endif
 		VERIFY(pread(fd, result, sizeof(result), 0) == sizeof(result));
 		VERIFY(!memcmp(original, result, sizeof(result)));
 		VERIFY(close(fd) == 0);

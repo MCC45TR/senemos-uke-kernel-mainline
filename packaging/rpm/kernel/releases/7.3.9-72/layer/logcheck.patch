@@ -1,0 +1,136 @@
+--- a/drivers/gpu/drm/msm/msm_gpu.c
++++ b/drivers/gpu/drm/msm/msm_gpu.c
+@@ -13,6 +13,7 @@
+ #include "msm_gpu_trace.h"
+ //#include "adreno/adreno_gpu.h"
+ 
++#include <linux/of.h>
+ #include <linux/string_helpers.h>
+ #include <linux/devcoredump.h>
+ #include <linux/sched/task.h>
+@@ -969,16 +970,29 @@
+ 	if (IS_ERR(gpu->ebi1_clk))
+ 		gpu->ebi1_clk = NULL;
+ 
+-	/* Acquire regulators: */
+-	gpu->gpu_reg = devm_regulator_get(&pdev->dev, "vdd");
+-	DBG("gpu_reg: %p", gpu->gpu_reg);
+-	if (IS_ERR(gpu->gpu_reg))
++	/*
++	 * On Uke the GMU owns both rails. The legacy 3D node does not
++	 * supply VDD/CX handles. Do not create dummy consumers for them.
++	 */
++	if (of_machine_is_compatible("xiaomi,uke") &&
++	    of_device_is_compatible(pdev->dev.of_node, "qcom,adreno-43030b00") &&
++	    of_property_present(pdev->dev.of_node, "qcom,gmu") &&
++	    !of_property_present(pdev->dev.of_node, "vdd-supply") &&
++	    !of_property_present(pdev->dev.of_node, "vddcx-supply")) {
+ 		gpu->gpu_reg = NULL;
+-
+-	gpu->gpu_cx = devm_regulator_get(&pdev->dev, "vddcx");
+-	DBG("gpu_cx: %p", gpu->gpu_cx);
+-	if (IS_ERR(gpu->gpu_cx))
+ 		gpu->gpu_cx = NULL;
++	} else {
++		/* Acquire regulators: */
++		gpu->gpu_reg = devm_regulator_get(&pdev->dev, "vdd");
++		DBG("gpu_reg: %p", gpu->gpu_reg);
++		if (IS_ERR(gpu->gpu_reg))
++			gpu->gpu_reg = NULL;
++
++		gpu->gpu_cx = devm_regulator_get(&pdev->dev, "vddcx");
++		DBG("gpu_cx: %p", gpu->gpu_cx);
++		if (IS_ERR(gpu->gpu_cx))
++			gpu->gpu_cx = NULL;
++	}
+ 
+ 	platform_set_drvdata(pdev, &gpu->adreno_smmu);
+ 
+--- a/drivers/usb/phy/phy-generic.c
++++ b/drivers/usb/phy/phy-generic.c
+@@ -20,6 +20,7 @@
+ #include <linux/slab.h>
+ #include <linux/clk.h>
+ #include <linux/regulator/consumer.h>
++#include <linux/of.h>
+ #include <linux/property.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/delay.h>
+@@ -238,7 +239,13 @@
+ 		return dev_err_probe(dev, PTR_ERR(nop->vcc),
+ 				     "could not get vcc regulator\n");
+ 
+-	nop->vbus_draw = devm_regulator_get_exclusive(dev, "vbus");
++	/* Uke VBUS belongs to the PMIC Type-C controller, not the NOP PHY. */
++	if (of_machine_is_compatible("xiaomi,uke") &&
++	    of_device_is_compatible(dev->of_node, "usb-nop-xceiv") &&
++	    !device_property_present(dev, "vbus-supply"))
++		nop->vbus_draw = NULL;
++	else
++		nop->vbus_draw = devm_regulator_get_exclusive(dev, "vbus");
+ 	if (PTR_ERR(nop->vbus_draw) == -ENODEV)
+ 		nop->vbus_draw = NULL;
+ 	if (IS_ERR(nop->vbus_draw))
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-pal-runtime.c
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-pal-runtime.c
+@@ -535,7 +535,8 @@
+ 	static_assert(sizeof(data->positions) == 4 * sizeof(u32));
+ 
+ 	value->value.enumerated.item[0] = 0;
+-	if (!fs || !capable(CAP_SYS_RAWIO))
++	/* Optional mixer readback: report unavailable on ordinary enumeration. */
++	if (!fs || !capable_noaudit(CAP_SYS_RAWIO))
+ 		return 0;
+ 
+ 	guard(mutex)(&fs->lock);
+@@ -581,7 +582,7 @@
+ 
+ 	value->value.enumerated.item[0] = 0;
+ 	value->value.enumerated.item[1] = 0;
+-	if (!fs || !capable(CAP_SYS_RAWIO))
++	if (!fs || !capable_noaudit(CAP_SYS_RAWIO))
+ 		return 0;
+ 	guard(mutex)(&fs->lock);
+ 	if (fs->removing || !fs->owner || !fs->admitted || !fs->data.calibrated ||
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-runtime.c
+@@ -534,7 +534,8 @@
+ 	static_assert(sizeof(data->positions) == 4 * sizeof(u32));
+ 
+ 	value->value.enumerated.item[0] = 0;
+-	if (!fs || !capable(CAP_SYS_RAWIO))
++	/* Optional mixer readback: report unavailable on ordinary enumeration. */
++	if (!fs || !capable_noaudit(CAP_SYS_RAWIO))
+ 		return 0;
+ 
+ 	guard(mutex)(&fs->lock);
+@@ -580,7 +581,7 @@
+ 
+ 	value->value.enumerated.item[0] = 0;
+ 	value->value.enumerated.item[1] = 0;
+-	if (!fs || !capable(CAP_SYS_RAWIO))
++	if (!fs || !capable_noaudit(CAP_SYS_RAWIO))
+ 		return 0;
+ 	guard(mutex)(&fs->lock);
+ 	if (fs->removing || !fs->owner || !fs->admitted || !fs->data.calibrated ||
+--- a/sound/soc/qcom/qdsp6/uke-fs19xx-enable-control.h
++++ b/sound/soc/qcom/qdsp6/uke-fs19xx-enable-control.h
+@@ -25,7 +25,8 @@
+ 
+ 	value->value.enumerated.item[0] = 0;
+ 	/* Routine desktop enumeration must not issue remote diagnostics. */
+-	if (!fs || !capable(CAP_SYS_RAWIO))
++	/* Optional mixer readback: report unavailable on ordinary enumeration. */
++	if (!fs || !capable_noaudit(CAP_SYS_RAWIO))
+ 		return 0;
+ 	guard(mutex)(&fs->lock);
+ 	if (!fs->admitted || fs->removing || !fs->owner || fs->data.status != UKE_FS_RUNNING)
+@@ -73,7 +74,7 @@
+ 	 * temperatures for the prediction control.
+ 	 */
+ 	memset(values, 0, (prediction ? 9 : 5) * sizeof(*values));
+-	if (!fs || !capable(CAP_SYS_RAWIO))
++	if (!fs || !capable_noaudit(CAP_SYS_RAWIO))
+ 		return 0;
+ 	guard(mutex)(&fs->lock);
+ 	if (!prediction)

@@ -10,7 +10,7 @@ else
     [[ $# -le 1 ]] || exit 2
     root=${1:-/} krel=${here##*/} inventory=$here/SHA256SUMS
 fi
-[[ $krel =~ ^7[.]3[.]8-[1-9][0-9]*-unstable$ && -s $inventory ]]
+[[ $krel =~ ^7[.]3[.][89]-[1-9][0-9]*-unstable$ && -s $inventory ]]
 cd -- "$root"
 sha256sum -c --strict --quiet "$inventory"
 cd "usr/lib/modules/$krel"

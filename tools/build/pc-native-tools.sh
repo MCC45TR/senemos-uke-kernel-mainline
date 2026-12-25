@@ -31,7 +31,7 @@ cp -L /lib64/ld-linux-x86-64.so.2 "$dest/lib/"
 for tool in bash make ld.lld llvm-ar llvm-objcopy llvm-objdump llvm-nm llvm-readobj \
         llvm-size llvm-strings tar xz gzip zstd jq sha256sum awk grep sed git od readelf cat chmod ln cmp find cut readlink \
         cp mktemp wc mkdir tr dirname basename mv rm sort touch head tail install diff \
-        xargs realpath stat tee uniq paste seq sleep date du; do
+        xargs realpath stat tee uniq paste seq sleep date du patch; do
     stage "$tool" "bin/$tool"
 done
 ln -s llvm-ar "$dest/bin/llvm-ranlib"
@@ -42,6 +42,42 @@ ln -s gzip "$dest/bin/gunzip"
 ln -s zstd "$dest/bin/unzstd"
 stage clang tools/clang
 stage rustfmt bin/rustfmt
+# Kbuild links proc macros with HOSTCC. Only these explicit host tools
+# see the x86_64 standard library. Other Rust calls remain ARM64.
+stage rustc bin/pc-kbuild-rustc
+stage rpm tools/pc-rpm
+stage rpmbuild tools/pc-rpmbuild
+stage rpmspec tools/pc-rpmspec
+# Only the initramfs owner and license lookups may use the PC reader. Use the worker's
+# read-only database, path resolution and mount namespace for both readers.
+cat >"$dest/bin/rpm" <<'RPM'
+#!/opt/pc/bin/bash
+if [[ ${SENEMOS_NATIVE_OWNERS:-0} == 1 && $# == 4 && $1 == -qf &&
+      $2 == --qf && $3 == '%{NAME}\n' && $4 == /* ]]; then
+    exec /opt/pc/tools/pc-rpm "$@"
+fi
+if [[ ${SENEMOS_NATIVE_OWNERS:-0} == 1 && $1 == -q &&
+      ${!#} =~ ^[a-zA-Z0-9_+][a-zA-Z0-9_+.-]*$ ]]; then
+    if [[ $# == 3 && $2 == --licensefiles ]] ||
+       [[ $# == 4 && $2 == --qf &&
+          $3 == '%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{LICENSE}\n' ]]; then
+        exec /opt/pc/tools/pc-rpm "$@"
+    fi
+fi
+exec /usr/bin/rpm "$@"
+RPM
+chmod 755 "$dest/bin/rpm"
+stage bindgen bin/pc-bindgen-real
+cp -L "$LIBCLANG_PATH/libclang.so.23.1" "$dest/lib/libclang.so.23.1"
+cat >"$dest/bin/pc-bindgen" <<'BINDGEN'
+#!/opt/pc/bin/bash
+export LIBCLANG_PATH=/opt/pc/lib
+exec /opt/pc/bin/pc-bindgen-real "$@"
+BINDGEN
+chmod 755 "$dest/bin/pc-bindgen"
+rustroot=$(rustc --print sysroot)
+mkdir -p "$dest/lib/rustlib"
+cp -a "$rustroot/lib/rustlib/x86_64-unknown-linux-gnu" "$dest/lib/rustlib/"
 guest=$(realpath -e "$SENEMOS_HOST_SDK/../test-guest")
 (cd "$guest";sha256sum --strict --quiet -c SHA256SUMS)
 LD_LIBRARY_PATH="$SENEMOS_VM_ROOT/usr/lib64:${LD_LIBRARY_PATH:-}" \
@@ -82,7 +118,7 @@ cp -L /usr/lib64/{libcrypto.so*,libz.so*} "$sdk/usr/lib64/"
 cp -L /usr/lib64/{libcrypto.so.4,libz.so.1} "$dest/lib/"
 cp -a --parents "$gccdir" "$sdk/"
 ln -s usr/lib64 "$sdk/lib64"
-cp -L /usr/lib64/{*crt*.o,libc_nonshared.a,libresolv.so*,libatomic.so*,libc.so*,libm.so*,libmvec.so*,libdl.a,libpthread.a,librt.a,libasan.so*,libubsan.so*,libgcc_s.so*,libstdc++.so.6*,ld-linux-x86-64.so.2} "$sdk/usr/lib64/"
+cp -L /usr/lib64/{*crt*.o,libc_nonshared.a,libresolv.so*,libatomic.so*,libc.so*,libm.so*,libmvec.so*,libutil.a,libdl.a,libpthread.a,librt.a,libasan.so*,libubsan.so*,libgcc_s.so*,libstdc++.so.6*,ld-linux-x86-64.so.2} "$sdk/usr/lib64/"
 cp -L /usr/lib64/{libasan.so.8,libubsan.so.1,libresolv.so.2,libatomic.so.1} "$dest/lib/"
 cp -r "$SENEMOS_COMPILER_RT/lib/x86_64-redhat-linux-gnu" "$sdk/clang/lib/"
 ln -s /usr/lib/clang/23/include "$sdk/clang/include"
@@ -105,6 +141,7 @@ if [[ $compiler == c++ ]];then compiler=g++;fi
 # directories run on the PC. Keep objects, static binaries, explicit target
 # flags and the full product toolchain on AArch64.
 native=0
+if [[ $compiler == pc-host-clang ]];then compiler=clang; native=1;fi
 if [[ $compiler == gcc || $compiler == g++ ]];then
     test_input=0 test_output=0 skip=0 previous=
     for arg;do
@@ -177,5 +214,6 @@ CC
 chmod 755 "$dest/bin/clang"
 ln -s clang "$dest/bin/gcc"
 ln -s clang "$dest/bin/cc"
+ln -s clang "$dest/bin/pc-host-clang"
 for tool in g++ c++ clang++; do ln -s clang "$dest/bin/$tool"; done
 chmod -R a+rX "$dest"

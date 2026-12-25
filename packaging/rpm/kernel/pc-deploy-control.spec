@@ -2,8 +2,8 @@
 # Offline companion for the local production recipe. No COPR build identity.
 %global krel %{version}-%{pc_revision}-unstable
 %global directory %{_libexecdir}/senemos/deploy-control/%{krel}
-Name: senemos-uke-linux-kernel-mainline-unstable-deploy-control
-Version: 7.3.8
+Name: %{?pc_family}%{!?pc_family:senemos-uke-linux-kernel-mainline-unstable}-deploy-control
+Version: %{?pc_version}%{!?pc_version:7.3.8}
 Release: %{pc_revision}%{?dist}
 Summary: Offline boot and module verification for a local Uke kernel
 License: GPL-2.0-only
