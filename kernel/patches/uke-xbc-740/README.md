@@ -15,3 +15,9 @@ The extra case requires a single NUL terminator after the one-digit
 keymaster scalar, three padding bytes and the eight ordered AVB fields.
 It does not infer a board identity. The input checksum and upstream
 parser still apply. No raw boot values are logged on rejection.
+
+Before starting a full build, run
+`check-abi.sh SPEC NEW/uke-740 WORKER/kernel/packaging/rpm/kernel/deploy-control`.
+The production worker is separate from the source archive. Its signed tree
+and installed inventory checks must pin the same release as the spec,
+build wrapper and touch verifier.
