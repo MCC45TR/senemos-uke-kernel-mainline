@@ -1,0 +1,14 @@
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_batt_fcc_raw
+Date:		November 2026
+Description:
+		Root-only, on-demand observation of the fitted Uke battery
+		constant-charge-current firmware field. Uses only the fixed
+		battery-property GET for wire property 12 and reports the
+		unsigned 32-bit reply verbatim, including zero and firmware
+		sentinels. Transport and response errors are returned.
+
+		The field is a firmware configuration report. It does not
+		describe current flowing into the battery, prove that charging
+		stopped, establish bypass operation or qualify a current
+		write. The normal admission and current readback cache stay
+		outside this diagnostic.

@@ -11,7 +11,7 @@ prepared=$parent
 if [[ -e $parent/pc-development || -L $parent/pc-development ]]; then
     prepared=$parent/pc-development
 fi
-source_tree=${SENEMOS_SOURCE:-$prepared/linux-7.3.9-uke}
+source_tree=${SENEMOS_SOURCE:-$prepared/linux-7.4.0-uke}
 seed=${SENEMOS_CONFIG:-$prepared/local-seed.config}
 usage() {
     cat <<'HELP'

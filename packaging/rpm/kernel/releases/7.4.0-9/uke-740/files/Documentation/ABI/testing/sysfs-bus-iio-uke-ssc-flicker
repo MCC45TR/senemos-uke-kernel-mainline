@@ -1,0 +1,42 @@
+What:		/sys/bus/iio/devices/iio:deviceX/in_count[0-6]_raw
+What:		/sys/bus/iio/devices/iio:deviceX/in_count_scale
+Date:		November 2026
+Contact:	Linux IIO mailing list <linux-iio@vger.kernel.org>
+Description:
+		The uke-ssc-flicker IIO device exposes the seven signed fields
+		of the fitted SIP1328 firmware's on-change event in wire order.
+		Multiply raw data by the scale (one millionth) to recover the
+		firmware value. Physical quantities and units for the fields
+		are unspecified. For coherent fields from one event, use the
+		IIO buffer. A direct read or an enabled buffer starts the
+		firmware subscription on demand.
+
+What:		/sys/bus/iio/devices/iio:deviceX/scan_elements/in_intensity_en
+Date:		December 2026
+Description:
+		The uke-ssc-flicker IIO device also accepts an alternate scan
+		mask for the fitted SIP1328 optical waveform. This mask uses
+		scan indices 8 through 13. Disable indices 0 through 6 before
+		selecting it. Scan index 7 remains the optional timestamp for
+		both masks. The legacy seven-channel reads and scan are
+		unchanged.
+
+		Scan index 8 is an intensity vector with 128 signed 32-bit
+		entries in CPU byte order. The first N entries contain
+		firmware intensity values scaled by 1000. The remaining
+		entries contain zero. The shared intensity scale restores
+		the firmware's units. The values have no assigned lux scale.
+
+		Scan indices 9, 10, 11 and 12 contain, respectively, the
+		number of valid samples (unsigned, at most 120), flicker_hw
+		(signed), clear_buffer (signed) and sample status (unsigned).
+		All four fields use 32 bits. Scan index 13 contains the
+		original unsigned 64-bit SSC tick of the message. The optional
+		IIO timestamp uses the selected IIO clock and records arrival
+		at the driver. The IIO layout pads scans to 1024 bytes.
+
+		The kernel reports all defined status values, including
+		firmware status zero. Clients establish sample cadence and
+		optical validity before using waveform data to control
+		exposure. The driver consumes these packets only when the
+		alternate buffer is enabled.

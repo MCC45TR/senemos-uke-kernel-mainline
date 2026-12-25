@@ -1,0 +1,14 @@
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_charge_screen
+Date:		November 2026
+Contact:	Uke Linux maintainers
+Description:
+		The selected native O82 charge screen state, reported as four
+		decimal fields:
+
+		ABI version (1), state (0 unknown, 1 unblank, 2 blank),
+		event sequence and event CLOCK_BOOTTIME in nanoseconds.
+
+		The first confirmed frame and checked backlight enable publish
+		unblank. A successful panel blank publishes blank. An incomplete
+		transition or provider removal can make the state unknown.
+		The file uses cached data and sends no firmware request.

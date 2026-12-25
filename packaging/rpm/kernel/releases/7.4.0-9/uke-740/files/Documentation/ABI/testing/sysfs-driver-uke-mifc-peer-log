@@ -1,0 +1,60 @@
+What:		/sys/bus/rpmsg/devices/*/uke_mifc_peer_log
+Date:		December 2026
+Contact:	Linux power supply subsystem maintainers
+Description:
+		Root-only observation of the Xiaomi Uke charger diagnostic
+		channel. A read requests one BATTMAN ULog reply. The driver
+		keeps its endpoint registered and does not poll.
+
+		schema=1 identifies the space-separated fields. instance
+		identifies the driver probe during this boot. receipt counts
+		admitted replies within that instance. payload_bytes counts
+		bytes before the first NUL or the end of the fixed buffer.
+		reply_nul reports whether a NUL occurred. partial_line
+		indicates a trailing fragment that was excluded.
+
+		complete_lines counts newline-terminated lines.
+		metadata_records counts matching OEM header metadata lines.
+		xiaomi_cmd6_records counts metadata lines with Xiaomi SVID
+		0x2717 and unstructured command 6. All fields are numeric.
+		Raw headers, logged data words and the text remain private.
+
+		A receipt identifies the diagnostic reply, not when its
+		records were written or the state of any charging session.
+		Authentication and current attachment require independent
+		evidence. A reply may contain earlier, omitted or truncated
+		firmware records.
+
+		A read can return EBUSY if another reader owns the request
+		or the transport has no send intent. It returns
+		ETIMEDOUT if the reply is late and EAGAIN until the old
+		reply has been discarded. Removal ends an in-flight read
+		with ENODEV. There is no firmware setting exposed here.
+
+What:		/sys/bus/rpmsg/devices/*/uke_mifc_peer_log_clock
+Date:		December 2026
+Contact:	Linux power supply subsystem maintainers
+Description:
+		Root-only clock summary for the most recent completed read of
+		uke_mifc_peer_log. Reading this attribute sends no firmware
+		request. Polling it does not advance the firmware log cursor.
+
+		schema=1 identifies the fields. Compare instance and receipt
+		with the preceding uke_mifc_peer_log reply. An intervening
+		reader can publish a newer receipt. Before the first read,
+		this attribute returns ENODATA.
+
+		radix reports the format of the firmware clock prefix, either
+		10 or 16. The first, last and cmd6_last fields are always
+		printed as decimal numbers. first and last describe the
+		first and last complete record. xiaomi_cmd6_records counts
+		clocked Xiaomi command-six headers. When this count is
+		nonzero, cmd6_last is the last such record's clock value.
+		A radix of zero means the reply had no clockable summary.
+		This includes incomplete replies and unsupported, mixed or
+		decreasing clock prefixes. The clock fields are then zero.
+
+		Use the clock values only to order records in the same
+		firmware clock domain. A complete reply may still omit older
+		firmware records. The snapshot carries no clock mapping to
+		the host, attachment identifier or authentication verdict.

@@ -5,7 +5,7 @@
 set -Eeuo pipefail
 export LC_ALL=C
 umask 077
-[[ $# == 2 && $EUID != 0 && $2 =~ ^7[.]3[.]8-[0-9]+-unstable$ ]]
+[[ $# == 2 && $EUID != 0 && $2 =~ ^7[.]4[.]0-[0-9]+-unstable$ ]]
 root=$(realpath -e -- "$1")
 firmware=$root/usr/lib/firmware/$2/qcom
 driver=$root/usr/lib/modules/$2/kernel/sound/soc/qcom/qdsp6/snd-q6dsp-common.ko.zst

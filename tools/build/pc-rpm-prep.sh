@@ -9,7 +9,7 @@ tree=linux-7.3.5
 version=7.3.8
 if [[ -f $base/evr ]]; then
     evr=$(<"$base/evr")
-    [[ $evr =~ ^7[.]3[.][89]-[1-9][0-9]*[.]fc46$ ]]
+    [[ $evr =~ ^7[.]4[.]0-[1-9][0-9]*[.]fc46$ ]]
     version=${evr%%-*}
 fi
 dir=$base/build/BUILD/senemos-uke-linux-kernel-mainline-unstable-$version-build

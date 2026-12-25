@@ -1,0 +1,120 @@
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -256,6 +256,10 @@
+ 	UKE_XM_FG1_TFULLQ = 193,
+ 	UKE_XM_FG1_AI = 195,
+ 	UKE_XM_FG2_TEMP_MAX = 199,
++	UKE_XM_TYPEC_MODE = 113,
++	UKE_XM_THERMAL_REMOVE = 112,
++	UKE_XM_CC_TOGGLE = 129,
++	UKE_XM_OPEN_LOADSW = 134,
+ 	UKE_XM_PEN_HALL3 = 100,
+ 	UKE_XM_PEN_HALL4 = 101,
+ 	UKE_XM_PEN_HALL3_S = 102,
+@@ -602,6 +606,7 @@
+ 	UKE_OBSERVE_XM_AFP_TEMPERATURE,
+ 	UKE_OBSERVE_XM_GAUGE_MODEL,
+ 	UKE_OBSERVE_XM_SECOND_PEAK,
++	UKE_OBSERVE_XM_PORT_POLICY,
+ 	UKE_OBSERVE_XM_PEN_HALL,
+ 	UKE_OBSERVE_XM_PEN_TX,
+ };
+@@ -725,6 +730,12 @@
+ 	UKE_XM_FG2_TEMP_MAX,
+ };
+ 
++/* Firmware-reported policy only. No CC toggle or protection writes. */
++static const u32 uke_port_policy_fields[] = {
++	UKE_XM_TYPEC_MODE, UKE_XM_THERMAL_REMOVE,
++	UKE_XM_CC_TOGGLE, UKE_XM_OPEN_LOADSW,
++};
++
+ static const u32 uke_pen_hall_fields[] = {
+ 	UKE_XM_PEN_HALL3,
+ 	UKE_XM_PEN_HALL4,
+@@ -848,6 +859,8 @@
+ 		UKE_SNAPSHOT(uke_gauge_model_fields, .gauge = true, .global = true),
+ 	[UKE_OBSERVE_XM_SECOND_PEAK] =
+ 		UKE_SNAPSHOT(uke_second_peak_fields, .gauge = true, .global = true, .dual = true),
++	[UKE_OBSERVE_XM_PORT_POLICY] =
++		UKE_SNAPSHOT(uke_port_policy_fields, .gauge = true, .global = true),
+ 	[UKE_OBSERVE_XM_PEN_HALL] =
+ 		UKE_SNAPSHOT(uke_pen_hall_fields, .gauge = true, .global = true, .pen = true),
+ 	[UKE_OBSERVE_XM_PEN_TX] =
+@@ -5811,6 +5824,7 @@
+ UKE_GAUGE_SNAPSHOT(uke_oem_afp_temperature_raw, UKE_OBSERVE_XM_AFP_TEMPERATURE);
+ UKE_GAUGE_SNAPSHOT(uke_oem_gauge_model_raw, UKE_OBSERVE_XM_GAUGE_MODEL);
+ UKE_GAUGE_SNAPSHOT(uke_oem_second_peak_raw, UKE_OBSERVE_XM_SECOND_PEAK);
++UKE_GAUGE_SNAPSHOT(uke_oem_port_policy_raw, UKE_OBSERVE_XM_PORT_POLICY);
+ UKE_GAUGE_SNAPSHOT(uke_oem_pen_hall_raw, UKE_OBSERVE_XM_PEN_HALL);
+ UKE_GAUGE_SNAPSHOT(uke_oem_pen_tx_raw, UKE_OBSERVE_XM_PEN_TX);
+ UKE_GAUGE_SNAPSHOT(uke_oem_dual_gauge_aging, UKE_OBSERVE_DUAL_AGING);
+@@ -6061,6 +6075,7 @@
+ 	&dev_attr_uke_oem_afp_temperature_raw.attr,
+ 	&dev_attr_uke_oem_gauge_model_raw.attr,
+ 	&dev_attr_uke_oem_second_peak_raw.attr,
++	&dev_attr_uke_oem_port_policy_raw.attr,
+ 	&dev_attr_uke_oem_pen_hall_raw.attr,
+ 	&dev_attr_uke_oem_pen_tx_raw.attr,
+ 	&dev_attr_uke_oem_dual_gauge_aging.attr,
+--- a/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
++++ b/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
+@@ -273,3 +273,13 @@
+ 		  99 PEN_SOC
+ 		  106 PEN_TX_SS
+ 		  107 PEN_PLACE_ERR
++
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_port_policy_raw
++Date:		December 2026
++Contact:	linux-pm@vger.kernel.org
++Description:
++		Root-only Global OS3.0.304.0 observation in the epoch format of
++		uke_oem_mean_raw. Raw GET fields are TYPEC_MODE (113),
++		THERMAL_REMOVE (112), CC_TOGGLE (129) and OPEN_LOADSW (134).
++		Values can be cached and cannot confirm an electrical state.
++		No setting, safety decision or connector action is performed.
+--- a/drivers/usb/typec/ucsi/ucsi.c
++++ b/drivers/usb/typec/ucsi/ucsi.c
+@@ -1808,6 +1808,12 @@
+ 	mutex_unlock(&con->lock);
+ }
+ 
++static bool ucsi_uke_freeze_connector(const struct ucsi *ucsi)
++{
++	return of_machine_is_compatible("xiaomi,uke") &&
++	       of_device_is_compatible(ucsi->dev->of_node, "xiaomi,uke-typec-pmic-glink");
++}
++
+ /**
+  * ucsi_connector_change - Process Connector Change Event
+  * @ucsi: UCSI Interface
+@@ -1831,7 +1837,17 @@
+ 
+ 	con = &ucsi->connector[num - 1];
+ 
+-	if (!test_and_set_bit(EVENT_PENDING, &ucsi->flags))
++	if (test_and_set_bit(EVENT_PENDING, &ucsi->flags))
++		return;
++
++	/*
++	 * Uke partner changes reach the WCD939x mux on I2C. Drain before
++	 * adapters suspend and keep new events pending until after resume.
++	 * Leave GLINK command and ACK completion on its normal workqueue.
++	 */
++	if (ucsi_uke_freeze_connector(ucsi))
++		queue_work(system_freezable_wq, &con->work);
++	else
+ 		schedule_work(&con->work);
+ }
+ EXPORT_SYMBOL_GPL(ucsi_connector_change);
+@@ -2675,7 +2691,9 @@
+ 		return;
+ 
+ 	for (i = 0; i < ucsi->cap.num_connectors; i++) {
+-		cancel_work_sync(&ucsi->connector[i].work);
++		if (cancel_work_sync(&ucsi->connector[i].work) &&
++		    ucsi_uke_freeze_connector(ucsi))
++			clear_bit(EVENT_PENDING, &ucsi->flags);
+ 		ucsi_unregister_port(&ucsi->connector[i]);
+ 		lockdep_unregister_key(&ucsi->connector[i].lock_key);
+ 	}

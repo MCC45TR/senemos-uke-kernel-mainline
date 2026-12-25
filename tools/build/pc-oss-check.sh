@@ -14,8 +14,10 @@ check_archive() {
         '.publication[$key]==$digest' "$composition" >/dev/null
 }
 check_archive gem_wc uke-gem-wc-738.tar.xz
-if [[ $release == 7.3.9-*-unstable ]];then
+if [[ $release == 7.4.0-*-unstable ]];then
     check_archive linux_739 uke-739.tar.xz
+    check_archive linux_740 linux-7.4.tar.xz
+    check_archive uke_740 uke-740.tar.xz
 fi
 if ! grep -Fq '  uke-oss-runtime-738.tar.xz' "$digests";then
     jq -e '.publication.oss_runtime_archive_sha256 == null' "$composition" >/dev/null

@@ -1,0 +1,10 @@
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_batt_limit_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_batt_limit_max_raw
+Date:		November 2026
+Contact:	Uke Linux maintainers
+Description:
+		Root-only decimal observations of the fitted Uke charger firmware
+		battery properties 10 and 11. One read issues one serialized request
+		for the selected property and returns its matched raw response.
+		The response has no qualified unit or interpretation as a cooling
+		state, current in microamps, or authorization to change charging.

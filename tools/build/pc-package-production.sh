@@ -13,11 +13,11 @@ sha=$4
 here=$(dirname "$(realpath -e "$0")")
 cd "$work"
 evr=$(<evr)
-[[ $evr =~ ^7[.]3[.][89]-([1-9][0-9]*)[.]fc46$ ]]
+[[ $evr =~ ^7[.]4[.]0-([1-9][0-9]*)[.]fc46$ ]]
 rev=${BASH_REMATCH[1]}
 krel=${evr%.fc46}-unstable
 family=senemos-uke-linux-kernel-mainline-unstable
-if [[ ${srpm##*/} == senemos-uke-linux-kernel-mainline-dev-7.3.[89]-*.fc46.src.rpm ]]; then
+if [[ ${srpm##*/} == senemos-uke-linux-kernel-mainline-dev-7.4.0-*.fc46.src.rpm ]]; then
     family=senemos-uke-linux-kernel-mainline-dev
 fi
 [[ $(sha256sum <"$srpm" |cut -d' ' -f1) == "$sha" ]]

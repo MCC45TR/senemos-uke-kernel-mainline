@@ -1,0 +1,19 @@
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_handle_stop_charging_raw
+Date:		November 2026
+Contact:	Uke Linux maintainers
+Description:
+		Root-only signed raw response of the fitted Uke charge stop
+		status getter. Each read makes one serialized firmware request.
+		A value alone does not establish physical charge cutoff,
+		input power-path operation or a supported write value.
+
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_smart_chg_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_handle_state_raw
+Date:		November 2026
+Contact:	Uke Linux maintainers
+Description:
+		Root-only raw replies of the fitted Uke smart charging and
+		handle state getters, in unsigned and signed decimal respectively.
+		Each read makes one serialized firmware request. Correlate
+		the opaque values with a physical charging transition before
+		assigning a meaning to them.

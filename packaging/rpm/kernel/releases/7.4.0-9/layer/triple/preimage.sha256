@@ -1,0 +1,4 @@
+59801cabe0d2f4accfbf93218087225746e864fbb91dfb89bfe30ee677b201bf  drivers/iio/common/uke-ssc/uke-ssc-iio.c
+e64196652361e4ef4562a243e54188d8873b0277024bef3bbf3f50b3c4b39ab1  drivers/iio/common/uke-ssc/uke-ssc-protocol.c
+39730471c29c0ac48bc39159cf7436adea30db6d569226fddda76603970b89da  drivers/iio/common/uke-ssc/uke-ssc-protocol.h
+8770f59f3b381b333a60eae31304a41eb80a02f3287c28ee8c236cae9e97de5e  drivers/soc/qcom/uke_sleepmon.c

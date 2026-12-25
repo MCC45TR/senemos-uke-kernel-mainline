@@ -1,0 +1,18 @@
+What:		/sys/module/panel_xiaomi_o82/parameters/white_balance
+Date:		December 2026
+Contact:	Senemos Uke kernel project
+Description:
+		Fitted Uke O82 builtin SDR white balance. The value is the tuple
+		red,blue,automatic,strength. Red and blue are independent 0–100
+		percent reductions relative to the driver's bounded range.
+		Automatic is 0 or 1. Strength is 0–100 percent of the existing
+		ambient sensor correction. The default 0,0,1,100 preserves
+		the original sensor response.
+
+		A root write replaces the complete tuple. Readback reports the
+		requested settings. The driver applies them asynchronously to
+		the same atomic gamma stage used for ambient white balance.
+		Compositor-owned gamma, HDR and foreign color states retain
+		priority. Green and the factory ICC profile retain their
+		original values. With automatic disabled or strength zero,
+		the panel does not request ambient sensor samples.

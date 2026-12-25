@@ -1,0 +1,22 @@
+--- a/spf/SHA256SUMS
++++ b/spf/SHA256SUMS
+@@ -2,5 +2,5 @@
+ 2b3d7ed1bd454760bb2e92412b3cdec66b41157d29dcb05e9de6f97e10724eeb  change.patch
+ e147351c880d27bfcfbef550ff7ef43239f364e00bf0b531f9b288d60d178504  check.sh
+ 28a9996e73182c5c4f1498d34e781cc836b34bd7cedd49638c16dd73113503f3  fixture.c
+-570ede5251cd14fe2313803a1be708065dbaca4241450807754080be42bb6aec  postimage.sha256
+-cb8df4ba4c2d3443ef5d09205a1f45d1483e494e48763f7a69adcacd42df6170  preimage.sha256
++83719d49f7c04094215703a7da9871f35e3a5cbe96ebda9492b710b0d56ab126  postimage.sha256
++c17dc09d348b28e6f57447d7dc101d65dd1ec115046c55adb755ae5660ad2502  preimage.sha256
+--- a/spf/preimage.sha256
++++ b/spf/preimage.sha256
+@@ -1,2 +1,2 @@
+-b18ee4adb276b67a153461ba18a0b65ec8b52f6007fa2b099b79f395f5bbbb82  sound/soc/qcom/qdsp6/q6apm.c
++e032274718234d3399662afb29b38ffca3302a63b62f80f86138d390da069ae6  sound/soc/qcom/qdsp6/q6apm.c
+ 79a7184607d38482bd4556d898ca7619d1b5d45e6b6011e763e8a380ca39a67b  sound/soc/qcom/qdsp6/q6apm.h
+--- a/spf/postimage.sha256
++++ b/spf/postimage.sha256
+@@ -1,2 +1,2 @@
+-7bba19443584d9644e9b870e5839c5dbf4c84c81692e5fc8cacbbe7c94f95040  sound/soc/qcom/qdsp6/q6apm.c
++72bd53cf64454f37adcc73176f65ac54ac09e03e2b612705a04db28aebc01b47  sound/soc/qcom/qdsp6/q6apm.c
+ 7b9bb55167179e0f4aa2c22aad598fb22bd1b542dc90009a8a271265036dd2d2  sound/soc/qcom/qdsp6/q6apm.h

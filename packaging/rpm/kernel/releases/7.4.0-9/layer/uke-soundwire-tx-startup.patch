@@ -1,0 +1,85 @@
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -862,22 +862,21 @@
+ 	int comp_sts;
+ 
+ 	do {
+-		ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_FRAME_GEN_ENABLED],
+-			       &comp_sts);
+-		if (comp_sts & SWRM_FRM_GEN_ENABLED)
++		if (!ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_FRAME_GEN_ENABLED],
++				    &comp_sts) && (comp_sts & SWRM_FRM_GEN_ENABLED))
+ 			return true;
+ 
+ 		usleep_range(500, 510);
+ 	} while (retry--);
+ 
+-	dev_err(ctrl->dev, "%s: link status not %s\n", __func__,
+-		comp_sts & SWRM_FRM_GEN_ENABLED ? "connected" : "disconnected");
++	dev_err(ctrl->dev, "SoundWire frame generator did not enable\n");
+ 
+ 	return false;
+ }
+ 
+ static int qcom_swrm_init(struct qcom_swrm_ctrl *ctrl)
+ {
++	bool frame_enabled;
+ 	u32 val;
+ 
+ 	/* Clear Rows and Cols */
+@@ -945,7 +944,7 @@
+ 			SWRM_COMP_CFG_IRQ_LEVEL_OR_PULSE_MSK |
+ 			SWRM_COMP_CFG_ENABLE_MSK);
+ 
+-	swrm_wait_for_frame_gen_enabled(ctrl);
++	frame_enabled = swrm_wait_for_frame_gen_enabled(ctrl);
+ 	ctrl->slave_status = 0;
+ 	ctrl->reg_read(ctrl, SWRM_COMP_PARAMS, &val);
+ 
+@@ -954,7 +953,33 @@
+ 	else
+ 		ctrl->wr_fifo_depth = FIELD_GET(SWRM_COMP_PARAMS_WR_FIFO_DEPTH, val);
+ 
+-	return 0;
++	return frame_enabled ? 0 : -ETIMEDOUT;
++}
++
++static int qcom_swrm_init_at_probe(struct qcom_swrm_ctrl *ctrl)
++{
++	int ret = qcom_swrm_init(ctrl);
++
++	if (ret != -ETIMEDOUT || ctrl->version != SWRM_VERSION_2_0_0 ||
++	    ctrl->bus.controller_id != MASTER_ID_TX ||
++	    !of_machine_is_compatible("xiaomi,uke"))
++		return 0;
++
++	/*
++	 * Retry the same controller reset used for SoundWire clock-stop
++	 * recovery. The Uke TX link has no enumerated stream at this point.
++	 */
++	dev_warn(ctrl->dev, "Retrying Uke TX SoundWire initialization\n");
++	disable_irq(ctrl->irq);
++	ret = ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
++	if (!ret) {
++		usleep_range(100, 105);
++		reinit_completion(&ctrl->enumeration);
++		ret = qcom_swrm_init(ctrl);
++	}
++	enable_irq(ctrl->irq);
++
++	return ret;
+ }
+ 
+ static int qcom_swrm_read_prop(struct sdw_bus *bus)
+@@ -1694,7 +1719,10 @@
+ 	}
+ 	master_added = true;
+ 
+-	qcom_swrm_init(ctrl);
++	ret = qcom_swrm_init_at_probe(ctrl);
++	if (ret)
++		goto err_wake_irq;
++
+ 	wait_for_completion_timeout(&ctrl->enumeration,
+ 				    msecs_to_jiffies(TIMEOUT_MS));
+ 	ret = qcom_swrm_register_dais(ctrl);

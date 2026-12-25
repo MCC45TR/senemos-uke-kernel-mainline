@@ -4,7 +4,7 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
-[[ $# -ge 5 && $4 =~ ^7[.]3[.][89]-[1-9][0-9]*-unstable$ ]] || exit 2
+[[ $# -ge 5 && $4 =~ ^7[.]4[.]0-[1-9][0-9]*-unstable$ ]] || exit 2
 here=$(dirname "$(realpath -e "$0")")
 tree=$1; config=$2; live=$3; release=$4
 shift 4

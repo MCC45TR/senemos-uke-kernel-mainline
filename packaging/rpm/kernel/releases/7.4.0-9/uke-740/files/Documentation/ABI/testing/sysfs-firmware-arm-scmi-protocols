@@ -1,0 +1,13 @@
+What:           /sys/bus/platform/drivers/arm-scmi/*/implemented_protocols
+Date:           October 2026
+Contact:        Senemos Maintainers <75160848+MCC45TR@users.noreply.github.com>
+Description:
+                Read-only space-separated hexadecimal protocol IDs discovered
+                by the SCMI base protocol for this agent at probe time.
+                The base protocol itself is implicit and omitted. An empty
+                discovered list is a newline. Failed or incomplete discovery
+                returns an error. Reading does not contact firmware, acquire
+                a vendor protocol, change policy or wake a remote processor.
+                IDs establish agent-visible protocol discovery, not support
+                for individual vendor algorithms, messages or Linux consumers.
+                The snapshot is unchanged until the SCMI instance is reprobed.

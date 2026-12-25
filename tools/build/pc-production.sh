@@ -64,7 +64,7 @@ if [[ $mode == --verify-production && ( ! -s production/kernel.release || ! -s p
     exit 1
 fi
 if [[ $4 == --test-candidate ]];then
-    recorded=$(awk '$2 ~ /^rpms\/senemos-uke-linux-kernel-mainline-(unstable|dev)-core-7[.]3[.][89]-[0-9]+[.]fc46[.]aarch64[.]rpm$/ {print $1}' production/SHA256SUMS)
+    recorded=$(awk '$2 ~ /^rpms\/senemos-uke-linux-kernel-mainline-(unstable|dev)-core-7[.]4[.]0-[0-9]+[.]fc46[.]aarch64[.]rpm$/ {print $1}' production/SHA256SUMS)
     [[ $recorded == "$core" ]] || { echo 'Core digest mismatch' >&2;exit 1; }
     printf '%s  %s\n' "$sha" "${srpm##*/}" |cmp -s - production/source.sha256 || {
         echo 'Source receipt mismatch' >&2;exit 1

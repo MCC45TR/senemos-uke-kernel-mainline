@@ -1,0 +1,23 @@
+What:           /sys/bus/platform/devices/.../uke_dp_lane_limit
+Date:           October 2026
+Contact:        Senemos Maintainers
+Description:
+                Uke DisplayPort software link-training ceiling, in lanes.
+                Valid values are 1, 2 and 4, up to the source's DT capacity.
+                The default is 4. This setting is not persistent across probe
+                or reboot and does not change the advertised physical source
+                capacity. It never raises the source link-rate ceiling.
+
+                A root write is accepted only while no DP sink is plugged and
+                no stream is active or starting. Otherwise it fails with EBUSY.
+                The same mutex serializes writes with HPD capability discovery.
+                A later attachment clips the lane count against sink DPCD,
+                source capacity, this ceiling and any LTTPR limit. Writing this
+                attribute performs no AUX, PHY, mux, Type-C or USB transaction.
+
+                This is not a USB-C pin-assignment override. A two-lane firmware
+                negotiation remains at most two lanes even with a ceiling of
+                four; reducing link training to one lane does not create a new
+                three-pair USB mode. Actual active parameters are separately
+                reported by uke_dp_stream_state. A successful policy write is
+                not physical link or image acceptance.

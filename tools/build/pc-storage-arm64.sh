@@ -23,7 +23,7 @@ cd "$state"
 key=$(<production-keys/fingerprint)
 [[ $key =~ ^[A-F0-9]{40}$ && $key == "$(<production/fingerprint)" ]]
 release=$(<production/kernel.release)
-[[ $release =~ ^7[.]3[.][89]-[1-9][0-9]*-unstable$ ]]
+[[ $release =~ ^7[.]4[.]0-[1-9][0-9]*-unstable$ ]]
 version=${release%-unstable}.fc46
 family=senemos-uke-linux-kernel-mainline-unstable
 if [[ -f $state/production/rpms/senemos-uke-linux-kernel-mainline-dev-core-$version.aarch64.rpm ]]; then

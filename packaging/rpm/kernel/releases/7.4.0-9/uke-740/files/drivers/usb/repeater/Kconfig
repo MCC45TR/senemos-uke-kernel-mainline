@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config USB_REPEATER
+	bool "USB repeater framework"
+	depends on OF
+
+config USB_REPEATER_QCOM_UKE
+	tristate "Uke public Xiaomi PMIC eUSB2 repeater"
+	depends on OF && REGULATOR && (ARCH_QCOM || COMPILE_TEST)
+	select USB_REPEATER
+	select REGMAP

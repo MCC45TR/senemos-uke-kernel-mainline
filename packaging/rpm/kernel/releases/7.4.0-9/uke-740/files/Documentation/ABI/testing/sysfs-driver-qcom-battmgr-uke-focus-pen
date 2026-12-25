@@ -1,0 +1,17 @@
+What:           /sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_focus_pen_dock_raw
+Date:           December 2026
+Contact:        linux-pm@vger.kernel.org
+Description:
+                Privileged read-only Focus Pen dock telemetry for the
+                Xiaomi POCO Pad X1 fitted Global OS3.0.304.0 firmware map.
+                Loading qcom_battmgr with uke_focus_pen_304_observe=1
+                enables the interface for qualification. With that option
+                disabled a read returns EOPNOTSUPP.
+
+                One read issues three fixed Xiaomi GET 0x50 requests.
+                Fields are the version (1), transaction, firmware and
+                power-source generation, pen SOC, transmitter signal and
+                placement code, in that order, as decimal numbers. A busy
+                transport, firmware transition or failed request produces
+                an error. Each firmware value is reported as received.
+                Transmitter signal does not indicate charging state.

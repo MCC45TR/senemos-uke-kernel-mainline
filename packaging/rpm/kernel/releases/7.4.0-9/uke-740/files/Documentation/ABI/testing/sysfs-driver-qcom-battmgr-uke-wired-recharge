@@ -1,0 +1,30 @@
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_wired_recharge_eligibility
+Date:		December 2026
+Contact:	linux-pm@vger.kernel.org
+Description:
+		A privileged read on the fitted POCO Pad X1 charge provider.
+		The result is one line of unsigned decimal fields:
+
+		  version instance_ns generation firmware_generation
+		  source_generation receipt_ns source_eligible actively_charging
+
+		Version is 1. The instance and receipt fields use CLOCK_BOOTTIME
+		in nanoseconds. The generations bind the sample to an observed
+		driver lifecycle, firmware and attached USB source.
+
+		The source_eligible field is 1 for a checked wired fast charge path.
+		The USB source must remain online and report the same fitted
+		HVDCP fast charge type. Wireless input must report offline.
+		Pack health, authentication, adapter match and connector
+		temperature must all satisfy the typed observation. Battery
+		status must report Charging, Not charging or Full. Only
+		Charging sets the final field to 1. Callers may use the
+		source field to check the adapter during an owned hold after
+		initially observing both fields set. The two flags describe
+		observations and do not confer control permission.
+
+		The read uses fixed GET requests without updating standard
+		property caches. It can fail for unavailable or malformed
+		firmware, a changed observation epoch, an active request, or
+		a deadline. An already pending request may wait its normal
+		timeout. Callers should request an observation on demand.

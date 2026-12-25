@@ -1,0 +1,20 @@
+What:           /sys/bus/auxiliary/devices/*/uke_usb_source_state
+Date:           October 2026
+Contact:        Uke Linux maintainers
+Description:
+                Read only, no firmware request or service activation. Version1
+                has12 space-separated decimal tokens:
+                version driver_instance_ns current_generation current_firmware
+                current_source cache_matches_epochs raw_usb_wire6
+                normalized_standard_type received_boottime_ns sample_generation
+                sample_firmware sample_source
+
+                The cache is populated only by already requested successful
+                USB wire6 replies. No wire7 or XM property is queried. Epoch
+                validity is not freshness: consumers must check sample age.
+                Raw6 is not authenticated or established as the OEM adapter
+                type. Exact protocol/version, PD contract and power are unknown.
+                Only legacy standard0..8 values pass through; ambiguous9+
+                (including OEM BrickID9 and vendor128..132) become standard
+                Unknown while the raw value is preserved. No QC or MI version
+                is synthesized. Non-Uke behavior is unchanged. No writable ABI.

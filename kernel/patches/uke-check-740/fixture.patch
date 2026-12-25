@@ -1,0 +1,36 @@
+--- a/fixture.h
++++ b/fixture.h
+@@ -33,11 +33,11 @@
+ 	struct { int vmid, perm; } vmperms[4];
+ 	const struct fastrpc_soc_data *soc_data;
+ 	bool accepting_users, secure, unsigned_support, poll_mode_supported;
+-	int domain_id, vmcount, ctx_seq, refcount, users, invoke_interrupted_mmaps, lock, ctx_idr;
++	int domain_id, vmcount, ctx_seq, refcount, users, lock, ctx_idr;
+ 	u64 dma_mask, remote_heap_addr, remote_heap_size;
+ };
+ struct fastrpc_user {
+-	int lock, mutex, pending, maps, mmaps, user, refcount;
++	int lock, mutex, pending, interrupted, maps, mmaps, user, refcount;
+ 	struct fastrpc_channel_ctx *cctx;
+ 	bool is_secure_dev;
+ 	void *sctx;
+@@ -51,6 +51,9 @@
+ #define DMA_BIT_MASK(bits) ((1ULL << (bits)) - 1)
+ #define dev_info(...) ((void)0)
+ #define dev_err(...) ((void)0)
++#define dev_err_ratelimited(...) ((void)0)
++#define dev_dbg(...) ((void)0)
++#define devm_of_reserved_mem_device_init(...) (0)
+ #define of_property_read_string(node, key, out) (*(out) = "test_domain", 0)
+ #define of_reserved_mem_device_init_by_idx(...) (0)
+ #define of_property_read_variable_u32_array(node, key, v, ...) (*(v) = 7, 1)
+--- a/tests.inc
++++ b/tests.inc
+@@ -30,6 +30,7 @@
+ 			continue;
+ 		assert(!fastrpc_device_open(NULL, &file));
+ 		user = file.private_data;
++		assert(user->interrupted && user->pending);
+ 		assert(user->cctx == c && user->is_secure_dev == i && c->refcount == 2);
+ 		fastrpc_channel_ctx_put(c);
+ 		free(user);

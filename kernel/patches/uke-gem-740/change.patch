@@ -1,0 +1,276 @@
+--- a/drivers/gpu/drm/msm/msm_debugfs.c
++++ b/drivers/gpu/drm/msm/msm_debugfs.c
+@@ -339,9 +339,9 @@
+ 		if (!msm_gem_trylock(obj)) {
+ 			skipped++;
+ 			continue;
+ 		}
+-		if (bo->pages) {
++		if (is_resident(bo)) {
+ 			resident++;
+ 			resident_bytes += obj->size;
+ 		}
+ 		if (msm_gem_active(obj))
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -26,8 +26,10 @@
+ #include "msm_gem.h"
+ #include "msm_gpu.h"
+ #include "msm_kms.h"
+ 
++MODULE_IMPORT_NS("DMA_BUF");
++
+ static bool uke_gem_large_folios = true;
+ static bool uke_gem_wc_folios = true;
+ 
+ static int msm_gem_set_large_folios(const char *val, const struct kernel_param *kp)
+@@ -184,9 +186,9 @@
+ {
+ 	struct msm_drm_private *priv = obj->dev->dev_private;
+ 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+ 
+-	GEM_WARN_ON(!msm_obj->pages);
++	GEM_WARN_ON(!is_resident(msm_obj));
+ 
+ 	if (msm_obj->pin_count) {
+ 		drm_gem_lru_move_tail_locked(&priv->lru.pinned, obj);
+ 	} else if (msm_obj->madv == MSM_MADV_WILLNEED) {
+@@ -204,9 +206,9 @@
+ 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+ 
+ 	msm_gem_assert_locked(&msm_obj->base);
+ 
+-	if (!msm_obj->pages) {
++	if (!is_resident(msm_obj)) {
+ 		GEM_WARN_ON(msm_obj->pin_count);
+ 
+ 		drm_gem_lru_move_tail_locked(&priv->lru.unbacked, obj);
+ 	} else {
+@@ -232,8 +234,11 @@
+ 	int ret;
+ 
+ 	msm_gem_assert_locked(obj);
+ 
++	if (drm_WARN_ON_ONCE(obj->dev, drm_gem_is_imported(obj)))
++		return ERR_PTR(-EINVAL);
++
+ 	if (msm_obj->pages)
+ 		return msm_obj->pages;
+ 
+ 	p = drm_gem_get_pages(obj);
+@@ -303,21 +308,36 @@
+ 		update_lru(obj);
+ 	}
+ }
+ 
+-static struct page **msm_gem_get_pages_locked(struct drm_gem_object *obj, unsigned madv)
++static int check_madv_locked(struct drm_gem_object *obj, unsigned madv)
+ {
+ 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+ 
+ 	msm_gem_assert_locked(obj);
+ 
+ 	if (msm_obj->madv > madv) {
+ 		DRM_DEV_DEBUG_DRIVER(obj->dev->dev, "Invalid madv state: %u vs %u\n",
+ 				     msm_obj->madv, madv);
+-		return ERR_PTR(-EBUSY);
++		return -EBUSY;
+ 	}
+ 
+-	return get_pages(obj);
++	return 0;
++}
++
++int msm_gem_make_resident_locked(struct drm_gem_object *obj, unsigned madv)
++{
++	int err = check_madv_locked(obj, madv);
++	if (err)
++		return err;
++
++	if (is_resident(to_msm_bo(obj)))
++		return 0;
++
++	struct page **pages = get_pages(obj);
++	if (IS_ERR(pages))
++		return PTR_ERR(pages);
++	return 0;
+ }
+ 
+ /*
+  * Update the pin count of the object, call under lru.lock
+@@ -340,13 +360,8 @@
+ 	msm_gem_pin_obj_locked(obj);
+ 	mutex_unlock(&dev->gem_lru_mutex);
+ }
+ 
+-int msm_gem_make_resident_locked(struct drm_gem_object *obj, unsigned madv)
+-{
+-	return PTR_ERR_OR_ZERO(msm_gem_get_pages_locked(obj, madv));
+-}
+-
+ int msm_gem_pin_pages_locked(struct drm_gem_object *obj)
+ {
+ 	int ret;
+ 
+@@ -383,8 +398,11 @@
+ 	pgoff_t pgoff;
+ 	int err;
+ 	vm_fault_t ret;
+ 
++	if (drm_WARN_ON_ONCE(obj->dev, drm_gem_is_imported(obj)))
++		return VM_FAULT_SIGBUS;
++
+ 	/*
+ 	 * vm_ops.open/drm_gem_mmap_obj and close get and put
+ 	 * a reference on obj. So, we dont need to hold one here.
+ 	 */
+@@ -519,16 +537,16 @@
+ 
+ int msm_gem_pin_vma_locked(struct drm_gem_object *obj, struct drm_gpuva *vma)
+ {
+ 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+-	struct page **pages;
+ 	int prot = msm_gem_prot(obj);
++	int ret;
+ 
+ 	msm_gem_assert_locked(obj);
+ 
+-	pages = msm_gem_get_pages_locked(obj, MSM_MADV_WILLNEED);
+-	if (IS_ERR(pages))
+-		return PTR_ERR(pages);
++	ret = msm_gem_make_resident_locked(obj, MSM_MADV_WILLNEED);
++	if (ret)
++		return ret;
+ 
+ 	return msm_gem_vma_map(vma, prot, msm_obj->sgt);
+ }
+ 
+@@ -774,9 +792,13 @@
+ 
+ 	if (drm_gem_is_imported(obj))
+ 		return ERR_PTR(-ENODEV);
+ 
+-	pages = msm_gem_get_pages_locked(obj, madv);
++	int err = check_madv_locked(obj, madv);
++	if (err)
++		return ERR_PTR(err);
++
++	pages = get_pages(obj);
+ 	if (IS_ERR(pages))
+ 		return ERR_CAST(pages);
+ 
+ 	pin_obj_locked(obj);
+@@ -1006,9 +1028,9 @@
+ 		stats->active.count++;
+ 		stats->active.size += obj->size;
+ 	}
+ 
+-	if (msm_obj->pages) {
++	if (is_resident(msm_obj)) {
+ 		stats->resident.count++;
+ 		stats->resident.size += obj->size;
+ 	}
+ 
+@@ -1146,13 +1168,8 @@
+ 
+ 	if (drm_gem_is_imported(obj)) {
+ 		GEM_WARN_ON(msm_obj->vaddr);
+ 
+-		/* Don't drop the pages for imported dmabuf, as they are not
+-		 * ours, just free the array we allocated:
+-		 */
+-		kvfree(msm_obj->pages);
+-
+ 		/* In msm_gem_import() error path, sgt won't be set yet: */
+ 		if (msm_obj->sgt)
+ 			drm_prime_gem_destroy(obj, msm_obj->sgt);
+ 	} else {
+@@ -1183,8 +1200,27 @@
+ static int msm_gem_object_mmap(struct drm_gem_object *obj, struct vm_area_struct *vma)
+ {
+ 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+ 
++	if (drm_gem_is_imported(obj)) {
++		int ret;
++
++		/* Reset both vm_ops and vm_private_data, so we don't end up with
++		 * vm_ops pointing to our implementation if the dma-buf backend
++		 * doesn't set those fields.
++		 */
++		vma->vm_private_data = NULL;
++		vma->vm_ops = NULL;
++
++		ret = dma_buf_mmap(obj->dma_buf, vma, 0);
++
++		/* Drop the reference drm_gem_mmap_obj() acquired.*/
++		if (!ret)
++			drm_gem_object_put(obj);
++
++		return ret;
++	}
++
+ 	vm_flags_set(vma, VM_PFNMAP | VM_DONTEXPAND | VM_DONTDUMP);
+ 	vma->vm_page_prot = msm_gem_pgprot(msm_obj, vma_get_page_prot(vma));
+ 
+ 	return 0;
+@@ -1229,9 +1265,9 @@
+ {
+ 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+ 	enum drm_gem_object_status status = 0;
+ 
+-	if (msm_obj->pages)
++	if (is_resident(msm_obj))
+ 		status |= DRM_GEM_OBJECT_RESIDENT;
+ 
+ 	if (msm_obj->madv == MSM_MADV_DONTNEED)
+ 		status |= DRM_GEM_OBJECT_PURGEABLE;
+@@ -1386,16 +1422,12 @@
+ struct drm_gem_object *msm_gem_import(struct drm_device *dev,
+ 				      struct dma_buf_attachment *attach,
+ 				      struct sg_table *sgt)
+ {
+-	struct msm_gem_object *msm_obj;
+ 	struct drm_gem_object *obj;
+ 	struct dma_buf *dmabuf = attach->dmabuf;
+-	size_t size, npages;
+ 	int ret;
+ 
+-	size = PAGE_ALIGN(dmabuf->size);
+-
+ 	ret = msm_gem_new_impl(dev, MSM_BO_WC, &obj);
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 
+@@ -1404,30 +1436,16 @@
+ 	 * up in drm_gem_object_put() -> msm_gem_free_object()
+ 	 */
+ 	obj->import_attach = attach;
+ 	obj->resv = dmabuf->resv;
+-	drm_gem_private_object_init(dev, obj, size);
+-
+-	npages = size / PAGE_SIZE;
+-
+-	msm_obj = to_msm_bo(obj);
+-	msm_obj->pages = kvmalloc_objs(struct page *, npages);
+-	if (!msm_obj->pages) {
+-		ret = -ENOMEM;
+-		goto fail;
+-	}
+-
+-	ret = drm_prime_sg_to_page_array(sgt, msm_obj->pages, npages);
+-	if (ret) {
+-		goto fail;
+-	}
++	drm_gem_private_object_init(dev, obj, PAGE_ALIGN(dmabuf->size));
+ 
+ 	ret = msm_gem_init_bookkeeping(obj);
+ 	if (ret)
+ 		goto fail;
+ 
+ 	/* Now that we are past potential failure points, set sgt: */
+-	msm_obj->sgt = sgt;
++	to_msm_bo(obj)->sgt = sgt;
+ 
+ 	return obj;
+ 
+ fail:

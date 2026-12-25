@@ -1,0 +1,23 @@
+What:           /dev/uke-mi-fc2
+Date:           December 2026
+Contact:        Uke Linux Maintainers <uke-linux@users.noreply.github.com>
+Description:
+                Root-only typed MI FC2 transport on Xiaomi Uke with the fitted
+                Qualcomm battery manager. The file accepts UKE_MI_FC2_EXCHANGE
+                with the version and operations in drivers/power/supply/
+                uke-mi-fc2.h. The opener owns the descriptor and must hold
+                CAP_SYS_ADMIN when issuing an ioctl.
+
+                START binds the exchange to the current provider, firmware
+                generation, source generation and physical Type-C partner.
+                There is one dispatched start per partner. A duplicate START
+                on the same partner returns EBUSY. A removed partner makes
+                subsequent operations stale. A new registered partner must
+                pass the firmware, source, pack and protection checks again.
+
+                The reply to OBSERVE_PEER contains the fresh phase and two
+                CLOCK_BOOTTIME timestamps in nanoseconds. These timestamps
+                identify the firmware dispatch reply and the later phase read.
+                Completion of either request makes no charger-policy claim.
+
+Users:          The confined original Xiaomi authenticator bridge in Uke Linux.

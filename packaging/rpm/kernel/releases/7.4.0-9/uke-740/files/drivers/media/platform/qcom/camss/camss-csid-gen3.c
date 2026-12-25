@@ -1,0 +1,669 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Qualcomm MSM Camera Subsystem - CSID (CSI Decoder) Module
+ *
+ * Copyright (c) 2024 Qualcomm Technologies, Inc.
+ */
+#include <linux/completion.h>
+#include <linux/delay.h>
+#include <linux/interrupt.h>
+#include <linux/io.h>
+#include <linux/kernel.h>
+#include <linux/of.h>
+#include <linux/qcom-camss-config.h>
+
+#include "camss.h"
+#include "camss-csid.h"
+#include "camss-csid-gen3.h"
+
+#define CREATE_TRACE_POINTS
+#include "camss-frame-trace.h"
+
+#define CSID_IO_PATH_CFG0(csid)		(0x4 * (csid))
+#define		OUTPUT_IFE_EN			0x100
+#define		INTERNAL_CSID			1
+
+#define CSID_RST_CFG			0xC
+#define		RST_MODE			BIT(0)
+#define		RST_LOCATION			BIT(4)
+
+#define CSID_RST_CMD			0x10
+#define		SELECT_HW_RST			BIT(0)
+#define		SELECT_IRQ_RST			BIT(2)
+
+#define CSID_IRQ_CMD			0x14
+#define		IRQ_CMD_CLEAR			BIT(0)
+
+#define CSID_RUP_AUP_CMD		0x18
+#define		CSID_RUP_AUP_RDI(rdi)		((BIT(4) | BIT(20)) << (rdi))
+
+#define CSID_TOP_IRQ_STATUS		0x7C
+#define		 TOP_IRQ_STATUS_RESET_DONE	BIT(0)
+
+#define CSID_TOP_IRQ_MASK		0x80
+#define CSID_TOP_IRQ_CLEAR		0x84
+#define CSID_TOP_IRQ_SET		0x88
+
+#define CSID_CSI2_RX_IRQ_STATUS		0x9C
+#define CSID_CSI2_RX_IRQ_MASK		0xA0
+#define CSID_CSI2_RX_IRQ_CLEAR		0xA4
+#define CSID_CSI2_RX_IRQ_SET		0xA8
+#define CSID_CSI2_IPP_IRQ_STATUS	0xAC
+#define CSID_CSI2_IPP_IRQ_MASK		0xB0
+#define CSID_CSI2_IPP_IRQ_CLEAR		0xB4
+#define		CSID_RUP_AUP_IPP	(BIT(0) | BIT(16))
+#define		CSID_RUP_AUP_MUP	BIT(28)
+
+#define IS_CSID_690(csid)	((csid->camss->res->version == CAMSS_8775P) \
+				 || (csid->camss->res->version == CAMSS_8300))
+#define CSID_BUF_DONE_IRQ_STATUS	0x8C
+#define BUF_DONE_IRQ_STATUS_RDI_OFFSET  (csid_is_lite(csid) ? \
+						((IS_CSID_690(csid) ? 0 : 1)) : \
+						((IS_CSID_690(csid) ? 13 : 14)))
+#define CSID_BUF_DONE_IRQ_MASK		0x90
+#define CSID_BUF_DONE_IRQ_CLEAR		0x94
+#define CSID_BUF_DONE_IRQ_SET		0x98
+#define CSID_860_TOP_IRQ_IPP0		BIT(4)
+#define CSID_860_TOP_IRQ_BUF_DONE	BIT(13)
+/* VFE860 shares VFE880's VIDEO_FULL, AEC_BHIST and AWB_BG completion groups. */
+#define CSID_860_IPP0_BUF_DONE \
+	(BIT(VFE_V3_COMP_GRP_0) | BIT(VFE_V3_COMP_GRP_4) | \
+	 BIT(VFE_V3_COMP_GRP_6))
+
+#define CSID_CSI2_RDIN_IRQ_STATUS(rdi)	(0xEC + 0x10 * (rdi))
+#define		RUP_DONE_IRQ_STATUS		BIT(23)
+#define		CSID_860_RDI_SOF		BIT(4)
+#define		CSID_860_RDI_EOF		BIT(3)
+#define		CSID_860_RDI_FRAME_IRQS		(CSID_860_RDI_SOF | CSID_860_RDI_EOF)
+#define CSID_860_RDI_SOF_CURRENT(rdi)		(0x594 + 0x100 * (rdi))
+#define CSID_860_RDI_SOF_PREVIOUS(rdi)		(0x59c + 0x100 * (rdi))
+#define CSID_860_RDI_EOF_CURRENT(rdi)		(0x5a4 + 0x100 * (rdi))
+#define CSID_860_RDI_EOF_PREVIOUS(rdi)		(0x5ac + 0x100 * (rdi))
+
+#define CSID_CSI2_RDIN_IRQ_MASK(rdi)	(0xF0 + 0x10 * (rdi))
+#define CSID_CSI2_RDIN_IRQ_CLEAR(rdi)	(0xF4 + 0x10 * (rdi))
+#define CSID_CSI2_RDIN_IRQ_SET(rdi)	(0xF8 + 0x10 * (rdi))
+
+#define CSID_CSI2_RX_CFG0		0x200
+#define		CSI2_RX_CFG0_NUM_ACTIVE_LANES	0
+#define		CSI2_RX_CFG0_VC_MODE		3
+#define		CSI2_RX_CFG0_DL0_INPUT_SEL	4
+#define		CSI2_RX_CFG0_PHY_NUM_SEL	20
+#define		CSI2_RX_CFG0_TPG_MUX_EN		BIT(27)
+#define		CSI2_RX_CFG0_TPG_MUX_SEL	GENMASK(29, 28)
+
+#define CSID_CSI2_RX_CFG1		0x204
+#define		CSI2_RX_CFG1_ECC_CORRECTION_EN	BIT(0)
+#define		CSI2_RX_CFG1_VC_MODE		BIT(2)
+
+#define CSID_IPP_CFG0			0x300
+#define		IPP_CFG0_TIMESTAMP_EN		BIT(6)
+#define		IPP_CFG0_DECODE_FORMAT		12
+#define		IPP_CFG0_DT			16
+#define		IPP_CFG0_VC			22
+#define		IPP_CFG0_DT_ID			27
+#define		IPP_CFG0_EN			BIT(31)
+#define CSID_IPP_CTRL			0x304
+#define		IPP_CTRL_START_CMD		BIT(0)
+#define CSID_860_IPP_SOF_CURRENT	0x398
+#define CSID_860_IPP_SOF_PREVIOUS	0x3a0
+#define CSID_860_IPP_EOF_CURRENT	0x3a8
+#define CSID_860_IPP_EOF_PREVIOUS	0x3b0
+#define CSID_860_IPP_FRAME_ID		0x400
+#define CSID_IPP_CAMIF_FRAME_CFG	0x330
+#define		IPP_CAMIF_PIXEL_PATTERN		24
+
+#define CSID_RDI_CFG0(rdi)	(csid_is_lite(csid) && IS_CSID_690(csid) ?\
+					(0x300 + 0x100 * (rdi)) :\
+					(0x500 + 0x100 * (rdi)))
+#define		RDI_CFG0_TIMESTAMP_EN		BIT(6)
+#define		RDI_CFG0_TIMESTAMP_STB_SEL	BIT(8)
+#define		RDI_CFG0_DECODE_FORMAT		12
+#define		RDI_CFG0_DT			16
+#define		RDI_CFG0_VC			22
+#define		RDI_CFG0_DT_ID			27
+#define		RDI_CFG0_EN			BIT(31)
+
+#define CSID_RDI_CTRL(rdi)	(csid_is_lite(csid) && IS_CSID_690(csid) ?\
+					(0x304 + 0x100 * (rdi)) :\
+					(0x504 + 0x100 * (rdi)))
+#define		RDI_CTRL_START_CMD		BIT(0)
+
+#define CSID_RDI_CFG1(rdi)	(csid_is_lite(csid) && IS_CSID_690(csid) ?\
+					(0x310 + 0x100 * (rdi)) :\
+					(0x510 + 0x100 * (rdi)))
+#define		RDI_CFG1_DROP_H_EN		BIT(5)
+#define		RDI_CFG1_DROP_V_EN		BIT(6)
+#define		RDI_CFG1_CROP_H_EN		BIT(7)
+#define		RDI_CFG1_CROP_V_EN		BIT(8)
+#define		RDI_CFG1_PIX_STORE		BIT(10)
+#define		RDI_CFG1_PACKING_FORMAT_MIPI	BIT(15)
+
+#define CSID_RDI_IRQ_SUBSAMPLE_PATTERN(rdi)	(csid_is_lite(csid) && IS_CSID_690(csid) ?\
+							(0x348 + 0x100 * (rdi)) :\
+							(0x548 + 0x100 * (rdi)))
+#define CSID_RDI_IRQ_SUBSAMPLE_PERIOD(rdi)	(csid_is_lite(csid) && IS_CSID_690(csid) ?\
+							(0x34C + 0x100 * (rdi)) :\
+							(0x54C + 0x100 * (rdi)))
+#define CSI2_RX_CFG0_PHY_SEL_BASE_IDX	1
+
+static void __csid_configure_rx(struct csid_device *csid,
+				struct csid_phy_config *phy, int vc)
+{
+	int val;
+	struct camss *camss;
+
+	camss = csid->camss;
+	val = (phy->lane_cnt - 1) << CSI2_RX_CFG0_NUM_ACTIVE_LANES;
+	val |= phy->lane_assign << CSI2_RX_CFG0_DL0_INPUT_SEL;
+
+	if (camss->tpg && csid->tpg_linked &&
+	    camss->tpg[phy->csiphy_id].testgen.mode != TPG_PAYLOAD_MODE_DISABLED) {
+		val |= FIELD_PREP(CSI2_RX_CFG0_TPG_MUX_SEL, phy->csiphy_id + 1);
+		val |= CSI2_RX_CFG0_TPG_MUX_EN;
+	} else {
+		val |= (phy->csiphy_id + CSI2_RX_CFG0_PHY_SEL_BASE_IDX)
+			<< CSI2_RX_CFG0_PHY_NUM_SEL;
+	}
+
+	writel(val, csid->base + CSID_CSI2_RX_CFG0);
+
+	val = CSI2_RX_CFG1_ECC_CORRECTION_EN;
+	if (vc > 3)
+		val |= CSI2_RX_CFG1_VC_MODE;
+
+	writel(val, csid->base + CSID_CSI2_RX_CFG1);
+}
+
+static void __csid_ctrl_rdi(struct csid_device *csid, int enable, u8 rdi)
+{
+	int val = 0;
+
+	if (enable)
+		val = RDI_CTRL_START_CMD;
+
+	writel(val, csid->base + CSID_RDI_CTRL(rdi));
+}
+
+static void __csid_configure_wrapper(struct csid_device *csid)
+{
+	u32 val;
+
+	/* csid lite doesn't need to configure top register */
+	if (csid->res->is_lite)
+		return;
+
+	val = OUTPUT_IFE_EN | INTERNAL_CSID;
+	writel(val, csid->camss->csid_wrapper_base + CSID_IO_PATH_CFG0(csid->id));
+}
+
+static bool csid_port_is_ipp(struct csid_device *csid, u8 port)
+{
+	if (csid_is_lite(csid))
+		return false;
+
+	return port == VFE_LINE_PIX;
+}
+
+static void __csid_configure_ipp_stream(struct csid_device *csid, u8 enable, u8 port, u8 vc)
+{
+	struct v4l2_mbus_framefmt *input_format = &csid->fmt[MSM_CSID_PAD_FIRST_SRC + port];
+	const struct csid_format_info *format = csid_get_fmt_entry(csid->res->formats->formats,
+								   csid->res->formats->nformats,
+								   input_format->code);
+	u32 val;
+
+	writel(0, csid->base + CSID_IPP_CTRL);
+
+	/* The IPP decodes pixels for the pixel pipe: real decode format */
+	val = IPP_CFG0_TIMESTAMP_EN;
+	val |= format->decode_format << IPP_CFG0_DECODE_FORMAT;
+	val |= format->data_type << IPP_CFG0_DT;
+	val |= vc << IPP_CFG0_VC;
+	val |= 0 << IPP_CFG0_DT_ID;
+	if (enable)
+		val |= IPP_CFG0_EN;
+	writel(val, csid->base + CSID_IPP_CFG0);
+
+	if (enable)
+		writel((u32)csid_ipp_bayer_pattern(input_format->code) << IPP_CAMIF_PIXEL_PATTERN,
+		       csid->base + CSID_IPP_CAMIF_FRAME_CFG);
+}
+
+static void __csid_ctrl_ipp(struct csid_device *csid, int resume)
+{
+	writel(resume ? IPP_CTRL_START_CMD : 0, csid->base + CSID_IPP_CTRL);
+}
+
+static void __csid_configure_rdi_stream(struct csid_device *csid, u8 enable, u8 port, u8 vc)
+{
+	u32 val;
+	u8 lane_cnt = csid->phy.lane_cnt;
+	/* Source pads matching RDI channels on hardware. Pad 1 -> RDI0, Pad 2 -> RDI1, etc. */
+	struct v4l2_mbus_framefmt *input_format = &csid->fmt[MSM_CSID_PAD_FIRST_SRC + port];
+	const struct csid_format_info *format = csid_get_fmt_entry(csid->res->formats->formats,
+								   csid->res->formats->nformats,
+								   input_format->code);
+
+	if (!lane_cnt)
+		lane_cnt = 4;
+
+	/*
+	 * DT_ID is a two bit bitfield that is concatenated with
+	 * the four least significant bits of the five bit VC
+	 * bitfield to generate an internal CID value.
+	 *
+	 * CSID_RDI_CFG0(port)
+	 * DT_ID : 28:27
+	 * VC    : 26:22
+	 * DT    : 21:16
+	 *
+	 * CID   : VC 3:0 << 2 | DT_ID 1:0
+	 */
+	u8 dt_id = port & 0x03;
+
+	val = RDI_CFG0_TIMESTAMP_EN;
+	val |= RDI_CFG0_TIMESTAMP_STB_SEL;
+	/* note: for non-RDI path, this should be format->decode_format */
+	val |= DECODE_FORMAT_PAYLOAD_ONLY << RDI_CFG0_DECODE_FORMAT;
+	val |= vc << RDI_CFG0_VC;
+	val |= format->data_type << RDI_CFG0_DT;
+	val |= dt_id << RDI_CFG0_DT_ID;
+
+	writel(val, csid->base + CSID_RDI_CFG0(port));
+
+	val = RDI_CFG1_PACKING_FORMAT_MIPI;
+	val |= RDI_CFG1_PIX_STORE;
+	val |= RDI_CFG1_DROP_H_EN;
+	val |= RDI_CFG1_DROP_V_EN;
+	val |= RDI_CFG1_CROP_H_EN;
+	val |= RDI_CFG1_CROP_V_EN;
+
+	writel(val, csid->base + CSID_RDI_CFG1(port));
+
+	val = 0;
+	writel(val, csid->base + CSID_RDI_IRQ_SUBSAMPLE_PERIOD(port));
+
+	val = 1;
+	writel(val, csid->base + CSID_RDI_IRQ_SUBSAMPLE_PATTERN(port));
+
+	val = 0;
+	writel(val, csid->base + CSID_RDI_CTRL(port));
+
+	val = readl(csid->base + CSID_RDI_CFG0(port));
+
+	if (enable)
+		val |= RDI_CFG0_EN;
+	writel(val, csid->base + CSID_RDI_CFG0(port));
+}
+
+static int csid_reset(struct csid_device *csid);
+
+/* Arm only a traced stream. Never acquire power or change an idle IRQ mask. */
+static void csid_7675_trace_rdi_mask(struct csid_device *csid, bool enable,
+				    u8 port)
+{
+	u8 paths = READ_ONCE(csid->trace_rdi_paths);
+	bool armed = paths & BIT(port);
+	u32 mask;
+
+	if (csid->camss->res->version != CAMSS_7675)
+		return;
+
+	if (armed == enable || (enable && !trace_camss_7675_rdi_irq_enabled()))
+		return;
+
+	mask = readl(csid->base + CSID_CSI2_RDIN_IRQ_MASK(port));
+	if (!enable) {
+		writel(mask & ~CSID_860_RDI_FRAME_IRQS,
+		       csid->base + CSID_CSI2_RDIN_IRQ_MASK(port));
+		WRITE_ONCE(csid->trace_rdi_paths, paths & ~BIT(port));
+	}
+
+	writel(CSID_860_RDI_FRAME_IRQS, csid->base + CSID_CSI2_RDIN_IRQ_CLEAR(port));
+	writel(IRQ_CMD_CLEAR, csid->base + CSID_IRQ_CMD);
+
+	if (enable) {
+		WRITE_ONCE(csid->trace_rdi_paths, paths | BIT(port));
+		writel(mask | CSID_860_RDI_FRAME_IRQS,
+		       csid->base + CSID_CSI2_RDIN_IRQ_MASK(port));
+	}
+}
+
+static void csid_configure_port(struct csid_device *csid, u8 port,
+				bool enable, bool configure_rx)
+{
+	bool ipp = csid_port_is_ipp(csid, port);
+
+	/* The VFE has already configured the selected output. */
+	if (ipp)
+		__csid_configure_ipp_stream(csid, enable, port, 0);
+	else
+		__csid_configure_rdi_stream(csid, enable, port, 0);
+
+	if (configure_rx)
+		__csid_configure_rx(csid, &csid->phy, 0);
+
+	if (ipp) {
+		__csid_ctrl_ipp(csid, enable);
+		return;
+	}
+
+	if (enable)
+		csid_7675_trace_rdi_mask(csid, true, port);
+	__csid_ctrl_rdi(csid, enable, port);
+	if (!enable)
+		csid_7675_trace_rdi_mask(csid, false, port);
+}
+
+static void csid_configure_stream(struct csid_device *csid, u8 enable)
+{
+	u8 i;
+
+	__csid_configure_wrapper(csid);
+
+	for (i = 0; i < MSM_CSID_MAX_SRC_STREAMS; i++)
+		if (csid->phy.en_vc & BIT(i))
+			csid_configure_port(csid, i, enable, true);
+}
+
+static void csid_configure_stream_port(struct csid_device *csid, u8 port,
+				       bool enable, bool first)
+{
+	if (first)
+		__csid_configure_wrapper(csid);
+
+	csid_configure_port(csid, port, enable, first);
+}
+
+static int csid_configure_testgen_pattern(struct csid_device *csid, s32 val)
+{
+	return 0;
+}
+
+
+static void csid_subdev_reg_update(struct csid_device *csid, int port_id, bool clear)
+{
+	u32 val;
+
+	if (port_id == CSID_780_CUSTOM_PORT_ID_IPP0)
+		val = CSID_RUP_AUP_IPP | CSID_RUP_AUP_MUP;
+	else
+		val = CSID_RUP_AUP_RDI(port_id);
+
+	if (clear) {
+		csid->reg_update &= ~val;
+	} else {
+		csid->reg_update |= val;
+		writel(csid->reg_update, csid->base + CSID_RUP_AUP_CMD);
+	}
+}
+
+static u64 csid_7675_tick(struct csid_device *csid, u32 offset)
+{
+	u32 hi = readl(csid->base + offset + 4);
+	u32 lo = readl(csid->base + offset);
+
+	return ((u64)hi << 32) | lo;
+}
+
+/* Called only for a completed SM7675 PIX buffer with a timing subscriber. */
+void csid_7675_ipp_timing(struct csid_device *csid, struct camss_ipp_timing *timing)
+{
+	u64 end = csid_7675_tick(csid, CSID_860_IPP_EOF_CURRENT);
+	u64 prev = csid_7675_tick(csid, CSID_860_IPP_EOF_PREVIOUS);
+	u64 start = csid_7675_tick(csid, CSID_860_IPP_SOF_CURRENT);
+	u64 old = csid_7675_tick(csid, CSID_860_IPP_SOF_PREVIOUS);
+
+	/* The first frame, torn snapshots and ambiguous intervals are unusable. */
+	if (!prev || end <= prev || !old || start <= old ||
+	    old != csid_7675_tick(csid, CSID_860_IPP_SOF_PREVIOUS) ||
+	    start != csid_7675_tick(csid, CSID_860_IPP_SOF_CURRENT) ||
+	    prev != csid_7675_tick(csid, CSID_860_IPP_EOF_PREVIOUS) ||
+	    end != csid_7675_tick(csid, CSID_860_IPP_EOF_CURRENT))
+		return;
+
+	/* DMA may finish after the next frame starts. Require one start. */
+	if (start > end && old > prev && old < end) {
+		timing->flags = CAMSS_IPP_TIMING_PREVIOUS_SOF;
+		start = old;
+	} else if (start <= prev || start >= end || old >= prev) {
+		return;
+	}
+
+	timing->sof_ticks = start;
+	timing->eof_ticks = end;
+	timing->previous_eof_ticks = prev;
+	timing->flags |= CAMSS_IPP_TIMING_VALID;
+}
+
+static void csid_7675_trace_ipp_done(struct csid_device *csid, u32 done)
+{
+	u64 eof, previous, sof, previous_sof;
+	bool stable_sof, stable_eof;
+	u32 frame_id;
+
+	if (!done || !trace_camss_7675_ipp_done_enabled())
+		return;
+
+	eof = csid_7675_tick(csid, CSID_860_IPP_EOF_CURRENT);
+	previous = csid_7675_tick(csid, CSID_860_IPP_EOF_PREVIOUS);
+	sof = csid_7675_tick(csid, CSID_860_IPP_SOF_CURRENT);
+	previous_sof = csid_7675_tick(csid, CSID_860_IPP_SOF_PREVIOUS);
+	frame_id = readl(csid->base + CSID_860_IPP_FRAME_ID);
+
+	/*
+	 * The next SOF can arrive before the previous image DMA completion.
+	 * Capture both SOF latches and reject a snapshot that spans a change.
+	 */
+	stable_sof = previous_sof && sof > previous_sof &&
+		     previous_sof == csid_7675_tick(csid, CSID_860_IPP_SOF_PREVIOUS) &&
+		     sof == csid_7675_tick(csid, CSID_860_IPP_SOF_CURRENT);
+	stable_eof = eof > previous &&
+		     eof == csid_7675_tick(csid, CSID_860_IPP_EOF_CURRENT);
+	trace_camss_7675_ipp_done(csid->id, done, frame_id, eof, previous,
+				 stable_eof, sof, previous_sof, stable_sof);
+}
+
+/*
+ * csid_isr - CSID module interrupt service routine
+ * @irq: Interrupt line
+ * @dev: CSID device
+ *
+ * Return IRQ_HANDLED on success
+ */
+static irqreturn_t csid_isr(int irq, void *dev)
+{
+	struct csid_device *csid = dev;
+	u32 val, buf_done_val;
+	u8 reset_done;
+	int i;
+
+	val = readl(csid->base + CSID_TOP_IRQ_STATUS);
+	writel(val, csid->base + CSID_TOP_IRQ_CLEAR);
+	reset_done = val & TOP_IRQ_STATUS_RESET_DONE;
+
+	val = readl(csid->base + CSID_CSI2_RX_IRQ_STATUS);
+	writel(val, csid->base + CSID_CSI2_RX_IRQ_CLEAR);
+
+	buf_done_val = readl(csid->base + CSID_BUF_DONE_IRQ_STATUS);
+	writel(buf_done_val, csid->base + CSID_BUF_DONE_IRQ_CLEAR);
+
+	/* Read and clear IRQ status for each enabled port */
+	for (i = 0; i < MSM_CSID_MAX_SRC_STREAMS; i++) {
+		u32 done;
+		int reg_update_port = i;
+
+		if (!(csid->phy.en_vc & BIT(i)))
+			continue;
+
+		if (csid_port_is_ipp(csid, i)) {
+			val = readl(csid->base + CSID_CSI2_IPP_IRQ_STATUS);
+			writel(val, csid->base + CSID_CSI2_IPP_IRQ_CLEAR);
+			reg_update_port = CSID_780_CUSTOM_PORT_ID_IPP0;
+			if (csid->camss->res->version == CAMSS_7675) {
+				done = buf_done_val & CSID_860_IPP0_BUF_DONE;
+				csid_7675_trace_ipp_done(csid, done);
+			} else {
+				done = buf_done_val & GENMASK(BUF_DONE_IRQ_STATUS_RDI_OFFSET - 1, 0);
+			}
+		} else {
+			val = readl(csid->base + CSID_CSI2_RDIN_IRQ_STATUS(i));
+			writel(val, csid->base + CSID_CSI2_RDIN_IRQ_CLEAR(i));
+			done = buf_done_val & BIT(BUF_DONE_IRQ_STATUS_RDI_OFFSET + i);
+			if (trace_camss_7675_rdi_irq_enabled() &&
+			    (READ_ONCE(csid->trace_rdi_paths) & BIT(i)) &&
+			    ((val & CSID_860_RDI_FRAME_IRQS) || done)) {
+				u64 sof = csid_7675_tick(csid, CSID_860_RDI_SOF_CURRENT(i));
+				u64 old_sof = csid_7675_tick(csid, CSID_860_RDI_SOF_PREVIOUS(i));
+				u64 eof = csid_7675_tick(csid, CSID_860_RDI_EOF_CURRENT(i));
+				u64 old_eof = csid_7675_tick(csid, CSID_860_RDI_EOF_PREVIOUS(i));
+
+				trace_camss_7675_rdi_irq(csid->id, i, val, !!done,
+							sof, old_sof, eof, old_eof);
+			}
+		}
+
+		if (val & RUP_DONE_IRQ_STATUS)
+			/* clear the reg update bit */
+			csid_subdev_reg_update(csid, reg_update_port, true);
+
+		if (done) {
+			struct camss_buf_done_info info = {
+				.hw_id = csid->id,
+				.port_id = i,
+				.status = done,
+			};
+
+			/*
+			 * For Titan Gen3, bus done and RUP IRQ have been moved to
+			 * CSID from VFE. Once CSID received bus done, need notify
+			 * VFE of this event. Trigger VFE to handle bus done process.
+			 */
+			camss_buf_done(csid->camss, &info);
+		}
+	}
+
+	val = IRQ_CMD_CLEAR;
+	writel(val, csid->base + CSID_IRQ_CMD);
+
+	if (reset_done)
+		complete(&csid->reset_complete);
+
+	return IRQ_HANDLED;
+}
+
+/* Exact SM7675 CSID860/lite860 tables select CSID880/lite880 IRQs.
+ * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Firmware/controller ownership and power must already belong to CAMSS.
+ */
+static int csid_reset_irqs_7675(struct csid_device *csid)
+{
+	u32 top = TOP_IRQ_STATUS_RESET_DONE, done = 0;
+	int i;
+
+	/* Full VFE has three RDI lines and IPP0; lite carries four RDI lines. */
+	if (csid->phy.en_vc & ~GENMASK(MSM_CSID_MAX_SRC_STREAMS - 1, 0))
+		return -EINVAL;
+
+	/* Keep delivery masked until all owned status and masks are prepared. */
+	writel(0, csid->base + CSID_TOP_IRQ_MASK);
+	WRITE_ONCE(csid->trace_rdi_paths, 0);
+	for (i = 0; i < MSM_CSID_MAX_SRC_STREAMS; i++) {
+		if (!(csid->phy.en_vc & BIT(i)))
+			continue;
+		if (csid_port_is_ipp(csid, i)) {
+			top |= CSID_860_TOP_IRQ_IPP0;
+			done |= CSID_860_IPP0_BUF_DONE;
+			writel(RUP_DONE_IRQ_STATUS, csid->base + CSID_CSI2_IPP_IRQ_CLEAR);
+			writel(RUP_DONE_IRQ_STATUS, csid->base + CSID_CSI2_IPP_IRQ_MASK);
+			continue;
+		}
+		top |= BIT(8 + i);
+		done |= BIT(BUF_DONE_IRQ_STATUS_RDI_OFFSET + i);
+		writel(RUP_DONE_IRQ_STATUS,
+		       csid->base + CSID_CSI2_RDIN_IRQ_CLEAR(i));
+		writel(RUP_DONE_IRQ_STATUS,
+		       csid->base + CSID_CSI2_RDIN_IRQ_MASK(i));
+	}
+	if (done)
+		top |= CSID_860_TOP_IRQ_BUF_DONE;
+	writel(done, csid->base + CSID_BUF_DONE_IRQ_CLEAR);
+	writel(done, csid->base + CSID_BUF_DONE_IRQ_MASK);
+	writel(top, csid->base + CSID_TOP_IRQ_CLEAR);
+	writel(IRQ_CMD_CLEAR, csid->base + CSID_IRQ_CMD);
+	writel(top, csid->base + CSID_TOP_IRQ_MASK);
+	return 0;
+}
+
+/*
+ * csid_reset - Trigger reset on CSID module and wait to complete
+ * @csid: CSID device
+ *
+ * Return 0 on success or a negative error code otherwise
+ */
+static int csid_reset(struct csid_device *csid)
+{
+	unsigned long time;
+	u32 val;
+	int i;
+
+	reinit_completion(&csid->reset_complete);
+
+	if (csid->camss->res->version == CAMSS_7675) {
+		i = csid_reset_irqs_7675(csid);
+		if (i)
+			return i;
+	} else {
+		writel(1, csid->base + CSID_TOP_IRQ_CLEAR);
+		writel(1, csid->base + CSID_IRQ_CMD);
+		writel(1, csid->base + CSID_TOP_IRQ_MASK);
+
+		for (i = 0; i < MSM_CSID_MAX_SRC_STREAMS; i++)
+			if (csid->phy.en_vc & BIT(i)) {
+				writel(BIT(BUF_DONE_IRQ_STATUS_RDI_OFFSET + i),
+				       csid->base + CSID_BUF_DONE_IRQ_CLEAR);
+				writel(IRQ_CMD_CLEAR, csid->base + CSID_IRQ_CMD);
+				writel(BIT(BUF_DONE_IRQ_STATUS_RDI_OFFSET + i),
+				       csid->base + CSID_BUF_DONE_IRQ_MASK);
+			}
+	}
+
+	/* preserve registers */
+	val = RST_LOCATION | RST_MODE;
+	writel(val, csid->base + CSID_RST_CFG);
+
+	val = SELECT_HW_RST | SELECT_IRQ_RST;
+	writel(val, csid->base + CSID_RST_CMD);
+
+	time = wait_for_completion_timeout(&csid->reset_complete,
+					   msecs_to_jiffies(CSID_RESET_TIMEOUT_MS));
+	if (!time) {
+		dev_err(csid->camss->dev, "CSID reset timeout\n");
+		return -EIO;
+	}
+
+	if (csid->camss->res->version != CAMSS_7675) {
+		writel_relaxed(~0u, csid->base + CSID_TOP_IRQ_MASK);
+		writel_relaxed(~0u, csid->base + CSID_BUF_DONE_IRQ_MASK);
+	}
+
+	return 0;
+}
+
+static void csid_subdev_init(struct csid_device *csid)
+{
+	csid->testgen.nmodes = CSID_PAYLOAD_MODE_DISABLED;
+}
+
+const struct csid_hw_ops csid_ops_gen3 = {
+	.configure_stream = csid_configure_stream,
+	.configure_stream_port = csid_configure_stream_port,
+	.configure_testgen_pattern = csid_configure_testgen_pattern,
+	.hw_version = csid_hw_version,
+	.isr = csid_isr,
+	.reset = csid_reset,
+	.src_pad_code = csid_src_pad_code,
+	.subdev_init = csid_subdev_init,
+	.reg_update = csid_subdev_reg_update,
+};

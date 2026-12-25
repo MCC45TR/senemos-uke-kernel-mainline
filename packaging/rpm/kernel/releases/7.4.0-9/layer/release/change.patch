@@ -1,0 +1,554 @@
+diff --git a/drivers/base/core.c b/drivers/base/core.c
+index 5378a2579a2c30e3994f2aae2c78aec9fee63d33..5b61aa58fdd416bdc90bd940788767078985c401 100644
+--- a/drivers/base/core.c
++++ b/drivers/base/core.c
+@@ -2209,6 +2209,19 @@ static int fw_devlink_create_devlink(struct device *con,
+ 	 * detected.
+ 	 */
+ 	device_links_write_lock();
++	/*
++	 * A descendant can still be waiting for its supplier when its
++	 * parent finishes probing. device_links_driver_bound() has already
++	 * retired the parent's SYNC_STATE_ONLY links at this point and
++	 * device_link_add() cannot install a new one. Keep the fwnode link
++	 * for the actual child. Never skip a link owned by the consumer.
++	 */
++	if (con->fwnode != link->consumer &&
++	    con->links.status == DL_DEV_DRIVER_BOUND) {
++		device_links_write_unlock();
++		return 0;
++	}
++
+ 	if (__fw_devlink_relax_cycles(link->consumer, sup_handle)) {
+ 		__fwnode_link_cycle(link);
+ 		pr_debug("----- cycle: end -----\n");
+diff --git a/drivers/bluetooth/hci_qca.c b/drivers/bluetooth/hci_qca.c
+index 8788a55c6fd0117e8bf8e8c2365fb591fdd01d8d..f43f27fb29705d03198e0307bc41fc57bc25c669 100644
+--- a/drivers/bluetooth/hci_qca.c
++++ b/drivers/bluetooth/hci_qca.c
+@@ -1831,9 +1831,23 @@ static int qca_port_reopen(struct hci_uart *hu)
+ 	return 0;
+ }
+ 
++static bool qca_reset_with_closed_port(struct hci_uart *hu)
++{
++	struct qca_serdev *qcadev;
++
++	if (!hu->serdev || qca_soc_type(hu) != QCA_WCN6750)
++		return false;
++
++	qcadev = serdev_device_get_drvdata(hu->serdev);
++	return qcadev->bt_en && !qcadev->bt_power->pwrseq &&
++	       of_device_is_compatible(hu->serdev->dev.of_node,
++				       "xiaomi,uke-wcn6750-bt");
++}
++
+ static int qca_regulator_init(struct hci_uart *hu)
+ {
+ 	enum qca_btsoc_type soc_type = qca_soc_type(hu);
++	bool reset_closed = qca_reset_with_closed_port(hu);
+ 	struct qca_serdev *qcadev;
+ 	int ret;
+ 	bool sw_ctrl_state;
+@@ -1843,7 +1857,18 @@ static int qca_regulator_init(struct hci_uart *hu)
+ 	 */
+ 	qcadev = serdev_device_get_drvdata(hu->serdev);
+ 
+-	if (!qcadev->bt_power->vregs_on) {
++	/*
++	 * Uke's RX line is not a valid H4 stream while BT_EN is toggling.
++	 * Leave the GENI port shut until the controller has settled. On
++	 * enable/open failure the retry path may already own a closed port.
++	 */
++	if (reset_closed) {
++		if (test_and_clear_bit(HCI_UART_PROTO_READY, &hu->flags))
++			serdev_device_close(hu->serdev);
++		ret = qca_regulator_enable(qcadev);
++		if (ret)
++			return ret;
++	} else if (!qcadev->bt_power->vregs_on) {
+ 		serdev_device_close(hu->serdev);
+ 		ret = qca_regulator_enable(qcadev);
+ 		if (ret)
+@@ -1885,6 +1910,19 @@ static int qca_regulator_init(struct hci_uart *hu)
+ 		}
+ 	}
+ 
++	if (reset_closed) {
++		/* This first open after reset also synchronizes RTS/CTS. */
++		ret = serdev_device_open(hu->serdev);
++		if (ret) {
++			bt_dev_err(hu->hdev, "failed to open port after reset: %d", ret);
++			return ret;
++		}
++		set_bit(HCI_UART_PROTO_READY, &hu->flags);
++		qca_set_speed(hu, QCA_INIT_SPEED);
++		hci_uart_set_flow_control(hu, false);
++		return 0;
++	}
++
+ 	qca_set_speed(hu, QCA_INIT_SPEED);
+ 
+ 	switch (soc_type) {
+@@ -2124,7 +2162,7 @@ out:
+ 
+ 		if (retries < MAX_INIT_RETRIES) {
+ 			bt_dev_warn(hdev, "Retry BT power ON:%d", retries);
+-			if (hu->serdev) {
++			if (hu->serdev && !qca_reset_with_closed_port(hu)) {
+ 				serdev_device_close(hu->serdev);
+ 				ret = serdev_device_open(hu->serdev);
+ 				if (ret) {
+diff --git a/drivers/net/wireless/ath/ath11k/ahb.c b/drivers/net/wireless/ath/ath11k/ahb.c
+index 81de0a3c8fa10ed16ff1042d9fd7f4a89db9b892..2a873df8425541473f83cdb8053b310ebd968d99 100644
+--- a/drivers/net/wireless/ath/ath11k/ahb.c
++++ b/drivers/net/wireless/ath/ath11k/ahb.c
+@@ -1448,8 +1448,32 @@ static ssize_t uke_wmi_services_show(struct device *dev, struct device_attribute
+ }
+ static DEVICE_ATTR_ADMIN_RO(uke_wmi_services);
+ 
++/* Cumulative counters only, no SSIDs, addresses or per-peer signal history. */
++static ssize_t uke_cqm_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct ath11k_base *ab = dev_get_drvdata(dev);
++	bool dbm;
++
++	if (!ab || ab->hw_rev != ATH11K_HW_WCN6750_HW10 ||
++	    !of_machine_is_compatible("xiaomi,uke"))
++		return -ENODEV;
++	if (!test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags) ||
++	    test_bit(ATH11K_FLAG_UNREGISTERING, &ab->dev_flags) ||
++	    test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags) ||
++	    test_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags))
++		return -EAGAIN;
++
++	dbm = test_bit(WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT, ab->wmi_ab.svc_map);
++	return sysfs_emit(buf,
++		"dbm=%u started=%u notified=%u rearmed=%u stopped=%u stale=%u failed=%u\n",
++		dbm, atomic_read(&ab->cqm.started), atomic_read(&ab->cqm.notified),
++		atomic_read(&ab->cqm.rearmed), atomic_read(&ab->cqm.stopped),
++		atomic_read(&ab->cqm.stale), atomic_read(&ab->cqm.failed));
++}
++static DEVICE_ATTR_ADMIN_RO(uke_cqm);
++
+ static struct attribute *ath11k_ahb_attrs[] = {
+-	&dev_attr_uke_wmi_services.attr, NULL,
++	&dev_attr_uke_wmi_services.attr, &dev_attr_uke_cqm.attr, NULL,
+ };
+ ATTRIBUTE_GROUPS(ath11k_ahb);
+ 
+diff --git a/drivers/net/wireless/ath/ath11k/core.h b/drivers/net/wireless/ath/ath11k/core.h
+index 5f84b7f679c7c6c621ed71607e8196ab81bfc195..887339c78e4e73a2e4bf65fad2c18df6c1e55ad2 100644
+--- a/drivers/net/wireless/ath/ath11k/core.h
++++ b/drivers/net/wireless/ath/ath11k/core.h
+@@ -358,8 +358,19 @@ struct ath11k_reg_tpc_power_info {
+ 	struct ath11k_chan_power_info chan_power_info[ATH11K_NUM_PWR_LEVELS];
+ };
+ 
++/* ar->data_lock protects the one outstanding firmware report per station. */
++struct ath11k_cqm {
++	u32 request;
++	s32 low;
++	s32 high;
++	s32 last;
++	u8 bssid[ETH_ALEN];
++	bool pending;
++};
++
+ struct ath11k_vif {
+ 	u32 vdev_id;
++	struct ath11k_cqm cqm;
+ 	enum wmi_vdev_type vdev_type;
+ 	enum wmi_vdev_subtype vdev_subtype;
+ 	u32 beacon_interval;
+@@ -765,6 +776,7 @@ struct ath11k {
+ 
+ 	struct work_struct regd_update_work;
+ 	struct work_struct channel_update_work;
++	struct work_struct cqm_work;
+ 	/* protected with data_lock */
+ 	struct list_head channel_update_queue;
+ 
+@@ -944,6 +956,15 @@ enum ath11k_twt_stat {
+ /* Master structure to hold the hw data which may be used in core module */
+ struct ath11k_base {
+ 	enum ath11k_hw_rev hw_rev;
++	struct {
++		atomic_t sequence;
++		atomic_t started;
++		atomic_t rearmed;
++		atomic_t notified;
++		atomic_t stopped;
++		atomic_t stale;
++		atomic_t failed;
++	} cqm;
+ 	enum ath11k_firmware_mode fw_mode;
+ 	struct platform_device *pdev;
+ 	struct device *dev;
+diff --git a/drivers/net/wireless/ath/ath11k/mac.c b/drivers/net/wireless/ath/ath11k/mac.c
+index b94b6706216af04e140a47fa1b81a85d8975b352..67c5bbdd83836a153d9684a980a04611a1a07376 100644
+--- a/drivers/net/wireless/ath/ath11k/mac.c
++++ b/drivers/net/wireless/ath/ath11k/mac.c
+@@ -1281,6 +1281,107 @@ static int ath11k_mac_vif_beacon_filter(struct ath11k_vif *arvif, bool enabled)
+ 	return 0;
+ }
+ 
++/* Match mac80211's strict crossing and last-event hysteresis. The
++ * firmware reports one breach. An already reported signal must fall
++ * strictly inside the next window, even for zero hysteresis.
++ */
++static void ath11k_cqm_window(s32 threshold, u32 hyst, s32 last,
++			      s32 *low, s32 *high)
++{
++	s32 delta = min_t(u32, hyst, 127) + 1;
++
++	threshold = clamp_t(s32, threshold, -127, -1);
++	*low = threshold - 1;
++	*high = threshold + 1;
++	if (last) {
++		*low = max_t(s32, -128, min(*low, last - delta));
++		*high = min_t(s32, 0, max(*high, last + delta));
++	}
++}
++
++static void ath11k_mac_cqm_update(struct ath11k_vif *arvif, bool enable,
++				  bool rearm)
++{
++	struct ath11k *ar = arvif->ar;
++	struct ath11k_base *ab = ar->ab;
++	struct ath11k_cqm *cqm = &arvif->cqm;
++	struct ieee80211_vif *vif = arvif->vif;
++	s32 threshold = vif->bss_conf.cqm_rssi_thold;
++	s32 last = 0, low = 0, high = 0;
++	u32 request;
++	int ret;
++
++	lockdep_assert_held(&ar->conf_mutex);
++
++	if (!(vif->driver_flags & IEEE80211_VIF_SUPPORTS_CQM_RSSI))
++		return;
++
++	enable = enable && arvif->is_up && threshold < 0;
++	spin_lock_bh(&ar->data_lock);
++	if ((rearm && !cqm->pending) || (!enable && !cqm->request)) {
++		spin_unlock_bh(&ar->data_lock);
++		return;
++	}
++
++	if (rearm && enable)
++		last = cqm->last;
++	cqm->pending = false;
++	cqm->last = 0;
++	if (enable) {
++		request = atomic_inc_return(&ab->cqm.sequence);
++		if (!request)
++			request = atomic_inc_return(&ab->cqm.sequence);
++		ath11k_cqm_window(threshold, vif->bss_conf.cqm_rssi_hyst, last,
++				  &low, &high);
++		ether_addr_copy(cqm->bssid, arvif->bssid);
++		cqm->request = request;
++		cqm->low = low;
++		cqm->high = high;
++	} else {
++		request = cqm->request;
++		cqm->request = 0;
++	}
++	spin_unlock_bh(&ar->data_lock);
++
++	if (last) {
++		ieee80211_cqm_rssi_notify(vif, last < threshold ?
++					 NL80211_CQM_RSSI_THRESHOLD_EVENT_LOW :
++					 NL80211_CQM_RSSI_THRESHOLD_EVENT_HIGH,
++					 last, GFP_KERNEL);
++		atomic_inc(&ab->cqm.notified);
++	}
++
++	ret = ath11k_wmi_config_cqm(arvif, request, low, high, enable);
++	if (ret) {
++		spin_lock_bh(&ar->data_lock);
++		cqm->request = 0;
++		cqm->pending = false;
++		spin_unlock_bh(&ar->data_lock);
++		atomic_inc(&ab->cqm.failed);
++		ath11k_warn(ab, "vdev %u CQM configuration failed: %d\n",
++			    arvif->vdev_id, ret);
++	} else if (!enable) {
++		atomic_inc(&ab->cqm.stopped);
++	} else if (rearm) {
++		atomic_inc(&ab->cqm.rearmed);
++	} else {
++		atomic_inc(&ab->cqm.started);
++	}
++}
++
++static void ath11k_mac_cqm_work(struct work_struct *work)
++{
++	struct ath11k *ar = container_of(work, struct ath11k, cqm_work);
++	struct ath11k_vif *arvif;
++
++	/* Never carry a station pointer across a disconnect or restart. */
++	mutex_lock(&ar->conf_mutex);
++	if (ar->state == ATH11K_STATE_ON)
++		list_for_each_entry(arvif, &ar->arvifs, list)
++			ath11k_mac_cqm_update(arvif, true, true);
++	mutex_unlock(&ar->conf_mutex);
++}
++
+ static int ath11k_mac_vif_setup_ps(struct ath11k_vif *arvif)
+ {
+ 	struct ath11k *ar = arvif->ar;
+@@ -3291,6 +3392,7 @@ static void ath11k_bss_disassoc(struct ieee80211_hw *hw,
+ 	ath11k_dbg(ar->ab, ATH11K_DBG_MAC, "vdev %i disassoc bssid %pM\n",
+ 		   arvif->vdev_id, arvif->bssid);
+ 
++	ath11k_mac_cqm_update(arvif, false, false);
+ 	ath11k_mac_vif_beacon_filter(arvif, false);
+ 
+ 	ret = ath11k_wmi_vdev_down(ar, arvif->vdev_id);
+@@ -3800,6 +3902,9 @@ static void ath11k_mac_op_bss_info_changed(struct ieee80211_hw *hw,
+ 		ath11k_mac_vif_setup_ps(arvif);
+ 	}
+ 
++	if (changed & (BSS_CHANGED_CQM | BSS_CHANGED_ASSOC) && arvif->is_up)
++		ath11k_mac_cqm_update(arvif, true, false);
++
+ 	if (changed & BSS_CHANGED_MCAST_RATE &&
+ 	    !ath11k_mac_vif_chan(arvif->vif, &def)) {
+ 		band = def.chan->band;
+@@ -6871,6 +6976,7 @@ static void ath11k_mac_op_stop(struct ieee80211_hw *hw, bool suspend)
+ 	rcu_assign_pointer(ar->ab->pdevs_active[ar->pdev_idx], NULL);
+ 
+ 	synchronize_rcu();
++	cancel_work_sync(&ar->cqm_work);
+ 
+ 	atomic_set(&ar->num_pending_mgmt_tx, 0);
+ }
+@@ -7189,8 +7295,13 @@ static int ath11k_mac_op_add_interface(struct ieee80211_hw *hw,
+ 
+ 	memset(arvif, 0, sizeof(*arvif));
+ 
+-	if (ath11k_mac_uke_beacon_filter_station(ar, vif))
++	vif->driver_flags &= ~IEEE80211_VIF_SUPPORTS_CQM_RSSI;
++	if (ath11k_mac_uke_beacon_filter_station(ar, vif)) {
+ 		vif->driver_flags &= ~IEEE80211_VIF_BEACON_FILTER;
++		if (test_bit(WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT,
++			     ab->wmi_ab.svc_map))
++			vif->driver_flags |= IEEE80211_VIF_SUPPORTS_CQM_RSSI;
++	}
+ 
+ 	arvif->ar = ar;
+ 	arvif->vif = vif;
+@@ -7442,6 +7553,7 @@ static void ath11k_mac_op_remove_interface(struct ieee80211_hw *hw,
+ 	cancel_work_sync(&arvif->bcn_tx_work);
+ 
+ 	mutex_lock(&ar->conf_mutex);
++	ath11k_mac_cqm_update(arvif, false, false);
+ 
+ 	ath11k_dbg(ab, ATH11K_DBG_MAC, "remove interface (vdev %d)\n",
+ 		   arvif->vdev_id);
+@@ -10608,6 +10720,7 @@ static void __ath11k_mac_unregister(struct ath11k *ar)
+ 	cancel_work_sync(&ar->regd_update_work);
+ 
+ 	ieee80211_unregister_hw(ar->hw);
++	cancel_work_sync(&ar->cqm_work);
+ 
+ 	ath11k_mac_tx_mgmt_pending_free(ar);
+ 	idr_destroy(&ar->txmgmt_idr);
+@@ -11022,6 +11135,7 @@ int ath11k_mac_allocate(struct ath11k_base *ab)
+ 
+ 		INIT_DELAYED_WORK(&ar->scan.timeout, ath11k_scan_timeout_work);
+ 		INIT_WORK(&ar->channel_update_work, ath11k_regd_update_chan_list_work);
++		INIT_WORK(&ar->cqm_work, ath11k_mac_cqm_work);
+ 		INIT_LIST_HEAD(&ar->channel_update_queue);
+ 		INIT_WORK(&ar->regd_update_work, ath11k_regd_update_work);
+ 
+diff --git a/drivers/net/wireless/ath/ath11k/wmi.c b/drivers/net/wireless/ath/ath11k/wmi.c
+index 338bb9b1b589dbfd9d9b5ee079a06be3249d57de..c22cc2bc9d6e16dbbddd265e6dc9e39e1af2c35a 100644
+--- a/drivers/net/wireless/ath/ath11k/wmi.c
++++ b/drivers/net/wireless/ath/ath11k/wmi.c
+@@ -91,6 +91,7 @@ struct wmi_tlv_mgmt_rx_parse {
+ };
+ 
+ static const struct wmi_tlv_policy wmi_tlv_policies[] = {
++	[WMI_TAG_RSSI_BREACH_EVENT] = { .min_len = sizeof(struct wmi_rssi_breach_event) },
+ 	[WMI_TAG_ARRAY_BYTE]
+ 		= { .min_len = 0 },
+ 	[WMI_TAG_ARRAY_UINT32]
+@@ -1161,6 +1162,46 @@ int ath11k_wmi_config_beacon_filter(struct ath11k *ar, u32 vdev_id, bool enabled
+ 	return ret;
+ }
+ 
++int ath11k_wmi_config_cqm(struct ath11k_vif *arvif, u32 request,
++			  s32 low, s32 high, bool enabled)
++{
++	struct ath11k_pdev_wmi *wmi = arvif->ar->wmi;
++	struct wmi_rssi_breach_cmd *cmd;
++	struct sk_buff *skb;
++	int ret;
++
++	if (!request || (enabled && (low < -128 || high > 0 || low >= high)))
++		return -EINVAL;
++
++	/* Only the dBm service is qualified. Never program dBm as SNR. */
++	if (!test_bit(WMI_TLV_SERVICE_HW_DB2DBM_CONVERSION_SUPPORT,
++		      wmi->wmi_ab->svc_map))
++		return -EOPNOTSUPP;
++
++	skb = ath11k_wmi_alloc_skb(wmi->wmi_ab, sizeof(*cmd));
++	if (!skb)
++		return -ENOMEM;
++
++	cmd = (void *)skb->data;
++	cmd->tlv_header = cpu_to_le32(FIELD_PREP(WMI_TLV_TAG,
++						 WMI_TAG_RSSI_BREACH_MONITOR_CONFIG) |
++				       FIELD_PREP(WMI_TLV_LEN, sizeof(*cmd) - TLV_HDR_SIZE));
++	cmd->vdev_id = cpu_to_le32(arvif->vdev_id);
++	cmd->request = cpu_to_le32(request);
++	cmd->max_reports = cpu_to_le32(1);
++	if (enabled) {
++		cmd->enabled = cpu_to_le32(WMI_RSSI_LOW_0 | WMI_RSSI_HIGH_0);
++		cmd->low[0] = cpu_to_le32(low);
++		cmd->high[0] = cpu_to_le32(high);
++	}
++
++	ret = ath11k_wmi_cmd_send(wmi, skb, WMI_RSSI_BREACH_MONITOR_CONFIG_CMDID);
++	if (ret)
++		dev_kfree_skb(skb);
++
++	return ret;
++}
++
+ int ath11k_wmi_send_peer_create_cmd(struct ath11k *ar,
+ 				    struct peer_create_params *param)
+ {
+@@ -8002,6 +8043,75 @@ exit:
+ 	rcu_read_unlock();
+ }
+ 
++static bool ath11k_cqm_take_event(struct ath11k_cqm *cqm,
++				  const struct wmi_rssi_breach_event *ev)
++{
++	s32 rssi = (s32)le32_to_cpu(ev->rssi);
++	u32 bitmap = le32_to_cpu(ev->bitmap);
++	u32 request = le32_to_cpu(ev->request);
++
++	/* WCN6750 can return an untagged (zero) breach. Match it only
++	 * against the single live window on this vdev and BSSID. A
++	 * nonzero cookie still has to identify the current request.
++	 */
++	if (!cqm->request || cqm->pending ||
++	    (request && cqm->request != request) ||
++	    !ether_addr_equal_unaligned(cqm->bssid, ev->bssid.addr) ||
++	    rssi < -127 || rssi >= 0)
++		return false;
++
++	if (!((bitmap == WMI_RSSI_LOW_0 && rssi <= cqm->low) ||
++	      (bitmap == WMI_RSSI_HIGH_0 && rssi >= cqm->high)))
++		return false;
++
++	cqm->last = rssi;
++	cqm->pending = true;
++	return true;
++}
++
++static void ath11k_rssi_breach_event(struct ath11k_base *ab, struct sk_buff *skb)
++{
++	const struct wmi_rssi_breach_event *ev;
++	struct ath11k_vif *arvif;
++	struct ath11k *ar;
++	const void **tb;
++	bool accepted = false;
++	u32 id;
++
++	tb = ath11k_wmi_tlv_parse_alloc(ab, skb, GFP_ATOMIC);
++	if (IS_ERR(tb)) {
++		atomic_inc(&ab->cqm.failed);
++		return;
++	}
++
++	ev = tb[WMI_TAG_RSSI_BREACH_EVENT];
++	if (!ev || le32_to_cpu(ev->vdev_id) >= 64) {
++		atomic_inc(&ab->cqm.failed);
++		goto out;
++	}
++
++	id = le32_to_cpu(ev->vdev_id);
++	rcu_read_lock();
++	ar = ath11k_mac_get_ar_by_vdev_id(ab, id);
++	if (ar) {
++		spin_lock_bh(&ar->data_lock);
++		list_for_each_entry(arvif, &ar->arvifs, list) {
++			if (arvif->vdev_id != id)
++				continue;
++			accepted = ath11k_cqm_take_event(&arvif->cqm, ev);
++			if (accepted)
++				queue_work(ab->workqueue, &ar->cqm_work);
++			break;
++		}
++		spin_unlock_bh(&ar->data_lock);
++	}
++	rcu_read_unlock();
++	if (!accepted)
++		atomic_inc(&ab->cqm.stale);
++out:
++	kfree(tb);
++}
++
+ static void ath11k_roam_event(struct ath11k_base *ab, struct sk_buff *skb)
+ {
+ 	struct wmi_roam_event roam_ev = {};
+@@ -9156,6 +9266,9 @@ static void ath11k_wmi_tlv_op_rx(struct ath11k_base *ab, struct sk_buff *skb)
+ 	case WMI_PEER_STA_KICKOUT_EVENTID:
+ 		ath11k_peer_sta_kickout_event(ab, skb);
+ 		break;
++	case WMI_RSSI_BREACH_EVENTID:
++		ath11k_rssi_breach_event(ab, skb);
++		break;
+ 	case WMI_ROAM_EVENTID:
+ 		ath11k_roam_event(ab, skb);
+ 		break;
+diff --git a/drivers/net/wireless/ath/ath11k/wmi.h b/drivers/net/wireless/ath/ath11k/wmi.h
+index 1f2cd7386f0d984ac4d8fbf67b99e4569a5287a8..60d26e78319e281f7f42faac80f94a7c5bb9d491 100644
+--- a/drivers/net/wireless/ath/ath11k/wmi.h
++++ b/drivers/net/wireless/ath/ath11k/wmi.h
+@@ -5035,6 +5035,31 @@ enum wmi_roam_reason {
+ 	WMI_ROAM_REASON_MAX,
+ };
+ 
++/* Cliffs unified WMI, threshold slots 0 (low) and 3 (high). */
++#define WMI_RSSI_LOW_0 BIT(0)
++#define WMI_RSSI_HIGH_0 BIT(3)
++
++struct wmi_rssi_breach_cmd {
++	__le32 tlv_header;
++	__le32 vdev_id;
++	__le32 request;
++	__le32 enabled;
++	__le32 low[3];
++	__le32 high[3];
++	__le32 reenable_low;
++	__le32 reenable_high;
++	__le32 min_interval;
++	__le32 max_reports;
++} __packed;
++
++struct wmi_rssi_breach_event {
++	__le32 vdev_id;
++	__le32 request;
++	__le32 bitmap;
++	__le32 rssi;
++	struct wmi_mac_addr bssid;
++} __packed;
++
+ struct wmi_roam_event {
+ 	u32 vdev_id;
+ 	u32 reason;
+@@ -6465,6 +6490,8 @@ int ath11k_wmi_bcn_tmpl(struct ath11k *ar, u32 vdev_id,
+ 			struct sk_buff *bcn, u32 ema_param);
+ int ath11k_wmi_vdev_down(struct ath11k *ar, u8 vdev_id);
+ int ath11k_wmi_config_beacon_filter(struct ath11k *ar, u32 vdev_id, bool enabled);
++int ath11k_wmi_config_cqm(struct ath11k_vif *arvif, u32 request,
++			  s32 low, s32 high, bool enabled);
+ int ath11k_wmi_vdev_up(struct ath11k *ar, u32 vdev_id, u32 aid,
+ 		       const u8 *bssid, u8 *tx_bssid, u32 nontx_profile_idx,
+ 		       u32 nontx_profile_cnt);

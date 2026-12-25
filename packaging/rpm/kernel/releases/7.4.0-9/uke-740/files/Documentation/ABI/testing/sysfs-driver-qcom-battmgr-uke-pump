@@ -1,0 +1,30 @@
+What:           /sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_charge_pump_mode_raw
+What:           /sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_charge_pump_primary_raw
+What:           /sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_charge_pump_secondary_raw
+Date:           December 2026
+Contact:        linux-pm@vger.kernel.org
+Description:
+                Root-readable raw Xiaomi POCO Pad X1 charging firmware
+                properties. These correspond to the OEM mode, primary and
+                secondary pump status queries. Each read performs one
+                firmware GET and can fail if the service is unavailable or
+                the response no longer belongs to the active session.
+
+                Values are vendor-defined unsigned decimals. The status
+                fields describe firmware state, which can include a
+                compatibility response for the selected charger topology.
+                They do not identify the fitted IC, report a measured
+                current, or prove that the pump is conducting.
+
+What:           /sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_charge_pump_primary_ibus_raw
+What:           /sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_charge_pump_secondary_ibus_raw
+What:           /sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_charge_pump_vbus_raw
+Date:           December 2026
+Contact:        linux-pm@vger.kernel.org
+Description:
+                Root-readable raw firmware queries for primary and secondary
+                pump bus current and pump bus voltage. Each read uses the
+                same charging firmware transport and validation as the
+                status queries. The firmware selects the meter based on
+                the charging topology. Userspace needs board-qualified
+                scaling before converting these values to units or power.

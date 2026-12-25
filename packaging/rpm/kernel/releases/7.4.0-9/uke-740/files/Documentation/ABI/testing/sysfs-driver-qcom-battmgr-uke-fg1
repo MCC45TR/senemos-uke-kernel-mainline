@@ -1,0 +1,308 @@
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fg1_qmax_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fg1_rm_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fg1_fcc_raw
+Date:		November 2026
+Description:
+		Root-only on-demand fuel gauge observations on Xiaomi Uke.
+		The fixed XM GET properties 181, 182 and 183 return the fitted
+		fuel gauge's QMAX, remaining capacity and full charge capacity,
+		respectively, as signed 32-bit decimal values. They use the
+		existing Uke firmware transaction and generation checks and
+		propagate transport and reply errors.
+
+		The values use firmware units and retain any firmware
+		sentinels. Interpretation as standard power_supply capacity
+		and health requires a separate comparison to the fitted pack.
+
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fg_aging
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fg_stress
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fg_lifetime
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_dual_gauge_aging
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_dual_gauge_state
+Date:		December 2026
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Read-only Uke fuel gauge diagnostics for CAP_SYS_ADMIN. Each
+		read issues a fixed series of XM GETs. All numbers are decimal.
+		The first eight fields are format version 1, instance (ns),
+		transaction, firmware, power source and settings generations,
+		then the host start and end times (CLOCK_BOOTTIME in ns).
+		Compare generations only within the same boot and instance.
+		The timestamps bound the requests. Firmware can cache data.
+
+		Signed firmware fields follow in this order.
+
+		uke_oem_fg_aging
+			FG1 SOH, FCC_SOH, cycle count, full charge capacity,
+			remaining capacity and relative state of charge.
+
+		uke_oem_fg_stress
+			FG1 maximum current, maximum voltage, maximum
+			temperature, TIME_HT and TIME_OT.
+
+		uke_oem_fg_lifetime
+			Maximum lifetime voltage, maximum lifetime temperature
+			and overvoltage duration.
+
+		uke_oem_dual_gauge_aging
+			Voltage, full charge capacity, SOH and cycle count.
+			Each metric is a pair in FG1 then FG2 order.
+
+		uke_oem_dual_gauge_state
+			Voltage, remaining capacity, relative state of charge,
+			temperature and current. Each metric is a pair in
+			FG1 then FG2 order.
+
+		These are raw diagnostic values. SOH is accepted in 1..100,
+		relative state of charge in 0..10000. Zero cycles are valid.
+		FCC_SOH and exposure counters have vendor-specific scales.
+		Do not infer calibrated capacity, remaining life, elapsed
+		seconds or physical cell identity. Use the existing battery
+		power_supply for standard units, health and charging status.
+
+		Paired reads require both a qualified paired profile and the
+		load-time parameter uke_dual_gauge_304_observe=1 (default off).
+		Otherwise reads return EOPNOTSUPP without a gauge GET. Both channel
+		voltages in microvolts must pass before other paired GETs.
+		Zero and the ambiguous 3700000 fallback return ENODATA, even
+		when a real measurement could equal the fallback. Firmware
+		can also return earlier voltages. Do not use these fields
+		for cell balancing, charge control or protection decisions.
+
+		The driver returns EBUSY on contention, ENODATA on invalid
+		data and a negative error on transport or generation failure.
+		Each series has a shared two-second deadline. No partial
+		record, periodic refresh, persistent history or SET operation.
+
+What:		/sys/class/power_supply/qcom-battmgr-bat/uke_gauge_features
+What:		/sys/class/power_supply/qcom-battmgr-bat/uke_capacity_soh_bp
+What:		/sys/class/power_supply/qcom-battmgr-bat/uke_dual_snapshot
+What:		/sys/class/power_supply/qcom-battmgr-bat/uke_imbalance_history
+Date:		December 2026
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Uke battery class extensions, read-only with CAP_SYS_ADMIN.
+		No extra supplies or uevent reads. No automatic sampling.
+
+		uke_gauge_features
+			Version 1, ADSP map, paired reads supported (0/1), dual
+			observation parameter (0/1). No gauge requests.
+			global-3.0.304.0 has a known map but no qualified
+			paired backend. It reports 0 in the third field,
+			even with the observation parameter set. This flag
+			does not describe the number of physical cells.
+			unknown (unlisted image) and unavailable (no running
+			manifest) allow only the capacity ratio here. Both
+			flags must be 1 for any paired request, including
+			the two older device attributes. The running ADSP
+			manifest must match throughout. This does not prove
+			two populated channels or their physical mapping.
+
+		uke_capacity_soh_bp
+			Nearest integer 10000 * charge_full / charge_full_design
+			from two battery GETs in the same generation. Both
+			must be positive. May exceed 10000. Independent of
+			the standard state_of_health supplied by firmware.
+
+		uke_dual_snapshot
+			Same eight-field v1 prefix as uke_oem_fg_aging.
+			Eight FG1/FG2 pairs in order: voltage (uV), current
+			(uA, positive on discharge), temperature (integer C),
+			remaining capacity (RM, raw), relative SOC (0..10000),
+			full capacity (FCC, raw), SOH (%) and cycle count.
+			Then six signed FG1 minus FG2 differences in order:
+			voltage, temperature, RM, FCC, relative SOC and SOH.
+			Next are elapsed ns since previous successful end,
+			then FG1 and FG2 gross RM loss (previous minus now).
+			Zero elapsed means no comparison, ignore both losses.
+			Load and gauge corrections are included. Chemical
+			self-discharge cannot be isolated from these readings.
+
+			Next two values are apparent FG1 and FG2 load-step
+			resistance in microohms, or -1 when unavailable.
+			Requires two non-overlapping series ending within
+			one second. Both durations must be shorter than the
+			gap. Discharge current and voltage must move in
+			opposite directions by at least two raw counts with
+			unchanged reported temperature and relative SOC.
+			The estimate is rounded -delta V / delta I. Sequential
+			or cached samples can bias it. No direct per-cell
+			resistance measurement or per-cell design capacity.
+
+			Last field is a decimal ambiguity mask. Bits 0 and 1
+			flag possible temperature substitutes (25 or 50 C)
+			for FG1 and FG2. Bits 2 and 3 flag possible current
+			substitutes (-500000 uA). Treat affected readings and
+			differences as unverified. Zero does not prove freshness.
+
+		uke_imbalance_history
+			Version 1, instance, transaction, firmware, source,
+			settings generations, count. Then up to 16 lines,
+			oldest first, each with end time (boottime ns), six
+			differences and ambiguity mask as above. Only complete
+			uke_dual_snapshot reads contribute. No traffic on
+			history reads. ENODATA before the first sample of a
+			new epoch, including after ADSP restart. RAM only.
+
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fraction_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_depth_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_health_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_thermal_time_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_smart_policy_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_mean_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_remaining_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_design_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_charge_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_pump_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_usb_lines_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_paired_design_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_qbg_raw
+Date:		December 2026
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Read-only, explicit CAP_SYS_ADMIN diagnostic observations.
+		Global OS3.0.304.0 only. Firmware identity and boot lifetime
+		are checked before and after transactions. Uses the existing
+		eight-field uke_oem_fg_aging header, then signed decimal raw
+		XM results in the order below. No conversion to physical
+		units. Zero may mean unavailable. No inference of freshness,
+		cell population, charging limits or protection status.
+		paired_design also requires both uke_gauge_features flags
+		and two valid voltages. Never use results to set policy.
+
+		fraction:
+		  57 SOC_DECIMAL
+		  58 SOC_DECIMAL_RATE
+		depth:
+		  241 DOD_COUNT
+		  242 DOD_COUNTLT
+		health:
+		  244 SOH_NEW
+		thermal_time:
+		  258 MAX_TEMP_OCCUR_TIME
+		  259 RUN_TIME
+		  260 MAX_TEMP_TIME
+		smart_policy:
+		  119 SMART_BATT
+		  120 SMART_FV
+		mean:
+		  140 AVERAGE_CURRENT
+		  141 AVERAGE_TEMPERATURE
+		remaining:
+		  149 GET_REMAINING_TIME
+		design:
+		  179 FG1_GET_DESIGN_CAPACITY
+		charge:
+		  187 FG1_FAST_CHARGE
+		  236 FG1_IMAX
+		pump:
+		  40 BQ2597X_BUS_DELTA
+		  42 BQ2597X_BATTERY_PRESENT
+		  43 BQ2597X_SLAVE_BATTERY_PRESENT
+		  44 BQ2597X_BATTERY_VOLTAGE
+		usb_lines:
+		  248 LPD_SBU1
+		  249 LPD_SBU2
+		  250 LPD_CC1
+		  251 LPD_CC2
+		  254 LPD_DP
+		  255 LPD_DM
+		paired_design:
+		  222 FG1_VOL
+		  223 FG2_VOL
+		  179 FG1_GET_DESIGN_CAPACITY
+		  180 FG2_GET_DESIGN_CAPACITY
+		  218 FG1_SOC
+		  219 FG2_SOC
+		  231 FG2_QMAX
+		qbg:
+		  266 QBG_CURR
+
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_charger_status_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_ntc_parameters_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_connector_status_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_afp_temperature_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_gauge_model_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_second_peak_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_pen_hall_raw
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_pen_tx_raw
+Date:		December 2026
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Root-only raw telemetry in the same epoch format as uke_oem_mean_raw.
+		Global OS3.0.304.0 only. second_peak requires both
+		uke_gauge_features flags.
+		pen_hall and pen_tx require the Focus Pen opt-in. No transmitter
+		enable, identification, polarity or dock inference. These may be
+		cached values. The TX fields do not establish wireless charging.
+		Field order by group:
+		charger_status:
+		  6 CHIP_OK
+		  10 THERMAL_SCENE
+		  12 CHARGER_USER_VALUE_MAP
+		ntc_parameters:
+		  13 TWO_NTC_PARAMETER1
+		  14 TWO_NTC_PARAMETER2
+		  15 TWO_NTC_PARAMETER3
+		  16 TWO_NTC_PARAMETER4
+		  17 TWO_NTC_PARAMETER5
+		  18 TWO_NTC_PARAMETER6
+		connector_status:
+		  56 USBINTERFACE
+		  128 CID_STATUS
+		  246 HAS_DP
+		  247 LPD_CONTROL
+		  253 CALC_RVALUE
+		afp_temperature:
+		  125 AFP_TEMP
+		gauge_model:
+		  190 FG1_TSIM
+		  191 FG1_TAMBIENT
+		  192 FG1_TREMQ
+		  193 FG1_TFULLQ
+		  195 FG1_AI
+		second_peak:
+		  199 FG2_TEMP_MAX
+		pen_hall:
+		  100 PEN_HALL3
+		  101 PEN_HALL4
+		  102 PEN_HALL3_S
+		  103 PEN_HALL4_S
+		  104 PEN_PPE_HALL_N
+		  105 PEN_PPE_HALL_S
+		pen_tx:
+		  97 TX_IOUT
+		  98 TX_VOUT
+		  99 PEN_SOC
+		  106 PEN_TX_SS
+		  107 PEN_PLACE_ERR
+
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_port_policy_raw
+Date:		December 2026
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Root-only Global OS3.0.304.0 observation in the epoch format of
+		uke_oem_mean_raw. Raw GET fields are TYPEC_MODE (113),
+		THERMAL_REMOVE (112), CC_TOGGLE (129) and OPEN_LOADSW (134).
+		Values can be cached and cannot confirm an electrical state.
+		No setting, safety decision or connector action is performed.
+
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fg_extrema_raw
+Date:		December 2026
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Read-only with CAP_SYS_ADMIN on the Global OS3.0.304.0 map.
+		One read requests eight raw FG1 and lifetime fields in the
+		same epoch. The eight-field uke_oem_fg_aging header precedes
+		maximum current, maximum voltage, maximum temperature,
+		TIME_HT, TIME_OT, lifetime maximum voltage, lifetime maximum
+		temperature and overvoltage duration, in that order.
+
+		Each field is a signed decimal or "na" for a rejected reply
+		value (integer extrema, nonpositive voltage or negative time).
+		Zero counters and signed temperatures are retained. Firmware
+		may supply defaults, including zero and 25. Numeric replies
+		do not establish freshness, calibration or sensor presence.
+		Transport, protocol and generation failures abort the read.
+		The older stress and lifetime records still require every
+		value to pass validation. No background sampling or writes.

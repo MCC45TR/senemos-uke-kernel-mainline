@@ -5,7 +5,7 @@ umask 077
 [[ ( $# == 3 || $# == 4 || $# == 5 ) && $2 =~ ^[1-9][0-9]*$ && ! -e $3 ]]
 family=${4:-senemos-uke-linux-kernel-mainline-unstable}
 version=${5:-7.3.8}
-[[ $version == 7.3.[89] ]]
+[[ $version == 7.4.0 ]]
 [[ $family =~ ^senemos-uke-linux-kernel-mainline-(unstable|dev)$ ]]
 pkg=$(realpath -e "$(dirname "$0")/../../packaging/rpm/kernel")
 top=$(realpath -m "$3")

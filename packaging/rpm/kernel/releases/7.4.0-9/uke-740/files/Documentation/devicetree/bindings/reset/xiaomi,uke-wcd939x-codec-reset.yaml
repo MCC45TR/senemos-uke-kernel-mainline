@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/reset/xiaomi,uke-wcd939x-codec-reset.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Xiaomi Uke WCD939x codec reset coordinated by USBSS
+
+maintainers:
+  - Senemos Maintainers <75160848+MCC45TR@users.noreply.github.com>
+
+description:
+  Child of the Uke WCD939x USBSS I2C device. Reset line zero coordinates
+  codec pin states with the USBSS OVP threshold fuse override. Registration
+  must not select either pin state. The active state drives LPASS GPIO12
+  high at 16 mA with bias disabled; sleep selects input with pull-down at 2 mA.
+
+properties:
+  compatible:
+    const: xiaomi,uke-wcd939x-codec-reset
+  "#reset-cells":
+    const: 1
+  pinctrl-names:
+    items:
+      - const: active
+      - const: sleep
+  pinctrl-0: true
+  pinctrl-1: true
+
+required:
+  - compatible
+  - "#reset-cells"
+  - pinctrl-names
+  - pinctrl-0
+  - pinctrl-1
+
+additionalProperties: false
+...

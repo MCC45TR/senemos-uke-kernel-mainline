@@ -15,7 +15,7 @@ echo fixture >linux/scripts/Makefile.build
 echo fixture >linux/arch/arm64/boot/dts/qcom/sm7675-xiaomi-uke.dts
 echo true >linux/scripts/config
 printf 'CONFIG_%s=y\n' ARM64 ARCH_QCOM MODULES MODULE_SIG_FORCE MODULE_SIG_ALL RUST >seed
-ln -s linux linux-7.3.9-uke
+ln -s linux linux-7.4.0-uke
 ln -s seed local-seed.config
 unset SENEMOS_SOURCE SENEMOS_CONFIG
 export IMAGE_CALLS="$scratch/image-calls"
@@ -28,8 +28,8 @@ for arg; do
     case "$arg" in
         O=*) out=${arg#O=} ;;
         INSTALL_MOD_PATH=*) dest=${arg#INSTALL_MOD_PATH=} ;;
-        kernelversion) echo 7.3.9 ;;
-        kernelrelease) echo 7.3.9-uke-local ;;
+        kernelversion) echo 7.4.0 ;;
+        kernelrelease) echo 7.4.0-uke-local ;;
         Image)
             [[ ${FAIL:-} != 1 ]] || exit 9
             printf '%s\n' "$*" >>"$IMAGE_CALLS"
@@ -47,7 +47,7 @@ for arg; do
     esac
 done
 if [[ -n ${dest:-} ]]; then
-    dir=$dest/lib/modules/7.3.9-uke-local/kernel
+    dir=$dest/lib/modules/7.4.0-uke-local/kernel
     mkdir -p "$dir"
     if [[ -n ${RPM_FIXTURE:-} ]]; then
         tar --zstd -xf "$RPM_FIXTURE/modules.tar.zst" -C "$dest"
@@ -86,7 +86,7 @@ exec 7<"$state"
 flock -n 7
 reject 'A build is active'
 flock -u 7
-counter=$state/last-rpm-7.3.9
+counter=$state/last-rpm-7.4.0
 # A prior Linux base must never seed the new revision counter.
 mkdir -p -m700 "$state/latest/rpms"
 chmod 700 "$state/latest"
@@ -94,9 +94,9 @@ cp "$state/.owner" "$state/latest/"
 cp "$state/.owner" "$state/latest/rpms/"
 echo 127 >"$state/latest/rpms/REVISION"
 echo 7.3.8-uke-local >"$state/latest/kernel.release"
-"$here/pc-arm64.sh" - - "$PWD" --status | grep -Fx "Next: 7.3.9-1"
-echo 7.3.9-uke-local >"$state/latest/kernel.release"
-"$here/pc-arm64.sh" - - "$PWD" --status | grep -Fx "Next: 7.3.9-128"
+"$here/pc-arm64.sh" - - "$PWD" --status | grep -Fx "Next: 7.4.0-1"
+echo 7.4.0-uke-local >"$state/latest/kernel.release"
+"$here/pc-arm64.sh" - - "$PWD" --status | grep -Fx "Next: 7.4.0-128"
 rm -r -- "$state/latest/rpms"
 
 echo 44 >"$counter"
@@ -121,12 +121,12 @@ grep -Fq 'Usage:' refusal
 [[ ! -s image-calls ]]
 # Never pair a new tree with the old workspace seed by accident.
 mkdir pc-development
-ln -s ../linux pc-development/linux-7.3.9-uke
+ln -s ../linux pc-development/linux-7.4.0-uke
 if JOBS=33 launch >refusal 2>&1; then exit 1; fi
 grep -Fq 'pc-development/local-seed.config' refusal
 ln -s ../seed pc-development/local-seed.config
 unlink local-seed.config
-unlink linux-7.3.9-uke
+unlink linux-7.4.0-uke
 if JOBS=33 launch --development >refusal 2>&1; then exit 1; fi
 grep -Fq 'JOBS must be 1 to 32' refusal
 if [[ -n ${fixture:-} ]]; then
@@ -144,8 +144,8 @@ if [[ -n ${fixture:-} ]]; then
     [[ ! -e $state/production && ! -e $state/production-keys ]]
     rpms=$state/latest/rpms
     [[ $(<"$counter") == 45 && $(<"$rpms/REVISION") == 45 ]]
-    [[ $(find "$rpms" -name '*-7.3.9-45.*aarch64.rpm' | wc -l) == 2 ]]
-    "$here/pc-arm64.sh" - - "$PWD" --status | grep -Fx 'Next: 7.3.9-46'
+    [[ $(find "$rpms" -name '*-7.4.0-45.*aarch64.rpm' | wc -l) == 2 ]]
+    "$here/pc-arm64.sh" - - "$PWD" --status | grep -Fx 'Next: 7.4.0-46'
     (cd "$rpms"; sha256sum --strict --quiet -c SHA256SUMS)
     cp "$rpms/local-rpm-key.asc" original.asc
     cp "$rpms/SHA256SUMS" first
@@ -160,7 +160,7 @@ if [[ -n ${fixture:-} ]]; then
     launch --rpm-only
     [[ $(wc -l <image-calls) == 1 ]]
     [[ $(<"$counter") == 46 && $(<"$rpms/REVISION") == 46 ]]
-    [[ $(find "$rpms" -name '*-7.3.9-46.*aarch64.rpm' | wc -l) == 2 ]]
+    [[ $(find "$rpms" -name '*-7.4.0-46.*aarch64.rpm' | wc -l) == 2 ]]
     cmp original.asc "$rpms/local-rpm-key.asc"
     [[ $(find "$rpms" -name '*.rpm' | wc -l) == 2 && ! -e $state/work ]]
     (cd "$rpms"; sha256sum --strict --quiet -c SHA256SUMS)

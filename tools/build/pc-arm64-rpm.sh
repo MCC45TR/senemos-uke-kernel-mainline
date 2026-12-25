@@ -17,7 +17,7 @@ here=$(dirname "$(realpath -e "$0")")
 spec=$here/../../packaging/rpm/kernel/pc-arm64.spec
 top=$state/work/rpmbuild
 dest=$state/work/rpms
-abi=7.3.9-uke-local
+abi=7.4.0-uke-local
 mkdir -m700 "$top" "$dest"
 cp work/.owner "$dest/"
 files=(Image sm7675-xiaomi-uke.dtb System.map Module.symvers config kernel.release modules.tar.zst signing_key.x509)
@@ -73,7 +73,7 @@ for package in "${packages[@]}"; do
     grep -Fiq "key fingerprint: $key: OK" "$top/check"
     grep -Fq 'Payload SHA256 digest: OK' "$top/check"
     query=(rpm --dbpath "$top/trust" -qp "$package")
-    [[ $("${query[@]}" --qf '%{VERSION}-%{RELEASE}.%{ARCH}') == "7.3.9-$revision$(rpm --eval '%{?dist}').aarch64" ]]
+    [[ $("${query[@]}" --qf '%{VERSION}-%{RELEASE}.%{ARCH}') == "7.4.0-$revision$(rpm --eval '%{?dist}').aarch64" ]]
     [[ $("${query[@]}" --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}.rpm') == "${package##*/}" ]]
     [[ -z $("${query[@]}" --scripts --triggers) ]]
     "${query[@]}" -l | awk -v dir="/usr/lib/senemos/development/$abi" '

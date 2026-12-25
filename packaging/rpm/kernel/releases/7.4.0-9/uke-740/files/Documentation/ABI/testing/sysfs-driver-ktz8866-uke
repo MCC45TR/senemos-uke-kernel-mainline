@@ -1,0 +1,62 @@
+What:		/sys/bus/i2c/devices/.../uke_dimming_state
+Date:		October 2026
+Contact:	SenemOS Uke kernel project
+Description:
+		Read-only observation of BL_CFG1 (0x02) on both bound KTZ8866
+		chips of the Xiaomi Uke backlight. Present only on the successfully
+		bound primary device, also reachable through
+		/sys/class/backlight/uke-backlight/device/uke_dimming_state.
+		The existing paired brightness mutex covers both regmap reads.
+		These sequential I2C reads are not an atomic hardware snapshot.
+
+		One newline-terminated, space-separated key=value record:
+		status=ok primary_cfg1=0xNN secondary_cfg1=0xNN mode=MODE
+		mapping=MAP pwm_polarity=POLARITY
+
+		MODE is i2c (PWM_ENABLE bit 0 clear) or i2c-times-pwm (bit 0 set).
+		MAP is exponential (BLED_MAP bit 3 clear) or linear (bit 3 set).
+		POLARITY is active-high (PWM_CONFIG bit 2 clear) or active-low.
+		Both chips must agree on these bits (mask 0x0d). Other BL_CFG1
+		bits are reported raw but do not participate in this comparison.
+
+		A mismatch returns status=mismatch primary_cfg1=0xNN
+		secondary_cfg1=0xNN mismatch_mask=0xNN, without decoded mode.
+		A read failure returns status=read-error primary_errno=N
+		secondary_errno=N, without raw or decoded configuration. Each
+		errno is the negative regmap error, or zero for the successful read.
+		Both reads are attempted once; there are no retries or cached values.
+		Consumers must check status before interpreting the remaining fields.
+
+		This interface never writes a register, forces an I2C address, toggles
+		a GPIO, changes HBM or changes brightness limits. Register mode is
+		not a measurement of PWM duty, frequency, luminance, optical flicker
+		or DC dimming. External bus access is outside this driver's lock.
+
+What:		/sys/bus/i2c/devices/.../uke_fade_ms
+Date:		December 2026
+Contact:	Senemos Uke kernel project
+Description:
+		Wake and sleep times in milliseconds, separated by one space.
+		Each accepts powers of two from 1 through 256. Defaults are
+		128 and 256. Write both together on the primary device. The
+		next normal panel transition uses the new value. There is no
+		immediate brightness change. Urgent blanking bypasses the wait.
+
+What:		/sys/bus/i2c/devices/.../uke_fade_state
+Date:		December 2026
+Contact:	Senemos Uke kernel project
+Description:
+		Read-only wake, sleep and errors counters for paired ramp
+		transactions since probe. last_wake_ms and last_sleep_ms are
+		the last successful programmed times, initially zero. A wake
+		counter advance means that the two enable and target states
+		were read back. Actual luminance requires optical measurement.
+
+What:		/sys/bus/i2c/devices/.../uke_wake_curve
+Date:		December 2026
+Contact:	Senemos Uke kernel project
+Description:
+		Controls the next normal turn-on ramp of both controllers.
+		Accepts linear (default) and exponential. The setting is
+		volatile. It does not change brightness, current mapping,
+		PWM mode, transition times or the exponential turn-off ramp.

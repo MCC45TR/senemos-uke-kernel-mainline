@@ -1,0 +1,51 @@
+What:           /sys/class/power_supply/ucsi-source-psy-*/uke_pd_contract
+Date:           October 2026
+Contact:        Uke Linux maintainers
+Description:
+                Read-only cached firmware contract observation, exposed only
+                on xiaomi,uke. Reading sends no UCSI or PMIC command. Decimal
+                fields: version (1), status generation, status receipt boottime
+                ns, PDO receipt boottime ns, cache valid (0/1), raw RDO, selected
+                raw source PDO, RDO object index, cached source PDO count.
+
+                Cache validity requires an online, non-quarantined PMIC GLINK
+                service, a connected PD sink, a current partner, a complete
+                RDO field, matching RDO/status and PDO/status generations, and
+                a bounded object index with a nonzero source PDO. Every status
+                query invalidates the old PDO record, including failed queries.
+                Disconnect, suspend and unregister invalidate the cache.
+                It becomes available only after ordinary
+                UCSI source-PDO discovery completes against a current status;
+                this attribute never forces rediscovery or resumes a controller.
+
+                This is a cached PPM report, not wire-level PS_RDY evidence,
+                measured VBUS/current, adapter authentication, firmware identity,
+                exact negotiated PD revision, electrical qualification or an
+                authorization to change charging. Receipt age remains visible.
+
+                On Uke the standard current_now and voltage_now values for a
+                PD connection require a coherent selected fixed PDO, a nonzero
+                operating current within its limit and a nonzero voltage.
+                They describe the negotiated pair. Electrical measurements
+                require a sensor. Unavailable contracts yield ENODATA.
+
+                The standard current_max, voltage_min and voltage_max
+                values require a source PDO table from the current PD sink
+                status generation. An empty, stale or unavailable table
+                yields ENODATA. These properties describe source limits.
+
+What:           /sys/class/power_supply/ucsi-source-psy-*/uke_pd_source_details
+Date:           November 2026
+Contact:        Uke Linux maintainers
+Description:
+                Cached source-PDO discovery for xiaomi,uke. Reading sends no
+                firmware command. Decimal fields: version (1), PDO-details
+                capability (0/1), status generation, source table observed in
+                that generation (0/1), source query result.
+
+                An observed result is the count of source PDOs returned, or
+                a negative kernel error. Zero indicates an empty reply. If
+                the current connection has no coherent observation, the
+                observed field and result are both zero. The capability is
+                the UCSI firmware declaration. This record does not supply a
+                negotiated contract, selected source object or power reading.

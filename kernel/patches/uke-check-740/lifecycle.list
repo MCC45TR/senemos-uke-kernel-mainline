@@ -1,0 +1,6 @@
+drivers/remoteproc/qcom_q6v5_pas.c qcom_pas_boot_allowed qcom_pas_proxy_unvote qcom_pas_proxy_enable qcom_pas_proxy_disable
+drivers/soundwire/qcom.c qcom_swrm_init_at_probe
+drivers/usb/typec/ucsi/ucsi.c ucsi_uke_freeze_connector ucsi_uke_retry_init
+drivers/tty/serial/qcom_geni_serial.c qcom_geni_serial_uke_bt
+drivers/i2c/busses/i2c-qcom-cci.c cci_sm7675_clock_boundary cci_enable_clocks cci_disable_clocks
+sound/soc/codecs/hdmi-codec.c uke_dp_lpcm

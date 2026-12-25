@@ -1,0 +1,24 @@
+What:		/sys/bus/auxiliary/devices/*/uke_charge_manual_pair
+Date:		December 2026
+Contact:	Senemos Maintainers
+Description:
+		O82 firmware-owned paired SOC settings. Privileged read returns
+		1 when the driver exposes the operation and its earlier delivery
+		is determinate. A write requires CAP_SYS_ADMIN and two unsigned
+		decimal numbers separated by whitespace. Start must be 50–95
+		and stop 55–100. Start must be less than stop.
+
+		The client must match the fitted ADSP firmware contract. The
+		driver requires the existing threshold feature enabled, a
+		present authenticated pack in good health, no reported connector
+		short, no latched fault and an unchanged source and firmware
+		instance. It sends one threshold-only request with the feature
+		enabled, verifies its result and reads back the exact pair.
+		There is no replay after an uncertain result.
+
+		Threshold application leaves the OEM electrical protections
+		under firmware control. It does not acquire the general charge
+		lease, change current/voltage, clear faults, suspend input,
+		or configure any detector. Success confirms the firmware
+		settings. It does not report physical cutoff or retention
+		after power loss.

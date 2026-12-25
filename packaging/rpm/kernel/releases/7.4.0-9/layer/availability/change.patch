@@ -1,0 +1,255 @@
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -79,7 +79,7 @@
+ static bool uke_dual_gauge_304_observe;
+ module_param(uke_dual_gauge_304_observe, bool, 0400);
+ MODULE_PARM_DESC(uke_dual_gauge_304_observe,
+-		 "Permit paired gauge observations on verified Uke OS3.0.304.0 firmware");
++		 "Request paired observations on a qualified Uke gauge profile");
+ 
+ #define BATTMGR_NOTIFICATION		0x7
+ #define NOTIF_BAT_PROPERTY		0x30
+@@ -609,6 +609,7 @@
+ 	UKE_OBSERVE_XM_PORT_POLICY,
+ 	UKE_OBSERVE_XM_PEN_HALL,
+ 	UKE_OBSERVE_XM_PEN_TX,
++	UKE_OBSERVE_FG_EXTREMA,
+ };
+ 
+ static const u32 uke_pump_fields[] = {
+@@ -633,6 +634,14 @@
+ static const u32 uke_fg_lifetime_fields[] = {
+ 	UKE_XM_MAX_LIFE_VOL, UKE_XM_MAX_LIFE_TEMP, UKE_XM_OVER_VOL_DURATION,
+ };
++
++/* These two sets of peaks can have independent gaps on the same gauge. */
++static const u32 uke_fg_extrema_fields[] = {
++	UKE_XM_FG1_CURRENT_MAX, UKE_XM_FG1_VOL_MAX, UKE_XM_FG1_TEMP_MAX,
++	UKE_XM_FG1_TIME_HT, UKE_XM_FG1_TIME_OT,
++	UKE_XM_MAX_LIFE_VOL, UKE_XM_MAX_LIFE_TEMP, UKE_XM_OVER_VOL_DURATION,
++};
++
+ static const u32 uke_fraction_fields[] = {
+ 	UKE_XM_SOC_DECIMAL, UKE_XM_SOC_DECIMAL_RATE,
+ };
+@@ -817,6 +826,8 @@
+ 	[UKE_OBSERVE_FG_AGING] = UKE_SNAPSHOT(uke_fg_aging_fields, .gauge = true),
+ 	[UKE_OBSERVE_FG_STRESS] = UKE_SNAPSHOT(uke_fg_stress_fields, .gauge = true),
+ 	[UKE_OBSERVE_FG_LIFETIME] = UKE_SNAPSHOT(uke_fg_lifetime_fields, .gauge = true),
++	[UKE_OBSERVE_FG_EXTREMA] =
++		UKE_SNAPSHOT(uke_fg_extrema_fields, .gauge = true, .global = true),
+ 	[UKE_OBSERVE_DUAL_AGING] = UKE_SNAPSHOT(uke_dual_aging_fields, .gauge = true, .dual = true),
+ 	[UKE_OBSERVE_DUAL_STATE] = UKE_SNAPSHOT(uke_dual_state_fields, .gauge = true, .dual = true),
+ 	[UKE_OBSERVE_PAIR] = UKE_SNAPSHOT(uke_pair_fields, .gauge = true, .dual = true),
+@@ -5531,13 +5542,16 @@
+ 	}
+ }
+ 
+-/* Only profiles with an audited dual selector map belong here. */
++/* A known XM map alone does not establish independent gauge selectors. */
+ static const struct uke_gauge_profile {
+ 	const char *name;
++	bool paired;
+ 	u8 digest[32];
+ } uke_gauge_profiles[] = {
+ 	{
+ 		.name = "global-3.0.304.0",
++		/* The fitted ADSP configuration uses the single gauge path. */
++		.paired = false,
+ 		.digest = {
+ 			0xd8, 0xbf, 0x5e, 0x1f, 0x1c, 0x77, 0x95, 0xf7,
+ 			0x66, 0xf2, 0x20, 0x46, 0xc2, 0xd7, 0x7f, 0x81,
+@@ -5548,7 +5562,7 @@
+ };
+ 
+ /* Optional provider. Do not load or start a remote processor for a read. */
+-static const struct uke_gauge_profile *uke_pair_profile(u64 *boot)
++static const struct uke_gauge_profile *uke_gauge_profile_get(u64 *boot)
+ {
+ 	typeof(&qcom_uke_adsp_manifest) get;
+ 	u8 digest[32];
+@@ -5568,6 +5582,13 @@
+ 	return NULL;
+ }
+ 
++static bool uke_profile_supports(u64 *boot, bool paired)
++{
++	const struct uke_gauge_profile *profile = uke_gauge_profile_get(boot);
++
++	return profile && (!paired || profile->paired);
++}
++
+ static bool uke_pair_same_epoch(const struct uke_pair_log *log, u64 boot,
+ 				const struct qcom_battmgr_uke_observation *obs)
+ {
+@@ -5666,6 +5687,7 @@
+ 	struct qcom_battmgr_uke_observation obs;
+ 	const u32 *fields;
+ 	u32 values[UKE_SNAPSHOT_MAX];
++	u32 missing = 0;
+ 	u32 opcode = kind == UKE_OBSERVE_CAPACITY ? BATTMGR_BAT_PROPERTY_GET :
+ 						     UKE_INPUT_SUSPEND_GET;
+ 	u64 boot = 0, cookie;
+@@ -5684,7 +5706,7 @@
+ 	fields = uke_snapshots[kind].fields;
+ 	obs = qcom_battmgr_uke_observation_begin(battmgr, kind);
+ 	if ((uke_snapshots[kind].dual || uke_snapshots[kind].global) &&
+-	    !uke_pair_profile(&boot)) {
++	    !uke_profile_supports(&boot, uke_snapshots[kind].dual)) {
+ 		ret = -EOPNOTSUPP;
+ 		goto out;
+ 	}
+@@ -5703,7 +5725,8 @@
+ 						   uke_snapshot_wire(kind, fields[i]), &values[i]);
+ 		if (ret)
+ 			goto out;
+-		if (boot && (!uke_pair_profile(&cookie) || boot != cookie)) {
++		if (boot && (!uke_profile_supports(&cookie, uke_snapshots[kind].dual) ||
++			     boot != cookie)) {
+ 			ret = -EAGAIN;
+ 			goto out;
+ 		}
+@@ -5714,6 +5737,11 @@
+ 			}
+ 		} else if (uke_snapshots[kind].gauge &&
+ 			   !uke_gauge_value_valid(fields[i], values[i])) {
++			/* Only a completed GET with an invalid value can be skipped. */
++			if (kind == UKE_OBSERVE_FG_EXTREMA) {
++				missing |= BIT(i);
++				continue;
++			}
+ 			ret = -ENODATA;
+ 			goto out;
+ 		}
+@@ -5741,8 +5769,12 @@
+ 		ret = sysfs_emit(buf, "1 %llu %u %u %u %u %llu %llu",
+ 				 obs.instance, obs.generation, obs.firmware, obs.source,
+ 				 obs.settings, started, finished);
+-		for (i = 0; i < count; i++)
+-			ret += sysfs_emit_at(buf, ret, " %d", (s32)values[i]);
++		for (i = 0; i < count; i++) {
++			if (missing & BIT(i))
++				ret += sysfs_emit_at(buf, ret, " na");
++			else
++				ret += sysfs_emit_at(buf, ret, " %d", (s32)values[i]);
++		}
+ 		if (kind == UKE_OBSERVE_PAIR) {
+ 			ret = uke_pair_record(battmgr->pair_log, boot, &obs, started,
+ 					      finished, values, buf, ret);
+@@ -5805,6 +5837,7 @@
+ UKE_GAUGE_SNAPSHOT(uke_oem_fg_aging, UKE_OBSERVE_FG_AGING);
+ UKE_GAUGE_SNAPSHOT(uke_oem_fg_stress, UKE_OBSERVE_FG_STRESS);
+ UKE_GAUGE_SNAPSHOT(uke_oem_fg_lifetime, UKE_OBSERVE_FG_LIFETIME);
++UKE_GAUGE_SNAPSHOT(uke_oem_fg_extrema_raw, UKE_OBSERVE_FG_EXTREMA);
+ UKE_GAUGE_SNAPSHOT(uke_oem_fraction_raw, UKE_OBSERVE_XM_FRACTION);
+ UKE_GAUGE_SNAPSHOT(uke_oem_depth_raw, UKE_OBSERVE_XM_DEPTH);
+ UKE_GAUGE_SNAPSHOT(uke_oem_health_raw, UKE_OBSERVE_XM_HEALTH);
+@@ -5975,10 +6008,11 @@
+ 
+ 	if (!capable(CAP_SYS_ADMIN))
+ 		return -EACCES;
+-	profile = uke_pair_profile(&boot);
++	profile = uke_gauge_profile_get(&boot);
+ 	return sysfs_emit(buf, "1 %s %u %u\n",
+ 			  profile ? profile->name : (boot ? "unknown" : "unavailable"),
+-			  !!profile, (unsigned int)READ_ONCE(uke_dual_gauge_304_observe));
++			  profile && profile->paired,
++			  (unsigned int)READ_ONCE(uke_dual_gauge_304_observe));
+ }
+ static DEVICE_ATTR_ADMIN_RO(uke_gauge_features);
+ 
+@@ -5996,7 +6030,7 @@
+ 
+ 	if (!capable(CAP_SYS_ADMIN))
+ 		return -EACCES;
+-	if (!uke_snapshot_enabled(UKE_OBSERVE_PAIR) || !uke_pair_profile(&boot))
++	if (!uke_snapshot_enabled(UKE_OBSERVE_PAIR) || !uke_profile_supports(&boot, true))
+ 		return -EOPNOTSUPP;
+ 	if (!mutex_trylock(&battmgr->lock))
+ 		return -EBUSY;
+@@ -6056,6 +6090,7 @@
+ 	&dev_attr_uke_oem_fg_aging.attr,
+ 	&dev_attr_uke_oem_fg_stress.attr,
+ 	&dev_attr_uke_oem_fg_lifetime.attr,
++	&dev_attr_uke_oem_fg_extrema_raw.attr,
+ 	&dev_attr_uke_oem_fraction_raw.attr,
+ 	&dev_attr_uke_oem_depth_raw.attr,
+ 	&dev_attr_uke_oem_health_raw.attr,
+diff --git a/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1 b/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
+--- a/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
++++ b/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
+@@ -60,10 +60,9 @@
+ 		seconds or physical cell identity. Use the existing battery
+ 		power_supply for standard units, health and charging status.
+ 
+-		Paired reads require the load-time parameter
+-		uke_dual_gauge_304_observe=1 on a separately verified Global
+-		OS3.0.304.0 firmware map. Other versions can assign different
+-		IDs. The parameter defaults to off (EOPNOTSUPP). Both channel
++		Paired reads require both a qualified paired profile and the
++		load-time parameter uke_dual_gauge_304_observe=1 (default off).
++		Otherwise reads return EOPNOTSUPP without a gauge GET. Both channel
+ 		voltages in microvolts must pass before other paired GETs.
+ 		Zero and the ambiguous 3700000 fallback return ENODATA, even
+ 		when a real measurement could equal the fallback. Firmware
+@@ -86,9 +85,12 @@
+ 		No extra supplies or uevent reads. No automatic sampling.
+ 
+ 		uke_gauge_features
+-			Version 1, ADSP map, dual map known (0/1), dual
++			Version 1, ADSP map, paired reads supported (0/1), dual
+ 			observation parameter (0/1). No gauge requests.
+-			global-3.0.304.0 supports the paired requests.
++			global-3.0.304.0 has a known map but no qualified
++			paired backend. It reports 0 in the third field,
++			even with the observation parameter set. This flag
++			does not describe the number of physical cells.
+ 			unknown (unlisted image) and unavailable (no running
+ 			manifest) allow only the capacity ratio here. Both
+ 			flags must be 1 for any paired request, including
+@@ -165,8 +167,8 @@
+ 		XM results in the order below. No conversion to physical
+ 		units. Zero may mean unavailable. No inference of freshness,
+ 		cell population, charging limits or protection status.
+-		paired_design requires the dual observation opt-in and two
+-		valid voltage channels. Never use results to set policy.
++		paired_design also requires both uke_gauge_features flags
++		and two valid voltages. Never use results to set policy.
+ 
+ 		fraction:
+ 		  57 SOC_DECIMAL
+@@ -228,7 +230,8 @@
+ Contact:	linux-pm@vger.kernel.org
+ Description:
+ 		Root-only raw telemetry in the same epoch format as uke_oem_mean_raw.
+-		Global OS3.0.304.0 only. second_peak requires the dual gauge opt-in.
++		Global OS3.0.304.0 only. second_peak requires both
++		uke_gauge_features flags.
+ 		pen_hall and pen_tx require the Focus Pen opt-in. No transmitter
+ 		enable, identification, polarity or dock inference. These may be
+ 		cached values. The TX fields do not establish wireless charging.
+@@ -283,3 +286,23 @@
+ 		THERMAL_REMOVE (112), CC_TOGGLE (129) and OPEN_LOADSW (134).
+ 		Values can be cached and cannot confirm an electrical state.
+ 		No setting, safety decision or connector action is performed.
++
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fg_extrema_raw
++Date:		December 2026
++Contact:	linux-pm@vger.kernel.org
++Description:
++		Read-only with CAP_SYS_ADMIN on the Global OS3.0.304.0 map.
++		One read requests eight raw FG1 and lifetime fields in the
++		same epoch. The eight-field uke_oem_fg_aging header precedes
++		maximum current, maximum voltage, maximum temperature,
++		TIME_HT, TIME_OT, lifetime maximum voltage, lifetime maximum
++		temperature and overvoltage duration, in that order.
++
++		Each field is a signed decimal or "na" for a rejected reply
++		value (integer extrema, nonpositive voltage or negative time).
++		Zero counters and signed temperatures are retained. Firmware
++		may supply defaults, including zero and 25. Numeric replies
++		do not establish freshness, calibration or sensor presence.
++		Transport, protocol and generation failures abort the read.
++		The older stress and lifetime records still require every
++		value to pass validation. No background sampling or writes.

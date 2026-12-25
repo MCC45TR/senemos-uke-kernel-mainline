@@ -1,0 +1,381 @@
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -74,6 +74,12 @@
+ module_param(uke_focus_pen_304_observe, bool, 0400);
+ MODULE_PARM_DESC(uke_focus_pen_304_observe, "Permit fitted Uke OS3.0.304.0 Focus Pen dock telemetry reads");
+ 
++/* Secondary gauge IDs differ on later firmware. Never discover them by probing. */
++static bool uke_dual_gauge_304_observe;
++module_param(uke_dual_gauge_304_observe, bool, 0400);
++MODULE_PARM_DESC(uke_dual_gauge_304_observe,
++		 "Permit paired gauge observations on verified Uke OS3.0.304.0 firmware");
++
+ #define BATTMGR_NOTIFICATION		0x7
+ #define NOTIF_BAT_PROPERTY		0x30
+ #define NOTIF_USB_PROPERTY		0x32
+@@ -171,7 +177,30 @@
+ 	UKE_XM_FG1_QMAX = 181,
+ 	UKE_XM_FG1_RM = 182,
+ 	UKE_XM_FG1_FCC = 183,
++	UKE_XM_FG1_SOH = 184,
++	UKE_XM_FG1_FCC_SOH = 185,
++	UKE_XM_FG1_CYCLE = 186,
++	UKE_XM_FG1_CURRENT_MAX = 188,
++	UKE_XM_FG1_VOL_MAX = 189,
+ 	UKE_XM_FG1_RSOC = 194,
++	/* 196 and 197 are generic cached slots, not live cell voltage GETs. */
++	UKE_XM_FG1_TEMP_MAX = 198,
++	UKE_XM_FG1_TIME_HT = 200,
++	UKE_XM_FG1_TIME_OT = 201,
++	UKE_XM_MAX_LIFE_VOL = 205,
++	UKE_XM_MAX_LIFE_TEMP = 206,
++	UKE_XM_OVER_VOL_DURATION = 207,
++	UKE_XM_FG2_RM = 210,
++	UKE_XM_FG2_FCC = 211,
++	UKE_XM_FG2_SOH = 212,
++	UKE_XM_FG2_CYCLE = 213,
++	UKE_XM_FG2_RSOC = 217,
++	UKE_XM_FG1_IBATT = 220,
++	UKE_XM_FG2_IBATT = 221,
++	UKE_XM_FG1_VOL = 222,
++	UKE_XM_FG2_VOL = 223,
++	UKE_XM_FG1_TEMP = 224,
++	UKE_XM_FG2_TEMP = 225,
+ 	UKE_XM_HANDLE_STATE = 261,
+ 	UKE_XM_HANDLE_STOP_CHARGING = 262,
+ };
+@@ -486,6 +515,11 @@
+ 	UKE_OBSERVE_FG1,
+ 	UKE_OBSERVE_SHUTDOWN_DELAY,
+ 	UKE_OBSERVE_PEN_DOCK,
++	UKE_OBSERVE_FG_AGING,
++	UKE_OBSERVE_FG_STRESS,
++	UKE_OBSERVE_FG_LIFETIME,
++	UKE_OBSERVE_DUAL_AGING,
++	UKE_OBSERVE_DUAL_STATE,
+ };
+ 
+ static const u32 uke_pump_fields[] = {
+@@ -497,6 +531,32 @@
+ 	UKE_XM_FG1_QMAX, UKE_XM_FG1_RM, UKE_XM_FG1_FCC, UKE_XM_FG1_RSOC,
+ };
+ 
++static const u32 uke_fg_aging_fields[] = {
++	UKE_XM_FG1_SOH, UKE_XM_FG1_FCC_SOH, UKE_XM_FG1_CYCLE,
++	UKE_XM_FG1_FCC, UKE_XM_FG1_RM, UKE_XM_FG1_RSOC,
++};
++
++static const u32 uke_fg_stress_fields[] = {
++	UKE_XM_FG1_CURRENT_MAX, UKE_XM_FG1_VOL_MAX, UKE_XM_FG1_TEMP_MAX,
++	UKE_XM_FG1_TIME_HT, UKE_XM_FG1_TIME_OT,
++};
++
++static const u32 uke_fg_lifetime_fields[] = {
++	UKE_XM_MAX_LIFE_VOL, UKE_XM_MAX_LIFE_TEMP, UKE_XM_OVER_VOL_DURATION,
++};
++
++/* Read both dual-only selectors first. Single-gauge SOH and FCC may alias. */
++static const u32 uke_dual_aging_fields[] = {
++	UKE_XM_FG1_VOL, UKE_XM_FG2_VOL, UKE_XM_FG1_FCC, UKE_XM_FG2_FCC,
++	UKE_XM_FG1_SOH, UKE_XM_FG2_SOH, UKE_XM_FG1_CYCLE, UKE_XM_FG2_CYCLE,
++};
++
++static const u32 uke_dual_state_fields[] = {
++	UKE_XM_FG1_VOL, UKE_XM_FG2_VOL, UKE_XM_FG1_RM, UKE_XM_FG2_RM,
++	UKE_XM_FG1_RSOC, UKE_XM_FG2_RSOC, UKE_XM_FG1_TEMP, UKE_XM_FG2_TEMP,
++	UKE_XM_FG1_IBATT, UKE_XM_FG2_IBATT,
++};
++
+ static const u32 uke_pen_dock_fields[] = {
+ 	UKE_XM_PEN_SOC, UKE_XM_PEN_TX_SS, UKE_XM_PEN_PLACE_ERR,
+ };
+@@ -505,16 +565,29 @@
+ 	UKE_XM_SHUTDOWN_DELAY,
+ };
+ 
++#define UKE_SNAPSHOT_MAX	10
++#define UKE_SNAPSHOT(_fields, ...) {						\
++	.fields = _fields,							\
++	.count = ARRAY_SIZE(_fields) +						\
++		 BUILD_BUG_ON_ZERO(ARRAY_SIZE(_fields) > UKE_SNAPSHOT_MAX),	\
++	__VA_ARGS__								\
++}
++
+ static const struct {
+ 	const u32 *fields;
+ 	unsigned int count;
++	bool gauge;
++	bool dual;
+ } uke_snapshots[] = {
+-	[UKE_OBSERVE_PUMPS] = { uke_pump_fields, ARRAY_SIZE(uke_pump_fields) },
+-	[UKE_OBSERVE_FG1] = { uke_fg1_fields, ARRAY_SIZE(uke_fg1_fields) },
+-	[UKE_OBSERVE_PEN_DOCK] = { uke_pen_dock_fields, ARRAY_SIZE(uke_pen_dock_fields) },
+-	[UKE_OBSERVE_SHUTDOWN_DELAY] = {
+-		uke_shutdown_delay_fields, ARRAY_SIZE(uke_shutdown_delay_fields),
+-	},
++	[UKE_OBSERVE_PUMPS] = UKE_SNAPSHOT(uke_pump_fields),
++	[UKE_OBSERVE_FG1] = UKE_SNAPSHOT(uke_fg1_fields),
++	[UKE_OBSERVE_PEN_DOCK] = UKE_SNAPSHOT(uke_pen_dock_fields),
++	[UKE_OBSERVE_SHUTDOWN_DELAY] = UKE_SNAPSHOT(uke_shutdown_delay_fields),
++	[UKE_OBSERVE_FG_AGING] = UKE_SNAPSHOT(uke_fg_aging_fields, .gauge = true),
++	[UKE_OBSERVE_FG_STRESS] = UKE_SNAPSHOT(uke_fg_stress_fields, .gauge = true),
++	[UKE_OBSERVE_FG_LIFETIME] = UKE_SNAPSHOT(uke_fg_lifetime_fields, .gauge = true),
++	[UKE_OBSERVE_DUAL_AGING] = UKE_SNAPSHOT(uke_dual_aging_fields, .gauge = true, .dual = true),
++	[UKE_OBSERVE_DUAL_STATE] = UKE_SNAPSHOT(uke_dual_state_fields, .gauge = true, .dual = true),
+ };
+ 
+ static bool uke_snapshot_kind(enum qcom_battmgr_uke_observation_kind kind)
+@@ -522,14 +595,21 @@
+ 	return (unsigned int)kind < ARRAY_SIZE(uke_snapshots) && uke_snapshots[kind].count;
+ }
+ 
++static bool uke_snapshot_enabled(enum qcom_battmgr_uke_observation_kind kind)
++{
++	if (!uke_snapshot_kind(kind))
++		return false;
++	if (uke_snapshots[kind].dual)
++		return READ_ONCE(uke_dual_gauge_304_observe);
++	return kind != UKE_OBSERVE_PEN_DOCK || READ_ONCE(uke_focus_pen_304_observe);
++}
++
+ static bool uke_snapshot_valid(enum qcom_battmgr_uke_observation_kind kind,
+ 			       u32 opcode, u32 property)
+ {
+ 	unsigned int i;
+ 
+-	if (kind == UKE_OBSERVE_PEN_DOCK && !READ_ONCE(uke_focus_pen_304_observe))
+-		return false;
+-	if (!uke_snapshot_kind(kind) || opcode != UKE_INPUT_SUSPEND_GET)
++	if (!uke_snapshot_enabled(kind) || opcode != UKE_INPUT_SUSPEND_GET)
+ 		return false;
+ 	for (i = 0; i < uke_snapshots[kind].count; i++)
+ 		if (uke_snapshots[kind].fields[i] == property)
+@@ -708,6 +788,9 @@
+ 	if (!IS_ENABLED(CONFIG_BATTERY_QCOM_BATTMGR_UKE_OEM_STATUS))
+ 		return false;
+ 
++	if (obs && uke_snapshot_kind(obs->kind) && uke_snapshots[obs->kind].gauge)
++		return uke_snapshot_valid(obs->kind, UKE_INPUT_SUSPEND_GET, property);
++
+ 	switch (property) {
+ 	case UKE_XM_SHUTDOWN_DELAY:
+ 		return obs && obs->kind == UKE_OBSERVE_SHUTDOWN_DELAY;
+@@ -837,6 +920,9 @@
+ 		return -ETIMEDOUT;
+ 	if (uke_snapshot_kind(obs->kind) && fatal_signal_pending(current))
+ 		return -EINTR;
++	if (uke_snapshot_kind(obs->kind) && uke_snapshots[obs->kind].gauge &&
++	    tx->mifc_uncertain)
++		return -EPIPE;
+ 	if (obs->kind == UKE_OBSERVE_MIFC_WIDE || obs->kind == UKE_OBSERVE_MIFC_SCALAR) {
+ 		if (fatal_signal_pending(current))
+ 			return -EINTR;
+@@ -5090,6 +5176,44 @@
+ }
+ static DEVICE_ATTR_ADMIN_RO(uke_oem_sample_clock);
+ 
++static bool uke_gauge_value_valid(u32 property, u32 value)
++{
++	if (value == INT_MAX || value == (u32)INT_MIN)
++		return false;
++
++	switch (property) {
++	case UKE_XM_FG1_VOL:
++	case UKE_XM_FG2_VOL:
++		/*
++		 * Single mode returns zero. A failed read can yield exactly
++		 * 3.7 V, indistinguishable from a real sample at that voltage.
++		 */
++		return value && value != 3700000 && value < U16_MAX * 1000U &&
++		       !(value % 1000);
++	case UKE_XM_FG1_FCC:
++	case UKE_XM_FG2_FCC:
++	case UKE_XM_FG1_VOL_MAX:
++	case UKE_XM_MAX_LIFE_VOL:
++		return (s32)value > 0;
++	case UKE_XM_FG1_SOH:
++	case UKE_XM_FG2_SOH:
++		return value > 0 && value <= 100;
++	case UKE_XM_FG1_RSOC:
++	case UKE_XM_FG2_RSOC:
++		return value <= 10000;
++	case UKE_XM_FG1_IBATT:
++	case UKE_XM_FG2_IBATT:
++	case UKE_XM_FG1_TEMP:
++	case UKE_XM_FG2_TEMP:
++	case UKE_XM_FG1_CURRENT_MAX:
++	case UKE_XM_FG1_TEMP_MAX:
++	case UKE_XM_MAX_LIFE_TEMP:
++		return true;
++	default:
++		return (s32)value >= 0;
++	}
++}
++
+ /* Return complete, same-generation readings only. No refresh timer or SET. */
+ static ssize_t uke_snapshot_show(struct device *dev, char *buf,
+ 				 enum qcom_battmgr_uke_observation_kind kind)
+@@ -5098,24 +5222,23 @@
+ 	struct qcom_battmgr_uke_transaction *tx = &battmgr->transaction;
+ 	struct qcom_battmgr_uke_observation obs;
+ 	const u32 *fields;
+-	u32 values[ARRAY_SIZE(uke_pump_fields)];
++	u32 values[UKE_SNAPSHOT_MAX];
++	u64 started = 0, finished = 0;
+ 	unsigned int i, count;
+ 	unsigned long flags;
+ 	int ret;
+ 
+ 	if (!capable(CAP_SYS_ADMIN))
+ 		return -EACCES;
+-	if (battmgr->variant != QCOM_BATTMGR_UKE || !uke_snapshot_kind(kind) ||
+-	    (kind == UKE_OBSERVE_PEN_DOCK && !READ_ONCE(uke_focus_pen_304_observe)))
++	if (battmgr->variant != QCOM_BATTMGR_UKE || !uke_snapshot_enabled(kind))
+ 		return -EOPNOTSUPP;
++	count = uke_snapshots[kind].count;
+ 	if (!mutex_trylock(&battmgr->lock))
+ 		return -EBUSY;
+ 	fields = uke_snapshots[kind].fields;
+-	count = uke_snapshots[kind].count;
+-	BUILD_BUG_ON(ARRAY_SIZE(uke_shutdown_delay_fields) > ARRAY_SIZE(values));
+-	BUILD_BUG_ON(ARRAY_SIZE(uke_pen_dock_fields) > ARRAY_SIZE(values));
+-	BUILD_BUG_ON(ARRAY_SIZE(uke_fg1_fields) > ARRAY_SIZE(values));
+ 	obs = qcom_battmgr_uke_observation_begin(battmgr, kind);
++	if (uke_snapshots[kind].gauge)
++		started = ktime_get_boottime_ns();
+ 	for (i = 0; i < count; i++) {
+ 		if (fatal_signal_pending(current)) {
+ 			ret = -EINTR;
+@@ -5125,14 +5248,30 @@
+ 						   fields[i], &values[i]);
+ 		if (ret)
+ 			goto out;
++		if (uke_snapshots[kind].gauge && !uke_gauge_value_valid(fields[i], values[i])) {
++			ret = -ENODATA;
++			goto out;
++		}
+ 	}
+ 
+ 	spin_lock_irqsave(&tx->lock, flags);
+ 	ret = qcom_battmgr_uke_observation_check(battmgr, &obs);
++	if (!ret && uke_snapshots[kind].gauge)
++		finished = ktime_get_boottime_ns();
+ 	spin_unlock_irqrestore(&tx->lock, flags);
+ 	if (ret)
+ 		goto out;
+ 
++	if (uke_snapshots[kind].gauge) {
++		ret = sysfs_emit(buf, "1 %llu %u %u %u %u %llu %llu",
++				 obs.instance, obs.generation, obs.firmware, obs.source,
++				 obs.settings, started, finished);
++		for (i = 0; i < count; i++)
++			ret += sysfs_emit_at(buf, ret, " %d", (s32)values[i]);
++		ret += sysfs_emit_at(buf, ret, "\n");
++		goto out;
++	}
++
+ 	if (kind == UKE_OBSERVE_PUMPS)
+ 		ret = sysfs_emit(buf, "1 %u %u %u %u %u %u %u %u %u %u\n",
+ 				 obs.generation, obs.firmware, obs.source, obs.settings,
+@@ -5175,6 +5314,20 @@
+ }
+ static DEVICE_ATTR_ADMIN_RO(uke_oem_fg1_snapshot);
+ 
++#define UKE_GAUGE_SNAPSHOT(_name, _kind)					\
++	static ssize_t _name##_show(struct device *dev,				\
++				    struct device_attribute *attr, char *buf)	\
++	{									\
++		return uke_snapshot_show(dev, buf, _kind);			\
++	}									\
++	static DEVICE_ATTR_ADMIN_RO(_name)
++
++UKE_GAUGE_SNAPSHOT(uke_oem_fg_aging, UKE_OBSERVE_FG_AGING);
++UKE_GAUGE_SNAPSHOT(uke_oem_fg_stress, UKE_OBSERVE_FG_STRESS);
++UKE_GAUGE_SNAPSHOT(uke_oem_fg_lifetime, UKE_OBSERVE_FG_LIFETIME);
++UKE_GAUGE_SNAPSHOT(uke_oem_dual_gauge_aging, UKE_OBSERVE_DUAL_AGING);
++UKE_GAUGE_SNAPSHOT(uke_oem_dual_gauge_state, UKE_OBSERVE_DUAL_STATE);
++
+ static ssize_t uke_oem_shutdown_delay_snapshot_show(struct device *dev,
+ 						    struct device_attribute *attr, char *buf)
+ {
+@@ -5297,6 +5450,11 @@
+ 	&dev_attr_uke_oem_sample_clock.attr,
+ 	&dev_attr_uke_oem_charge_pump_snapshot.attr,
+ 	&dev_attr_uke_oem_fg1_snapshot.attr,
++	&dev_attr_uke_oem_fg_aging.attr,
++	&dev_attr_uke_oem_fg_stress.attr,
++	&dev_attr_uke_oem_fg_lifetime.attr,
++	&dev_attr_uke_oem_dual_gauge_aging.attr,
++	&dev_attr_uke_oem_dual_gauge_state.attr,
+ 	&dev_attr_uke_oem_shutdown_delay_snapshot.attr,
+ 	&dev_attr_uke_focus_pen_dock_raw.attr,
+ 	&dev_attr_uke_charge_manual_pair.attr,
+diff --git a/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1 b/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
+--- a/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
++++ b/Documentation/ABI/testing/sysfs-driver-qcom-battmgr-uke-fg1
+@@ -13,3 +13,64 @@
+ 		The values use firmware units and retain any firmware
+ 		sentinels. Interpretation as standard power_supply capacity
+ 		and health requires a separate comparison to the fitted pack.
++
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fg_aging
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fg_stress
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_fg_lifetime
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_dual_gauge_aging
++What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_dual_gauge_state
++Date:		December 2026
++Contact:	linux-pm@vger.kernel.org
++Description:
++		Read-only Uke fuel gauge diagnostics for CAP_SYS_ADMIN. Each
++		read issues a fixed series of XM GETs. All numbers are decimal.
++		The first eight fields are format version 1, instance (ns),
++		transaction, firmware, power source and settings generations,
++		then the host start and end times (CLOCK_BOOTTIME in ns).
++		Compare generations only within the same boot and instance.
++		The timestamps bound the requests. Firmware can cache data.
++
++		Signed firmware fields follow in this order.
++
++		uke_oem_fg_aging
++			FG1 SOH, FCC_SOH, cycle count, full charge capacity,
++			remaining capacity and relative state of charge.
++
++		uke_oem_fg_stress
++			FG1 maximum current, maximum voltage, maximum
++			temperature, TIME_HT and TIME_OT.
++
++		uke_oem_fg_lifetime
++			Maximum lifetime voltage, maximum lifetime temperature
++			and overvoltage duration.
++
++		uke_oem_dual_gauge_aging
++			Voltage, full charge capacity, SOH and cycle count.
++			Each metric is a pair in FG1 then FG2 order.
++
++		uke_oem_dual_gauge_state
++			Voltage, remaining capacity, relative state of charge,
++			temperature and current. Each metric is a pair in
++			FG1 then FG2 order.
++
++		These are raw diagnostic values. SOH is accepted in 1..100,
++		relative state of charge in 0..10000. Zero cycles are valid.
++		FCC_SOH and exposure counters have vendor-specific scales.
++		Do not infer calibrated capacity, remaining life, elapsed
++		seconds or physical cell identity. Use the existing battery
++		power_supply for standard units, health and charging status.
++
++		Paired reads require the load-time parameter
++		uke_dual_gauge_304_observe=1 on a separately verified Global
++		OS3.0.304.0 firmware map. Other versions can assign different
++		IDs. The parameter defaults to off (EOPNOTSUPP). Both channel
++		voltages in microvolts must pass before other paired GETs.
++		Zero and the ambiguous 3700000 fallback return ENODATA, even
++		when a real measurement could equal the fallback. Firmware
++		can also return earlier voltages. Do not use these fields
++		for cell balancing, charge control or protection decisions.
++
++		The driver returns EBUSY on contention, ENODATA on invalid
++		data and a negative error on transport or generation failure.
++		Each series has a shared two-second deadline. No partial
++		record, periodic refresh, persistent history or SET operation.

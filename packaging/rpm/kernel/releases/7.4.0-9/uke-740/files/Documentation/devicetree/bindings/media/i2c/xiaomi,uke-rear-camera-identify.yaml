@@ -1,0 +1,166 @@
+# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/xiaomi,uke-rear-camera-identify.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Xiaomi Uke fitted OV13B10 rear camera
+
+maintainers:
+  - Uke Linux Maintainers <75160848+MCC45TR@users.noreply.github.com>
+
+description:
+  Fitted rear sensor on the second master of CCI0. The identity interface
+  provides bounded chip identification. The capture interface uses the same
+  power resources and connects the sensor to the fitted CSI receiver.
+
+properties:
+  compatible:
+    enum:
+      - xiaomi,uke-rear-camera-identify
+      - xiaomi,uke-ov13b10
+
+  reg:
+    const: 0x10
+
+  clocks:
+    maxItems: 1
+
+  clock-names:
+    const: xclk
+
+  reset-gpios:
+    maxItems: 1
+
+  bob-supply:
+    description: 3.296 V parent camera supply.
+
+  custom-supply:
+    description: 1.256 V supplemental camera supply.
+
+  vana-supply:
+    description: 2.8 V switched analog rail.
+
+  vdig-supply:
+    description: 1.2 V digital core rail.
+
+  vio-supply:
+    description: 1.8 V I/O rail.
+
+  pinctrl-names:
+    items:
+      - const: sensor-active
+      - const: sensor-parked
+
+  pinctrl-0: true
+  pinctrl-1: true
+
+  camera-clock-domain:
+    type: object
+    additionalProperties: false
+    properties:
+      power-domains:
+        maxItems: 1
+    required:
+      - power-domains
+
+  orientation:
+    const: 1
+
+  rotation:
+    enum: [90, 180]
+
+  flash-leds:
+    maxItems: 1
+
+  lens-focus:
+    maxItems: 1
+
+  nvmem-layout:
+    $ref: /schemas/nvmem/layouts/nvmem-layout.yaml
+
+  nvmem-cells:
+    items:
+      - description: Fitted white-balance calibration record.
+      - description: Fitted lens-shading calibration record.
+      - description: Fitted phase-detect calibration record.
+
+  nvmem-cell-names:
+    items:
+      - const: white-balance
+      - const: lens-shading
+      - const: phase-detect
+
+  port:
+    $ref: /schemas/graph.yaml#/$defs/port-base
+    unevaluatedProperties: false
+
+    properties:
+      endpoint:
+        $ref: /schemas/media/video-interfaces.yaml#
+        unevaluatedProperties: false
+
+        properties:
+          bus-type:
+            const: 4
+
+          data-lanes:
+            items:
+              - const: 0
+              - const: 1
+              - const: 2
+              - const: 3
+
+          link-frequencies:
+            minItems: 1
+            items:
+              - const: 560000000
+              - const: 281600000
+
+        required:
+          - bus-type
+          - data-lanes
+          - link-frequencies
+          - remote-endpoint
+
+    required:
+      - endpoint
+
+dependencies:
+  nvmem-cells: [nvmem-cell-names, nvmem-layout]
+  nvmem-cell-names: [nvmem-cells]
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: xiaomi,uke-ov13b10
+    then:
+      required:
+        - orientation
+        - rotation
+        - port
+    else:
+      properties:
+        orientation: false
+        rotation: false
+        port: false
+
+required:
+  - compatible
+  - reg
+  - clocks
+  - clock-names
+  - reset-gpios
+  - bob-supply
+  - custom-supply
+  - vana-supply
+  - vdig-supply
+  - vio-supply
+  - pinctrl-names
+  - pinctrl-0
+  - pinctrl-1
+  - camera-clock-domain
+
+additionalProperties: false
+...

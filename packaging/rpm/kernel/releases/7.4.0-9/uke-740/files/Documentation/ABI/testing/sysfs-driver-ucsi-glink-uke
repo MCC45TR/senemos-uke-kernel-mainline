@@ -1,0 +1,37 @@
+What:           /sys/bus/auxiliary/devices/pmic_glink.ucsi.*/uke_transport_state
+Date:           October 2026
+KernelVersion:  7.2.11
+Contact:        Senemos Maintainers <75160848+MCC45TR@users.noreply.github.com>
+Description:
+                Read-only, versioned, space-separated key=value transport cache.
+                Reading sends no GLINK request and changes no PPM, Type-C role,
+                power or PHY state. All timestamps are nanoseconds on the local
+                CLOCK_BOOTTIME timeline. Zero timestamps mean no recorded event.
+
+                version: cache format, currently 1.
+                instance_boottime_ns: local driver-instance creation time.
+                observed_boottime_ns: time of this cached read.
+                service_generation: local count of GLINK service transitions.
+                online: GLINK service availability, not connector presence.
+                stopping: driver teardown has begun.
+                quarantined: existing transport quarantine is latched.
+                pending_opcode: outstanding transport opcode, or zero.
+                request_opcode: most recent attempted transport opcode.
+                request_generation: service generation at that attempt.
+                request_boottime_ns: local request-attempt time.
+                completed_boottime_ns: local completion or refusal time.
+                result_errno: most recent attempt's local result; -EINPROGRESS
+                        while its result is outstanding. Zero alone is not a
+                        result without a nonzero completion timestamp.
+                reply_boottime_ns: arrival time of a matching reply, including
+                        a malformed matching frame rejected by the decoder.
+                firmware_error_known: whether that reply has a decoded status.
+                firmware_error: raw status; ignore when firmware_error_known=0.
+                notification_boottime_ns: last accepted UCSI notification time.
+
+                These are local transport observations, not firmware sample
+                timestamps, transaction IDs, fresh connector/PD contract state,
+                electrical measurements, DP link training or display acceptance.
+                A service-generation change invalidates assumptions about an
+                older request result. The existing quarantine policy is unchanged.
+Users:          Uke Control private USB/DisplayPort diagnostics

@@ -1,0 +1,14 @@
+What:           /sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_charge_night_mode
+Date:           December 2026
+Contact:        linux-pm@vger.kernel.org
+Description:
+                Root-only OEM night charging selector on Xiaomi POCO Pad X1.
+                A Boolean write requests the firmware's night policy. Use
+                uke_oem_night_charging_raw to read the current setting.
+
+                The device must have a healthy, authenticated battery.
+                A completed request verifies the Boolean setting and the
+                same saved charge-range settings on the original firmware
+                instance and power source. An uncertain write prevents
+                retries on the same driver instance. The firmware
+                determines the resulting charge behavior.

@@ -4,7 +4,7 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
-[[ $# == 2 || ( $# == 3 && $3 =~ ^7[.]3[.][89]-[1-9][0-9]*-unstable$ ) ]]
+[[ $# == 2 || ( $# == 3 && $3 =~ ^7[.]4[.]0-[1-9][0-9]*-unstable$ ) ]]
 release=${3:-7.3.8-38-unstable}
 baseline=1
 if (( $#==3 )); then baseline=0; fi

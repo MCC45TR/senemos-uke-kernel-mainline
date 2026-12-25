@@ -41,7 +41,7 @@ prepare_kernel() {
     export KRUSTFLAGS=-Dwarnings HOSTRUSTFLAGS=-Dwarnings
     export KBUILD_BUILD_USER=senemos KBUILD_BUILD_HOST=pc KBUILD_BUILD_VERSION=1
     export CCACHE_DISABLE=1
-    [[ $(make -s --no-print-directory -C "$src" kernelversion) == 7.3.9 ]] || die 'Expected Linux 7.3.9'
+    [[ $(make -s --no-print-directory -C "$src" kernelversion) == 7.4.0 ]] || die 'Expected Linux 7.4.0'
 }
 if [[ $mode == build || $mode == --image-only ]]; then prepare_kernel "$1" "$2"; fi
 tag=senemos-private-arm64-v1
@@ -78,7 +78,7 @@ if [[ -d latest ]]; then check_owned latest/rpms; fi
 # Keep one counter per Linux base, independent of the COPR allocator.
 # The published pair is authoritative if interrupted between the atomic
 # directory exchange and writing the small persistent counter.
-version=7.3.9
+version=7.4.0
 counter=last-rpm-$version
 last=0
 for record in "$counter" latest/rpms/REVISION; do
@@ -87,7 +87,7 @@ for record in "$counter" latest/rpms/REVISION; do
         [[ -f latest/kernel.release && ! -L latest/kernel.release && -O latest/kernel.release ]] ||
             die "Missing or unsafe development ABI"
         previous_abi=$(<latest/kernel.release)
-        [[ $previous_abi =~ ^7[.]3[.][0-9]+-uke-local$ ]] || die "Unexpected development ABI"
+        [[ $previous_abi =~ ^7[.]4[.]0-uke-local$ ]] || die "Unexpected development ABI"
         [[ $previous_abi == "$version-uke-local" ]] || continue
     fi
     if [[ -e $record || -L $record ]]; then
@@ -206,11 +206,11 @@ for flag in ARM64 ARCH_QCOM MODULES MODULE_SIG_FORCE MODULE_SIG_ALL RUST; do
 done
 "${build[@]}" rustavailable
 release=$("${build[@]}" kernelrelease)
-[[ $release == 7.3.9-uke-local ]] || die "Unexpected ABI $release"
+[[ $release == 7.4.0-uke-local ]] || die "Unexpected ABI $release"
 printf 'Building %s with %s jobs from %s\n' "$release" "$jobs" "$src"
 started=$SECONDS
 printf 'UKE_BUILD_STAGE prepare elapsed_s=%d\n' "$started"
-setsid "${build[@]}" Image modules qcom/sm7675-xiaomi-uke.dtb &
+setsid "${build[@]}" -k Image modules qcom/sm7675-xiaomi-uke.dtb &
 child=$!
 while kill -0 "$child" 2>/dev/null; do
     (( $(free_kib) > 24*1024*1024 )) || die 'Disk reserve reached'

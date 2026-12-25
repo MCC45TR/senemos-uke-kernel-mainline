@@ -5,7 +5,7 @@
 set -Eeuo pipefail
 umask 077
 export LC_ALL=C
-[[ $# == 2 && $2 =~ ^7[.]3[.][89]-[1-9][0-9]*-unstable$ && $EUID != 0 ]]
+[[ $# == 2 && $2 =~ ^7[.]4[.]0-[1-9][0-9]*-unstable$ && $EUID != 0 ]]
 bash "$(dirname "$(realpath -e "$0")")/pc-prerequisites.sh" --verify-production
 review=$(realpath -e "$1")
 release=$2

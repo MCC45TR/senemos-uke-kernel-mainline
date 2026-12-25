@@ -1,0 +1,13 @@
+What:		/sys/bus/platform/devices/.../uke_dp_fec_counters
+Date:		November 2026
+Description:
+		Read-only diagnostic for the SM7675 DisplayPort controller.
+		Each read samples corrected FEC blocks and bits on the active
+		lanes of a compressed SST link. The driver restores the sink's
+		FEC selector before returning.
+
+		Each line reports lane=<n> corrected_blocks=<n> corrected_bits=<n>.
+		A counter value of -1 indicates that the sink does not support the
+		counter or did not provide a valid sample. The device returns
+		ENODATA if there is no active compressed SST stream and
+		EOPNOTSUPP if the sink advertises neither counter.

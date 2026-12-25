@@ -1,0 +1,155 @@
+Subject: [PATCH] initramfs: select the verified Uke A/B recovery ramdisk
+
+Keep the forced embedded root for normal boot. Qualcomm can put an
+archive of legacy LZ4 blocks before the dedicated Recovery
+archive. Follow their bounded lengths, validate the exact compressed
+Recovery bytes and unpack only that signed build's root. The initial link
+has a zero length and never selects an external archive.
+
+---
+ include/linux/initrd.h  |  1 +
+ init/initramfs.c        | 84 ++++++++++++++++++++++++++++++++++++++++++++++++-
+ init/main.c             |  4 +++
+ init/uke-recovery-pin.h |  4 +++
+ 4 files changed, 92 insertions(+), 1 deletion(-)
+
+diff --git a/include/linux/initrd.h b/include/linux/initrd.h
+index 3086a46..406ce1a 100644
+--- a/include/linux/initrd.h
++++ b/include/linux/initrd.h
+@@ -21,6 +21,7 @@ extern void free_initrd_mem(unsigned long, unsigned long);
+ extern unsigned long initrd_mem_end;
+ extern void __init reserve_initrd_mem(void);
+ extern void wait_for_initramfs(void);
++extern bool uke_recovery_selected;
+ #else
+ static inline void __init reserve_initrd_mem(void) {}
+ static inline void wait_for_initramfs(void) {}
+diff --git a/init/initramfs.c b/init/initramfs.c
+index 11030cc..b6a54bc 100644
+--- a/init/initramfs.c
++++ b/init/initramfs.c
+@@ -1,4 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0
++#include <crypto/sha2.h>
++#include <linux/unaligned.h>
+ #include <linux/async.h>
+ #include <linux/delay.h>
+ #include <linux/dirent.h>
+@@ -719,10 +721,90 @@ static void __init populate_initrd_image(char *err)
+ }
+ #endif /* CONFIG_BLK_DEV_RAM */
+ 
++/*
++ * A/B recovery may be preceded by a legacy vendor ramdisk. Other vendor
++ * and generic archives are never unpacked.
++ * The final Image link pins the exact compressed bytes for this kernel.
++ */
++#include "uke-recovery-pin.h"
++
++bool __initdata uke_recovery_selected;
++
++/* One inspectable record binds the length to the digest used below. */
++static const struct {
++	char magic[16];
++	__le32 length;
++	u8 digest[SHA256_DIGEST_SIZE];
++} __packed uke_recovery_pair __initconst __used __retain = {
++	.magic = "UKE-RECOVERY-V1",
++	.length = cpu_to_le32(UKE_RECOVERY_BYTES),
++	.digest = UKE_RECOVERY_SHA256,
++};
++
++static_assert(UKE_RECOVERY_BYTES == 0 || UKE_RECOVERY_BYTES >= 4);
++static_assert(UKE_RECOVERY_BYTES <= 100U * 1024 * 1024 - 4096);
++
++/* Qualcomm can insert one or more legacy LZ4 ramdisks ahead of Recovery.
++ * Follow only complete block boundaries. Never decompress the prefix or
++ * suffix, and never use their lengths as the trusted Recovery length.
++ */
++static char *__init uke_recovery_start(void)
++{
++	const u8 *p = (const u8 *)initrd_start;
++	unsigned long left;
++	unsigned int blocks = 0;
++	u8 digest[SHA256_DIGEST_SIZE];
++
++	if (!IS_ENABLED(CONFIG_INITRAMFS_FORCE) || !UKE_RECOVERY_BYTES ||
++	    !p || initrd_end <= initrd_start)
++		return NULL;
++
++	left = initrd_end - initrd_start;
++	while (left >= 4 && get_unaligned_le32(p) == 0x184c2102) {
++		p += 4;
++		left -= 4;
++		do {
++			u32 len;
++
++			if (left < 4 || ++blocks > 64)
++				return NULL;
++			len = get_unaligned_le32(p);
++			if (!len || len > 9 * 1024 * 1024 || len > left - 4)
++				return NULL;
++			p += 4 + len;
++			left -= 4 + len;
++		} while (left >= 4 && get_unaligned_le32(p) != 0x184c2102 &&
++			 get_unaligned_le32(p) != 0xfd2fb528);
++	}
++
++	if (left < UKE_RECOVERY_BYTES || left < 4 ||
++	    get_unaligned_le32(p) != 0xfd2fb528)
++		return NULL;
++
++	sha256(p, UKE_RECOVERY_BYTES, digest);
++	if (memcmp(digest, uke_recovery_pair.digest, sizeof(digest)))
++		return NULL;
++
++	pr_info("Uke: matched recovery after %u legacy blocks\n", blocks);
++	return (char *)p;
++}
++
+ static void __init unpack_initramfs(async_cookie_t cookie)
+ {
++	char *recovery = uke_recovery_start();
++	char *err;
++
++	if (recovery) {
++		err = unpack_to_rootfs(recovery, UKE_RECOVERY_BYTES);
++		if (err)
++			panic_show_mem("Uke recovery unpack failed: %s", err);
++		uke_recovery_selected = true;
++		pr_info("Uke: verified recovery ramdisk, skipping embedded root\n");
++		return;
++	}
++
+ 	/* Load the built in initramfs */
+-	char *err = unpack_to_rootfs(__initramfs_start, __initramfs_size);
++	err = unpack_to_rootfs(__initramfs_start, __initramfs_size);
+ 	if (err)
+ 		panic_show_mem("%s", err); /* Failed to decompress INTERNAL initramfs */
+ 
+diff --git a/init/main.c b/init/main.c
+index 7a55236..9030a00 100644
+--- a/init/main.c
++++ b/init/main.c
+@@ -1834,6 +1834,10 @@ static noinline void __init kernel_init_freeable(void)
+ 	kunit_run_all_tests();
+ 
+ 	wait_for_initramfs();
++#ifdef CONFIG_BLK_DEV_INITRD
++	if (uke_recovery_selected)
++		ramdisk_execute_command = "/init";
++#endif
+ 	console_on_rootfs();
+ 
+ 	/*
+diff --git a/init/uke-recovery-pin.h b/init/uke-recovery-pin.h
+new file mode 100644
+index 0000000..da17768
+--- /dev/null
++++ b/init/uke-recovery-pin.h
+@@ -0,0 +1,4 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* First pass, before the signed module set is available. */
++#define UKE_RECOVERY_BYTES 0U
++#define UKE_RECOVERY_SHA256 { 0 }

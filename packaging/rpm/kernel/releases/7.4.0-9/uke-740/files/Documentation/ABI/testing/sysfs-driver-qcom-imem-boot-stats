@@ -1,0 +1,26 @@
+What:		/sys/bus/platform/devices/.../boot_stats/clock_frequency_hz
+Date:		November 2026
+Contact:	Senemos Maintainers <75160848+MCC45TR@users.noreply.github.com>
+Description:
+		Read-only frequency of the MPM sleep counter in Hz. The
+		driver takes a snapshot of the IMEM timing record at probe.
+
+What:		/sys/bus/platform/devices/.../boot_stats/bootloader_start_ticks
+What:		/sys/bus/platform/devices/.../boot_stats/bootloader_end_ticks
+What:		/sys/bus/platform/devices/.../boot_stats/bootloader_duration_us
+Date:		November 2026
+Contact:	Senemos Maintainers <75160848+MCC45TR@users.noreply.github.com>
+Description:
+		Read-only bootloader start and end counter values in MPM ticks,
+		and their difference in microseconds. These files require an
+		ordered bootloader interval. Wrapped records are unavailable.
+
+What:		/sys/bus/platform/devices/.../boot_stats/kernel_load_start_ticks
+What:		/sys/bus/platform/devices/.../boot_stats/kernel_load_end_ticks
+What:		/sys/bus/platform/devices/.../boot_stats/kernel_load_duration_us
+Date:		November 2026
+Contact:	Senemos Maintainers <75160848+MCC45TR@users.noreply.github.com>
+Description:
+		Read-only kernel load start and end counter values in MPM ticks,
+		and their difference in microseconds. Reads return ENODATA if the
+		firmware supplied no ordered interval within the bootloader phase.

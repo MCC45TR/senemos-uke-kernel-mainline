@@ -1,0 +1,7 @@
+a3b8a3c6e1ba3fbaac352818e8498630f69d421500b7b6680776e5fd41db43a3  sound/soc/qcom/qdsp6/audioreach.c
+605cf31e552f85cb2b33f2e7aae88055a8f47142b6b9e6947eeef4a7b56c5fbe  sound/soc/qcom/qdsp6/audioreach.h
+2c6729708af28a08ffce002d66addd1612a96451295dff757966ddfab929e0d9  sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+f53aecd103c4826fd7240b2f4111f1edbbaf6f44bb81a17d948e1aed01805187  sound/soc/qcom/qdsp6/q6apm.c
+3eff6154cf63e341adcd6865f3768e5f1d94fc216d4ef907234c28d023f60ddc  sound/soc/qcom/qdsp6/q6dsp-lpass-ports.h
+7911c1c6f5c1b61df204e5a332c9cf5b2f8854c7879c1bbba5582025c8eea6cc  sound/soc/qcom/qdsp6/q6usb.c
+fe47732cbb56b52b69b6888ddf496c858876f6ee91b6e1124ea80c9aaf49e38e  sound/soc/qcom/qdsp6/topology.c

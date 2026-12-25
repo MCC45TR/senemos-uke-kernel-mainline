@@ -1,0 +1,20 @@
+What:           /sys/bus/iio/devices/iio:deviceX/timestamp_at_acquisition
+Date:           December 2026
+Contact:        Uke Linux maintainers
+Description:
+
+                Selects the time used for the buffered timestamp of the
+                Uke SSC gyroscope. The default value 0 uses the IIO clock
+                at sample delivery. Value 1 converts the firmware's 19.2
+                MHz acquisition counter to nanoseconds on CLOCK_BOOTTIME.
+
+                Change the setting with the buffer disabled. Select
+                boottime through current_timestamp_clock before enabling
+                the buffer with the value 1. The existing scan layout
+                remains the same in both modes.
+
+                In acquisition mode, the driver skips a scan when it
+                cannot validate its timestamp. Consumers should handle
+                gaps and re-establish their sample history after reopening
+                the buffer. A sample gap does not imply a change of clock
+                or timestamp source.

@@ -1,0 +1,15 @@
+--- a/senemos-uke-linux-kernel-mainline-dev.spec
++++ b/senemos-uke-linux-kernel-mainline-dev.spec
+@@ -4275,4 +4275,5 @@
+ bash native-profile/packaging/native/prepare-surround-full733.sh.publication "$PWD" %{_uke_out} install '%{buildroot}'
+ bash native-profile/packaging/native/prepare-pcm-surround-full733.sh "$PWD" %{_uke_out} install '%{buildroot}'
++bash native-generated/layer/algorithms/install-dp.sh '%{buildroot}' '%{uke_audio_driver}'
+ printf '%%s  %%s\n' 'e41e87ec9c43854d524ad279aebce592c9ae519c16792af6a7641a17726689c4' "%{SOURCE630}" | sha256sum --check --strict
+ speaker_policy=%{buildroot}%{_datadir}/wireplumber/wireplumber.conf.d/96-uke-speaker-direct-%{krel}.conf
+@@ -4530,4 +4531,6 @@
+ /usr/share/alsa/ucm2/Qualcomm/%{uke_audio_driver}/
+ /usr/share/alsa/ucm2/conf.d/%{uke_audio_driver}/
++/usr/share/alsa/ucm2/Qualcomm/uke7_3_9-65u/
++/usr/share/alsa/ucm2/conf.d/uke7_3_9-65u/
+ /usr/share/wireplumber/wireplumber.conf.d/75-uke-thp-not-camera.conf
+ %{_datadir}/wireplumber/wireplumber.conf.d/76-uke-camera-names.conf

@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/interconnect/qcom,cliffs-rpmh.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Qualcomm Cliffs RPMh interconnects
+
+maintainers:
+  - Uke Linux contributors <75160848+MCC45TR@users.noreply.github.com>
+
+description: |
+  Cliffs Network-on-Chip providers retain the Uke USB, UFS, display, LPASS
+  and compute DSP paths with the OEM endpoint and BCM identities.
+
+properties:
+  compatible:
+    enum:
+      - qcom,cliffs-mmss_noc
+      - qcom,cliffs-aggre1_noc
+      - qcom,cliffs-aggre2_noc
+      - qcom,cliffs-clk_virt
+      - qcom,cliffs-cnoc_cfg
+      - qcom,cliffs-cnoc_main
+      - qcom,cliffs-gem_noc
+      - qcom,cliffs-lpass_ag_noc
+      - qcom,cliffs-lpass_lpiaon_noc
+      - qcom,cliffs-lpass_lpicx_noc
+      - qcom,cliffs-mc_virt
+      - qcom,cliffs-nsp_noc
+      - qcom,cliffs-system_noc
+
+required:
+  - compatible
+
+allOf:
+  - $ref: qcom,rpmh-common.yaml#
+
+unevaluatedProperties: false
+
+...

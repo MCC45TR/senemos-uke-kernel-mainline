@@ -1,0 +1,96 @@
+--- a/init/main.c
++++ b/init/main.c
+@@ -447,10 +447,9 @@
+ 
+ #ifdef CONFIG_QCOM_UKE_ABL_DT
+ /*
+- * ABL can leave NUL padding between the board data and the appended
+- * Android boot records. Accept only a single alignment gap at a line
+- * boundary followed by plain AVB metadata. Never expose a hidden kernel
+- * or init option, an override, or a second SKU. XBC parses the whole copy.
++ * Keep the original length, checksum check and XBC validation. ABL may
++ * terminate a scalar instead of writing LF. Count that terminator separately
++ * from alignment padding only at an exact keymaster / AVB boundary.
+  */
+ static char * __init uke_bootconfig_copy(const char *data, size_t size)
+ {
+@@ -463,9 +462,11 @@
+ 	};
+ 	static const char last_key[] __initconst = "\nandroidboot.keymaster=";
+ 	const char *gap, *tail, *p, *end = data + size;
++	const char *reason;
+ 	unsigned int seen = 0;
++	size_t i, next = 2;
++	bool keymaster, extended;
+ 	char *copy;
+-	size_t i;
+ 
+ 	gap = memchr(data, '\0', size);
+ 	if (!gap || gap == data || !of_machine_is_compatible("xiaomi,uke") ||
+@@ -475,14 +476,20 @@
+ 	tail = gap;
+ 	while (tail < end && !*tail)
+ 		tail++;
+-	if (tail == end || tail - gap > BOOTCONFIG_ALIGN_MASK)
++	if (tail == end)
+ 		return NULL;
+ 
+-	/* ABL may terminate the last scalar with NUL instead of LF. */
+-	if (gap[-1] != '\n' && *tail != '\n' &&
+-	    (gap - data < sizeof(last_key) || !isdigit(gap[-1]) ||
+-	     memcmp(gap - sizeof(last_key), last_key, sizeof(last_key) - 1)))
+-		return NULL;
++	p = gap;
++	keymaster = gap - data >= sizeof(last_key) && isdigit(gap[-1]) &&
++		    !memcmp(gap - sizeof(last_key), last_key, sizeof(last_key) - 1);
++	extended = tail - gap > BOOTCONFIG_ALIGN_MASK;
++	reason = "padding";
++	if (extended && (!keymaster || tail - gap != BOOTCONFIG_ALIGN))
++		goto reject;
++
++	reason = "boundary";
++	if (gap[-1] != '\n' && *tail != '\n' && !keymaster)
++		goto reject;
+ 
+ 	while (end > tail && !end[-1])
+ 		end--;
+@@ -500,17 +507,22 @@
+ 				break;
+ 			}
+ 		}
++		reason = "record";
+ 		if (i == ARRAY_SIZE(keys) || (seen & (1U << i)) || !isalnum(*p))
+-			return NULL;
++			goto reject;
++		if (extended && i != next++)
++			goto reject;
+ 		seen |= 1U << i;
++		reason = "scalar";
+ 		while (p < end && *p != '\r' && *p != '\n') {
+ 			if (!isalnum(*p) && (!*p || !strchr("._-/:", *p)))
+-				return NULL;
++				goto reject;
+ 			p++;
+ 		}
+ 	}
+-	if (!seen)
+-		return NULL;
++	reason = "incomplete";
++	if (!seen || (extended && next != ARRAY_SIZE(keys)))
++		goto reject;
+ 
+ 	copy = memblock_alloc(size, SMP_CACHE_BYTES);
+ 	if (copy) {
+@@ -518,6 +530,12 @@
+ 		memset(copy + (gap - data), '\n', tail - gap);
+ 	}
+ 	return copy;
++
++reject:
++	/* Never print Android boot arguments, identifiers or their values. */
++	pr_info("Uke: bootconfig %s rejected at %td (gap %td+%td, size %zu)\n",
++		reason, p - data, gap - data, tail - gap, size);
++	return NULL;
+ }
+ #endif
+ 

@@ -1,0 +1,271 @@
+--- a/uke-audioreach-compressed-map-738/uke-audioreach-compressed-map-738/check-layout.sh
++++ b/uke-audioreach-compressed-map-738/uke-audioreach-compressed-map-738/check-layout.sh
+@@ -3,6 +3,7 @@
+ kernel=$(realpath -e "$1")
+ layer=$(realpath -e "$2")
+ fixture=$(mktemp -d)
++sed -n '/^static bool uke_compr_valid(/,/^}/p' "$kernel/sound/soc/qcom/qdsp6/q6apm-dai.c" >"$fixture/codec.inc"
+ trap 'find "$fixture" -depth -delete' EXIT
+ awk '
+     /^static int q6apm_dai_compr_set_params\(/ {copy=1}
+--- a/uke-audioreach-compressed-map-738/uke-audioreach-compressed-map-738/check.c
++++ b/uke-audioreach-compressed-map-738/uke-audioreach-compressed-map-738/check.c
+@@ -14,7 +14,9 @@
+ 
+ struct audioreach_graph_info { unsigned int mem_map_handle; };
+ struct q6apm_graph { unsigned int id; struct audioreach_graph_info *info; };
+-struct snd_codec { unsigned int id, sample_rate; };
++#include <sound/compress_params.h>
++#define of_machine_is_compatible(s) (!strcmp((s), "xiaomi,uke"))
++#include "codec.inc"
+ struct snd_compr_params { struct snd_codec codec; };
+ struct snd_compr_runtime {
+ 	unsigned int fragments, fragment_size;
+--- a/uke-audioreach-compressed-stereo-738/uke-audioreach-compressed-stereo-738/check-layout.sh
++++ b/uke-audioreach-compressed-stereo-738/uke-audioreach-compressed-stereo-738/check-layout.sh
+@@ -21,7 +21,7 @@
+     "$core/q6apm.h" > "$fixture/actual-q6apm-channel-ids.h"
+ test -s "$fixture/actual-q6apm-channel-ids.h"
+ ulimit -c 0
+-for compiler in gcc clang; do
++for compiler in gcc "${UKE_SECOND_CC:-clang}"; do
+     for test in speaker-surround-stream speaker-surround-lpass speaker-quad-wire; do
+         "$compiler" -std=gnu11 -O1 -g -UNDEBUG -Wall -Wextra -Werror \
+             -fsanitize=undefined -fno-sanitize-recover=all -pthread \
+--- a/uke-audioreach-compressed-stereo-738/uke-audioreach-compressed-stereo-738/tests/speaker-surround-lpass.c
++++ b/uke-audioreach-compressed-stereo-738/uke-audioreach-compressed-stereo-738/tests/speaker-surround-lpass.c
+@@ -26,6 +26,8 @@
+ struct q6apm_graph { unsigned int id;bool admitted;struct audioreach_graph_info *info; };
+ struct audioreach_module_config { unsigned int num_channels,sample_rate,bit_width;int direction;u8 channel_map[32]; };
+ struct q6apm_lpass_dai_data {
++    bool uke_quad_custom;
++    struct { int stop_error; } priv[128];
+ 	struct mutex uke_quad_lock;
+ 	unsigned int uke_quad_turn;
+ 	unsigned int uke_quad_inputs;
+@@ -69,11 +71,12 @@
+ 	return sends==fail_send || sends==fail_restore ? -EIO:0;
+ }
+ static int q6apm_lpass_dai_prepare(struct snd_pcm_substream *s,struct snd_soc_dai *dai) {
+-	(void)s;require_locked(dai);prepares++;return 0;
++    (void)s;require_locked(dai);prepares++;
++    ((struct q6apm_lpass_dai_data *)dai->dev)->graph[dai->id]=available_graph;return 0;
+ }
+ static int q6apm_lpass_dai_startup(struct snd_pcm_substream *s,struct snd_soc_dai *dai) {
+ 	(void)s;require_locked(dai);starts++;
+-	((struct q6apm_lpass_dai_data *)dai->dev)->graph[dai->id]=available_graph;return 0;
++    return 0;
+ }
+ static void q6i2s_lpass_dai_shutdown(struct snd_pcm_substream *s,struct snd_soc_dai *dai) {
+ 	(void)s;require_locked(dai);closes++;
+@@ -100,6 +103,10 @@
+     stereo_sends++;
+     return audioreach_uke_quad_matrix(graph, module, map);
+ }
++#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
++#define SNDRV_PCM_TRIGGER_START 1
++#define SNDRV_PCM_TRIGGER_PAUSE_RELEASE 3
++#define SNDRV_PCM_TRIGGER_RESUME 5
+ #include "actual-lpass.h"
+ 
+ static void *live_route(void *p) {
+@@ -143,6 +150,8 @@
+ 	}
+ 	assert(prepares==4 && starts==4 && hw_params==4 && triggers==4 && closes==4);
+ 	assert(!uke_quad_startup(NULL,&dai));
++    assert(uke_quad_trigger(NULL, SNDRV_PCM_TRIGGER_START, &dai) == -EPIPE);
++    assert(!uke_quad_prepare(NULL, &dai));
+ 	for(unsigned int from=0;from<4;from++)for(unsigned int to=0;to<4;to++) {
+ 		assert(uke_quad_set_map(&dai,0,NULL,4,uke_quad_sources[from])>=0);
+ 		assert(uke_quad_set_map(&dai,0,NULL,4,uke_quad_sources[to])>=0);
+@@ -167,6 +176,8 @@
+ 	/* Stop is requested while the actual live callback is inside a DSP send.
+ 	 * Its graph remains owned until that command finishes; no timer/poll loop. */
+ 	assert(!uke_quad_startup(NULL,&dai));
++    assert(uke_quad_trigger(NULL, SNDRV_PCM_TRIGGER_START, &dai) == -EPIPE);
++    assert(!uke_quad_prepare(NULL, &dai));
+ 	assert(uke_quad_set_map(&dai,0,NULL,4,uke_quad_sources[0])>=0);
+ 	unsigned int before_close=closes,before_send=sends;
+ 	pthread_t router,closer;block_send=true;
+@@ -220,6 +231,7 @@
+     }
+     fe_error=-EBUSY;unsigned int old_prepares=prepares;
+     assert(!uke_quad_startup(NULL,&dai));
++    assert(uke_quad_trigger(NULL, SNDRV_PCM_TRIGGER_START, &dai) == -EPIPE);
+     assert(uke_quad_prepare(NULL,&dai)==-EBUSY&&prepares==old_prepares);cases++;
+     fe_error=0;fe_channels=8;fail_send=sends+1;unsigned int old_closes=closes,old_faults=faults;
+     assert(uke_quad_prepare(NULL,&dai)==-EIO&&closes==old_closes+1&&faults==old_faults+1&&!data.graph[40]);cases++;
+--- a/uke-camss-port-lifetime-737/stream-lifetime.c
++++ b/uke-camss-port-lifetime-737/stream-lifetime.c
+@@ -67,6 +67,7 @@
+ 	void (*flush_buffers)(struct camss_video *, int);
+ };
+ struct camss_video {
++    bool uke_camera_led_active;
+ 	struct camss *camss;
+ 	struct video_device vdev;
+ 	const struct queue_ops *ops;
+@@ -174,6 +175,12 @@
+ }
+ 
+ #include "csid.inc"
++#define DEFINE_MUTEX(name) bool name
++#define of_machine_is_compatible(s) (!strcmp((s), "xiaomi,uke"))
++#define symbol_get(fn) (fn)
++#define symbol_put(fn) ((void)0)
++static int indicator;
++static int uke_rgb_front_camera_active(bool on) { assert(on != indicator); indicator = on; return 0; }
+ #include "video.inc"
+ 
+ static void flush(struct camss_video *video, int state) { video->flushed = state; }
+@@ -268,6 +275,7 @@
+ 	video_stop_streaming(&r);
+ 	expect("xchs");
+ 	assert(!csid.active_ports && raw.flushed == VB2_BUF_STATE_ERROR);
++    assert(!indicator && !uke_camera_led_users && !uke_camera_led_lock);
+ 	puts("CAMSS route lifetime: both orders, duplicate, sibling failure, last stop and legacy behavior passed");
+ 	return 0;
+ }
+--- a/uke-camss-vfe-line-map-737/check-line-map.sh
++++ b/uke-camss-vfe-line-map-737/check-line-map.sh
+@@ -9,7 +9,7 @@
+ trap 'rm -r -- "$work"' EXIT
+ source=$tree/drivers/media/platform/qcom/camss/camss-vfe.c
+ grep -Fxq $'\tvfe->wm_output_map[line->id] = line->id;' "$source"
+-sed -n '/^int vfe_release_wm(/,/^}/p; /^int vfe_put_output(/,/^}/p' \
++sed -n '/^int vfe_release_wm(/,/^}/p; /^static void vfe_put_output_locked(/,/^}/p; /^int vfe_put_output(/,/^}/p' \
+     "$source" > "$work/put-output.inc"
+ grep -q '^int vfe_put_output(' "$work/put-output.inc"
+ cc -std=gnu17 -Wall -Wextra -Werror -I"$work" "$assets/line-map.c" -o "$work/line-map"
+--- a/uke-camss-vfe-line-map-737/line-map.c
++++ b/uke-camss-vfe-line-map-737/line-map.c
+@@ -29,6 +29,7 @@
+ 	struct { unsigned int bus_client; } wm[2];
+ };
+ struct vfe_line {
++    struct vfe_fitted_wb { int state; } fitted_wb;
+ 	struct vfe_device *vfe;
+ 	unsigned int id;
+ 	unsigned int num_outputs;
+@@ -50,6 +51,7 @@
+ 		*(lock) = 0;			\
+ 	} while (0)
+ 
++#define lockdep_assert_held(lock) assert(*(lock))
+ #include "put-output.inc"
+ 
+ int main(void)
+--- a/uke-dp-hbr3-usb-pcs73543/check-idle-aux.sh
++++ b/uke-dp-hbr3-usb-pcs73543/check-idle-aux.sh
+@@ -4,7 +4,7 @@
+ out=$3
+ compiler=$4
+ mkdir -p "$out"
+-sed -n '/^static bool msm_dp_display_uses_idle_aux(/,/^}/p; /^static int msm_dp_display_restore_idle_aux(/,/^}/p; /^static int msm_dp_hpd_unplug_handle(/,/^}/p; /^void msm_dp_display_unprepare(/,/^}/p' "$source/drivers/gpu/drm/msm/dp/dp_display.c" > "$out/native-idle-aux.inc"
++sed -n '/^static bool msm_dp_display_uses_idle_aux([^;]*$/,/^}/p; /^static int msm_dp_display_restore_idle_aux(/,/^}/p; /^static int msm_dp_hpd_unplug_handle(/,/^}/p; /^void msm_dp_display_unprepare(/,/^}/p' "$source/drivers/gpu/drm/msm/dp/dp_display.c" > "$out/native-idle-aux.inc"
+ sed -n '/^int msm_dp_ctrl_handle_sink_request(/,/^}/p' "$source/drivers/gpu/drm/msm/dp/dp_ctrl.c" >> "$out/native-idle-aux.inc"
+ [[ $(grep -c '^}' "$out/native-idle-aux.inc") == 5 ]]
+ for mode in plain sanitized; do
+--- a/uke-dp-hbr3-usb-pcs73543/test-fallback.c
++++ b/uke-dp-hbr3-usb-pcs73543/test-fallback.c
+@@ -19,11 +19,12 @@
+ #define DP_SDP_VSC 7
+ #define DP_COLORIMETRY_DEFAULT 0
+ #define DP_COLORIMETRY_BT2020_RGB 6
++#define DP_COLORIMETRY_BT2020_YCC 7
+ #define DP_DYNAMIC_RANGE_VESA 0
+ #define DP_DYNAMIC_RANGE_CTA 1
+ #define DP_CONTENT_TYPE_NOT_DEFINED 0
+ 
+-enum drm_colorspace { DRM_MODE_COLORIMETRY_DEFAULT, DRM_MODE_COLORIMETRY_BT2020_RGB, OTHER_COLORSPACE };
++enum drm_colorspace { DRM_MODE_COLORIMETRY_DEFAULT, DRM_MODE_COLORIMETRY_BT2020_RGB, DRM_MODE_COLORIMETRY_BT2020_YCC, OTHER_COLORSPACE };
+ enum dp_pixelformat { DP_PIXELFORMAT_RGB, DP_PIXELFORMAT_YUV444, DP_PIXELFORMAT_YUV422, DP_PIXELFORMAT_YUV420 };
+ struct drm_dp_vsc_sdp {
+     unsigned int sdp_type, revision, length, bpc, dynamic_range, content_type, colorimetry;
+--- a/uke-dp-hbr3-usb-pcs73543/test-idle-aux.c
++++ b/uke-dp-hbr3-usb-pcs73543/test-idle-aux.c
+@@ -24,6 +24,9 @@
+     bool is_edp, mst_active, link_ready;
+ };
+ struct msm_dp_display_private {
++    bool cec_lock, cec_registered, sst_link_unavailable, sst_recovery_work;
++    unsigned int attachment, sst_recovery_attempts;
++    void *cached_edid;
+     struct msm_dp msm_dp_display;
+     struct msm_dp_link *link;
+     struct msm_dp_panel *panel;
+@@ -69,10 +72,22 @@
+ }
+ static void msm_dp_link_psm_config(void *link, void *caps, bool sleep)
+ { assert(link && caps && sleep); step('Z'); }
+-static void msm_dp_ctrl_reinit_phy(void *ctrl) { assert(ctrl); step('T'); }
++static int msm_dp_ctrl_reinit_phy(void *ctrl, bool reset)
++{
++    struct msm_dp_display_private *dp = ctrl;
++    if (!reset) { step('T'); return 0; }
++    if (dp->phy_initialized && msm_dp_ctrl_phy_exit(ctrl)) return exit_error;
++    dp->phy_initialized = false;
++    if (msm_dp_ctrl_phy_init(ctrl)) return init_error;
++    dp->phy_initialized = true;
++    return 0;
++}
+ static void pm_runtime_put_sync(void *dev) { assert(dev); step('R'); }
+-static void drm_edid_connector_update(void *connector, void *edid)
+-{ assert(connector && !edid); step('B'); }
++static void drm_edid_free(void *edid) { (void)edid; step('B'); }
++static void drm_dp_cec_unset_edid(void *aux) { assert(aux); step('U'); }
++static void cancel_delayed_work(bool *work) { *work = false; }
++static void msm_dp_display_set_detached(struct msm_dp_display_private *dp, bool detached)
++{ assert(dp->plugged_lock && detached); }
+ static void drm_dp_set_subconnector_property(void *conn, int status, unsigned int dpcd, unsigned int ports)
+ { assert(conn && status == connector_status_disconnected); (void)dpcd; (void)ports; step('C'); }
+ static void msm_dp_mst_display_set_mgr_state(struct msm_dp *dp, bool active)
+@@ -110,6 +125,11 @@
+     assert(!msm_dp_hpd_unplug_handle(&dp));
+     assert(!strcmp(actions, "DBXCHR"));
+     assert(!dp.plugged && !dp.phy_initialized && !dp.plugged_lock);
++    assert(dp.attachment == 1 && !dp.cached_edid && !dp.cec_lock);
++    dp.sst_link_unavailable = dp.sst_recovery_work = true;
++    dp.sst_recovery_attempts = 2;
++    assert(!msm_dp_hpd_unplug_handle(&dp));
++    assert(dp.attachment == 2 && !dp.sst_link_unavailable && !dp.sst_recovery_work && !dp.sst_recovery_attempts);
+ 
+     reset_actions();
+     dp.plugged = true;
+--- a/uke-dp-hbr3-usb-pcs73543/test-teardown.c
++++ b/uke-dp-hbr3-usb-pcs73543/test-teardown.c
+@@ -90,6 +90,15 @@
+     assert(dev != NULL && !rate);
+     release_rate_count++;
+ }
++static int msm_dp_ctrl_reinit_phy(struct msm_dp_ctrl *dp, bool reset)
++{
++    struct msm_dp_ctrl_private *ctrl = container_of(dp, struct msm_dp_ctrl_private, msm_dp_ctrl);
++    assert(!reset);
++    phy_exit(ctrl->phy);
++    phy_init(ctrl->phy);
++    return 0;
++}
++static void msm_dp_ctrl_mst_fec_disable(struct msm_dp_ctrl_private *ctrl) { assert(ctrl); }
+ #include "native-teardown.inc"
+ 
+ int main(void)
+--- a/uke-iris-qc10c-import-738/check-negotiation.sh
++++ b/uke-iris-qc10c-import-738/check-negotiation.sh
+@@ -35,6 +35,7 @@
+ static const int sm7675_data, other_platform;
+ struct iris_core { const int *iris_platform_data; };
+ struct iris_inst {
++    u32 enc_raw_width, enc_raw_height;
+ 	struct iris_core *core;
+ 	u32 codec;
+ 	int domain;
+@@ -64,7 +65,7 @@
+ awk '
+     /^static const u32 iris_venc_formats_/ {array = 1}
+     /^static bool (iris_venc_.*_supported|check_format)\(/ ||
+-    /^int iris_venc_try_fmt\(/ {function_body = 1}
++    /^int iris_venc_(raw_geometry|try_fmt)\(/ {function_body = 1}
+     array || function_body {print}
+     /^};/ {array = 0}
+     /^}/ {function_body = 0}

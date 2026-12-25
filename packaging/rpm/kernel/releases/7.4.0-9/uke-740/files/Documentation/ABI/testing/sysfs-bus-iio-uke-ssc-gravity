@@ -1,0 +1,23 @@
+What:		/sys/bus/iio/devices/iio:deviceX/timestamp_at_acquisition
+Contact:	linux-iio@vger.kernel.org
+Description:
+		For the Uke SSC gravity and linear acceleration IIO device on
+		ARM64 with the architectural timer and a firmware mount matrix.
+		Defaults to 0. Write 1 while the IIO buffer is disabled to
+		request acquisition timestamps. The buffer requires
+		current_timestamp_clock=boottime in this mode.
+
+		The gravity and linear acceleration values come from the same
+		firmware event. The buffer timestamps that event from the
+		shared 19.2 MHz counter. A scan is skipped if its acquisition
+		time cannot be established or does not advance. Write 0
+		while the buffer is disabled to restore ordinary timestamping.
+
+What:		/sys/bus/iio/devices/iio:deviceX/in_gravity_mount_matrix
+What:		/sys/bus/iio/devices/iio:deviceX/in_accel_mount_matrix
+Contact:	linux-iio@vger.kernel.org
+Description:
+		The rotation from firmware coordinates to the native tablet
+		panel axes. Both channel types in this device use the same
+		matrix from the gravity firmware node. Raw values stay in
+		firmware coordinates for direct and buffered reads.

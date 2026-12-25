@@ -1,0 +1,33 @@
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_mifc_session
+Date:		December 2026
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Root-readable POCO Pad X1 charger authentication observation.
+		A read issues fixed, serialized firmware GETs and returns one line
+		of unsigned decimal fields:
+
+		  version instance_ns generation firmware_generation
+		  source_generation receipt_ns usb_online xm_real_type
+		  pd_pdo2 pd_current_state uvdm_state adapter_svid adapter_id
+		  verify_process_cache firmware_pd_verified
+
+		Version is 1. The order shown is the order on the line.
+		The instance and receipt timestamps use CLOCK_BOOTTIME in
+		nanoseconds. The generations identify the driver's lifecycle
+		and the observed firmware and USB source when the sample was
+		accepted. Use the USB online field before interpreting charger
+		type. The OEM PD types are 6 through 8. The firmware sink-ready
+		state is 32. Adapter identity is queried after a nonzero pdo2
+		and UVDM state in sink-ready state. The verification fields
+		and adapter ID are returned for the Xiaomi SVID 0x2717.
+		Fields skipped by these rules are zero.
+
+		The snapshot stops on unavailable firmware, malformed replies,
+		a notification changing the epoch, or the observation deadline.
+		The observation epoch is checked when a transport request is
+		reserved and when its response is consumed. An expired sample
+		may wait for the already-pending request's standard timeout.
+		The last online reading must agree with the first on an
+		attached source. The verification process cache reflects the
+		firmware shadow slot. Active verification and charger output
+		require independent observations.

@@ -40,14 +40,37 @@ if [[ -d root/usr/share/doc/senemos-uke-linux-kernel-mainline-dev ]]; then famil
 cp o82-ambient/retained-modules.txt retained
 sort -cu retained
 promoted=(drivers/media/i2c/ov08d10.ko drivers/media/i2c/ov13b10.ko drivers/media/common/videobuf2/videobuf2-vmalloc.ko)
-[[ $krel =~ ^7[.]3[.]([89])-([1-9][0-9]*)-unstable$ ]]
-if [[ ${BASH_REMATCH[1]} == 9 ]] || (( BASH_REMATCH[2] >= 35 )); then
+if [[ $krel == 7.4.0-9-unstable ]]; then
+    for flag in PNFS_BLOCK PNFS_BLOCK_LAYOUT PNFS_SCSI_LAYOUT; do
+        grep -Fxq "CONFIG_$flag=y" "$mod/config"
+    done
+    grep -E ' [tT] pnfs_register_blocklayout$' "$mod/System.map"
+    promoted+=(fs/nfs/blocklayout/blocklayoutdriver.ko)
+    for flag in COREBOOT_TABLE COREBOOT_CBMEM VIDEO_MAX96724 VIDEO_MAXIM_SERDES I2C_ATR; do
+        grep -Fxq "CONFIG_$flag=m" "$mod/config"
+    done
+    for pair in drivers/firmware/{google/cbmem:drivers/firmware/coreboot/cbmem,google/coreboot_table:drivers/firmware/coreboot/coreboot_table} \
+        drivers/staging/media/max96712/max96712:drivers/media/i2c/maxim-serdes/max96724; do
+        old=${pair%:*}.ko
+        new=${pair#*:}.ko
+        grep -Fxq "$old" retained
+        [[ -s $mod/kernel/$new.zst && $(modinfo -F vermagic "$mod/kernel/$new.zst") == "$krel "* ]]
+        [[ -n $(modinfo -F signer "$mod/kernel/$new.zst") ]]
+        for suffix in '' .gz .xz .zst; do [[ ! -e $mod/kernel/$old$suffix ]]; done
+        awk -v old="$old" -v new="$new" '$0==old{$0=new}1' retained |sort >next
+        sort -cu next
+        mv next retained
+    done
+    modinfo -F alias "$mod/kernel/drivers/media/i2c/maxim-serdes/max96724.ko.zst" | grep -F 'maxim,max96712'
+fi
+[[ $krel =~ ^7[.]3[.]([89])-([1-9][0-9]*)-unstable$ || $krel == 7.4.0-9-unstable ]]
+if [[ $krel == 7.4.0-9-unstable ]] || [[ ${BASH_REMATCH[1]} == 9 ]] || (( BASH_REMATCH[2] >= 35 )); then
     for flag in WIREGUARD NET_IP_TUNNEL CRYPTO_LIB_CHACHA; do grep -Fxq "CONFIG_$flag=y" "$mod/config"; done
     promoted+=(lib/crypto/libchacha.ko net/ipv4/ip_tunnel.ko)
 fi
 # The netd profile links ESP algorithms and the NFLOG transport into Image.
 # Require the complete set, including PF_KEY as a loadable module.
-if [[ $krel =~ ^7[.]3[.]9-([1-9][0-9]*)-unstable$ ]] && (( BASH_REMATCH[1] >= 61 )); then
+if [[ $krel == 7.4.0-9-unstable ]] || { [[ $krel =~ ^7[.]3[.]9-([1-9][0-9]*)-unstable$ ]] && (( BASH_REMATCH[1] >= 61 )); }; then
     for flag in XFRM_USER XFRM_INTERFACE XFRM_MIGRATE XFRM_STATISTICS INET_ESP INET6_ESP \
                 NETFILTER_XT_TARGET_NFLOG NETFILTER_XT_MATCH_U32 NETFILTER_NETLINK_LOG \
                 CRYPTO_CTR CRYPTO_GCM CRYPTO_SEQIV; do

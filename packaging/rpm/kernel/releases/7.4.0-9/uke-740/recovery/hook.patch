@@ -1,0 +1,14 @@
+--- a/packaging/rpm/kernel/with-unified-boot-proof.sh
++++ b/packaging/rpm/kernel/with-unified-boot-proof.sh
+@@ -44,9 +44,11 @@
+         if (shared_selector != "" && !shared) exit 1
+         print proof
+         if (shared_selector != "") print shared_selector
++        print "bash \"$kernel/native-generated/uke-740/recovery/pair.sh\" prepare \"$kernel\" \"$out\""
+         linked++
+     }
+     {print}
++    $0 == link {print "bash \"$kernel/native-generated/uke-740/recovery/pair.sh\" verify \"$kernel\" \"$out\""}
+     END {if (compiled != 1 || linked != 1 || (shared_selector != "" && shared != 1)) exit 1}
+ ' "$builder" > "$scratch/build-payload.sh"
+ # Keep the inherited config comparisons exact without replacing the compiled config.

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+comment "Qualcomm media platform drivers"
+
+source "drivers/media/platform/qcom/camss/Kconfig"
+source "drivers/media/platform/qcom/iris/Kconfig"
+source "drivers/media/platform/qcom/venus/Kconfig"
+
+config VIDEO_QCOM_SM7675_EVA
+	tristate "Qualcomm SM7675 EVA/CVP resource driver for Xiaomi Uke"
+	depends on ARCH_QCOM && OF_RESERVED_MEM
+	help
+	  Bind the EVA/CVP platform device on Xiaomi Uke and reserve its
+	  control registers while the device is idle.

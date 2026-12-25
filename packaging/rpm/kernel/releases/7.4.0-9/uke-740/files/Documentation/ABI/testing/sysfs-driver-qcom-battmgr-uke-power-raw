@@ -1,0 +1,9 @@
+What:		/sys/bus/auxiliary/devices/pmic_glink.power-supply.*/uke_oem_batt_power_now_raw
+Date:		November 2026
+Contact:	Uke Linux maintainers
+Description:
+		Root-only observation of fitted Uke battery property 23. Each read
+		sends a single serialized request and returns the raw signed
+		32-bit word in decimal. The raw value is for comparison with the
+		standard battery power, voltage and current attributes. Its sign
+		convention and physical units still require measurement.

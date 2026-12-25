@@ -96,7 +96,7 @@ fi
 top=/builddir/build
 spec=$top/SPECS/$family.spec
 evr=$(<evr)
-[[ $evr =~ ^7[.]3[.][89]-[1-9][0-9]*[.]fc46$ ]]
+[[ $evr =~ ^7[.]4[.]0-[1-9][0-9]*[.]fc46$ ]]
 rpmspec --define "_topdir $top" -P "$spec" >expanded.spec
 grep -Fq -- '--set-str INITRAMFS_SOURCE "/builddir/build/native-kernel-out/boot-initramfs.cpio.gz"' expanded.spec
 rpmspec --define "_topdir $top" -q --rpms \

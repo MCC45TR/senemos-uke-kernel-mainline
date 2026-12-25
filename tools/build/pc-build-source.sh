@@ -10,11 +10,11 @@ work=$(realpath -e "$1")
 srpm=$(realpath -e "$2")
 hash=$3
 family=senemos-uke-linux-kernel-mainline-unstable
-if [[ ${srpm##*/} == senemos-uke-linux-kernel-mainline-dev-7.3.[89]-*.fc46.src.rpm ]]; then
+if [[ ${srpm##*/} == senemos-uke-linux-kernel-mainline-dev-7.4.0-*.fc46.src.rpm ]]; then
     family=senemos-uke-linux-kernel-mainline-dev
 fi
 [[ $hash =~ ^[a-f0-9]{64}$ ]]
-[[ $srpm == */$family-7.3.[89]-*.fc46.src.rpm && -f $srpm ]]
+[[ $srpm == */$family-7.4.0-*.fc46.src.rpm && -f $srpm ]]
 [[ $(sha256sum < "$srpm" | cut -d' ' -f1) == "$hash" ]] || { echo 'Source digest mismatch' >&2; exit 1; }
 root=$(realpath -e "$SENEMOS_ARM64_ROOT")
 emulator=$(realpath -e "$SENEMOS_QEMU")
@@ -30,7 +30,7 @@ cd "$work"
 # The input is flat by contract. Refuse all links and directory traversal.
 query=(env -u LD_LIBRARY_PATH rpm -qp "$srpm")
 nvr=$("${query[@]}" --qf '%{VERSION}-%{RELEASE}')
-[[ $nvr =~ ^7[.]3[.][89]-[1-9][0-9]*[.]fc46$ ]]
+[[ $nvr =~ ^7[.]4[.]0-[1-9][0-9]*[.]fc46$ ]]
 [[ $("${query[@]}" --qf '%{NAME}:%{ARCH}:%{SOURCEPACKAGE}') == "$family:aarch64:1" ]]
 [[ ${srpm##*/} == "$family-$nvr.src.rpm" ]]
 "${query[@]}" --qf '[%{FILENAMES}\t%{FILEDIGESTS}\t%{FILEMODES:perms}\n]' |
