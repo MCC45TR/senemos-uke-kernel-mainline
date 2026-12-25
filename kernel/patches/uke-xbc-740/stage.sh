@@ -14,6 +14,17 @@ work=$(mktemp -d "$(dirname "$dst")/.xbc.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 out=$work/uke-740
 cp -a --reflink=auto "$src" "$out"
+# Both the composition and final touch checks pin the full kernel ABI.
+old=$3
+new=$4
+[[ $old =~ ^7\.4\.0-([1-9][0-9]*)-unstable$ ]]
+[[ $new == "7.4.0-$((BASH_REMATCH[1] + 1))-unstable" ]]
+for check in build-with-devel.sh verify-touch-740.sh; do
+    file=$out/$check
+    [[ $(grep -Fo "$old" "$file" | wc -l) == 1 ]]
+    sed -i "s/${old//./[.]}/$new/" "$file"
+    [[ $(grep -Fo "$new" "$file" | wc -l) == 1 ]]
+done
 hash() { sha256sum "$1" | cut -c1-64; }
 replace_hash() {
     local file=$1 old=$2 new=$3 name=$4

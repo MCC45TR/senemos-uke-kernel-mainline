@@ -1,9 +1,10 @@
 # SM7675 Android boot records on Linux 7.4
 
-Use `stage.sh PARENT/uke-740 NEW/uke-740` on the build PC. It verifies
+Use `stage.sh PARENT/uke-740 NEW/uke-740 OLD_ABI NEW_ABI` on the build PC. It verifies
 the original tree, prepares a separate tree, and checks that the init
 change composes with the selected Recovery patch in both directions.
-It updates only the affected source and verification manifests.
+It updates the affected source, verification manifests and both ABI checks.
+Use consecutive ABI names such as `7.4.0-8-unstable` and `7.4.0-9-unstable`.
 
 Use `check.sh PATCHED_LINUX ORIGINAL_LINUX` with the compiler environment
 from the Senemos launcher. It extracts the helper, uses the kernel XBC
