@@ -1,0 +1,40 @@
+From 5362b2c226f2e3921d23b2d5e2e064ff177ac238 Mon Sep 17 00:00:00 2001
+From: EdupugantiAkhil <60013839+EdupugantiAkhil@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 16:27:07 +0530
+Subject: [PATCH] wifi: ath11k: fix the WoWLAN pattern offset on WCN6750
+
+WCN6750 firmware matches wake patterns against the received frame
+without its 2 byte frame control field. ath11k computes the offsets
+from the start of the 802.11 header, so each pattern is compared 2
+bytes too late and never matches the intended field.
+
+Subtract the size of the frame control field on WCN6750. Converted
+patterns start at addr1 or later, so the result cannot underflow.
+---
+ drivers/net/wireless/ath/ath11k/wow.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath11k/wow.c b/drivers/net/wireless/ath/ath11k/wow.c
+index d9581f8..f51ccb3 100644
+--- a/drivers/net/wireless/ath/ath11k/wow.c
++++ b/drivers/net/wireless/ath/ath11k/wow.c
+@@ -461,6 +461,16 @@ static int ath11k_vif_wow_set_wakeups(struct ath11k_vif *arvif,
+ 			}
+ 		}
+ 
++		/* WCN6750 firmware matches against the frame without its 2 byte
++		 * frame control field, so everything is 2 bytes earlier. A
++		 * converted pattern never starts before addr1.
++		 */
++		if (ar->ab->hw_rev == ATH11K_HW_WCN6750_HW10 &&
++		    ar->wmi->wmi_ab->wlan_resource_config.rx_decap_mode ==
++		    ATH11K_HW_TXRX_NATIVE_WIFI)
++			new_pattern.pkt_offset -=
++				offsetof(struct ieee80211_hdr_3addr, duration_id);
++
+ 		if (WARN_ON(new_pattern.pattern_len > WOW_MAX_PATTERN_SIZE))
+ 			return -EINVAL;
+ 
+-- 
+2.56.1
+
