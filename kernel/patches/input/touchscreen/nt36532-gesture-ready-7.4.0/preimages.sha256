@@ -1,0 +1,3 @@
+81f651f621f4f28f45949d425aed2227e2d534ee598f7d13f2ea55e104e95106  drivers/gpu/drm/panel/panel-xiaomi-o82.c
+bc720915eddd7ef1227fe9d5a7afcebe53c50efea25d8bd4a90020247c34ebf4  drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+b60c212e636ba1e7908c2905d9bd38f8954e5b8689dae937cbadabf9d25776ac  include/linux/uke-o82-touch.h
