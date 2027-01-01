@@ -1,0 +1,68 @@
+From 10cb31e220f05328aa31e55de8ff9e75a21c9a3d Mon Sep 17 00:00:00 2001
+From: EdupugantiAkhil <60013839+EdupugantiAkhil@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 22:01:27 +0530
+Subject: [PATCH] media: iris: send encoder frame rate changes while streaming
+
+VIDIOC_S_PARM updates the stored frame rate during streaming, but the
+firmware receives it only at STREAMON. Rate control keeps dividing the
+bitrate by the old rate, so halving the frame rate halves the output
+bitrate and doubling it doubles the output bitrate.
+
+Send HFI_PROP_FRAME_RATE when the CAPTURE rate changes on a streaming
+queue. Restore the previous rate if the command cannot be queued. Only
+HFI Gen2 gets the operation because Gen1 firmware was not tested.
+---
+ drivers/media/platform/qcom/iris/iris_hfi_common.h    |  1 +
+ .../media/platform/qcom/iris/iris_hfi_gen2_command.c  |  1 +
+ drivers/media/platform/qcom/iris/iris_venc.c          | 11 +++++++++++
+ 3 files changed, 13 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_common.h b/drivers/media/platform/qcom/iris/iris_hfi_common.h
+index 24f6b37..28de25c 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_common.h
++++ b/drivers/media/platform/qcom/iris/iris_hfi_common.h
+@@ -121,6 +121,7 @@ struct iris_hfi_session_ops {
+ 	int (*session_set_property)(struct iris_inst *inst,
+ 				    u32 packet_type, u32 flag, u32 plane, u32 payload_type,
+ 				    void *payload, u32 payload_size);
++	int (*session_set_frame_rate)(struct iris_inst *inst, u32 plane);
+ 	int (*session_open)(struct iris_inst *inst);
+ 	int (*session_start)(struct iris_inst *inst, u32 plane);
+ 	int (*session_queue_buf)(struct iris_inst *inst, struct iris_buffer *buffer);
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
+index 0d89c0b..f182f85 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
+@@ -1472,6 +1472,7 @@ static const struct iris_hfi_session_ops iris_hfi_gen2_session_ops = {
+ 	.session_open = iris_hfi_gen2_session_open,
+ 	.session_set_config_params = iris_hfi_gen2_session_set_config_params,
+ 	.session_set_property = iris_hfi_gen2_session_set_property,
++	.session_set_frame_rate = iris_hfi_gen2_set_frame_rate,
+ 	.session_start = iris_hfi_gen2_session_start,
+ 	.session_queue_buf = iris_hfi_gen2_session_queue_buffer,
+ 	.session_release_buf = iris_hfi_gen2_session_release_buffer,
+diff --git a/drivers/media/platform/qcom/iris/iris_venc.c b/drivers/media/platform/qcom/iris/iris_venc.c
+index 3238af0..0a5a021 100644
+--- a/drivers/media/platform/qcom/iris/iris_venc.c
++++ b/drivers/media/platform/qcom/iris/iris_venc.c
+@@ -592,6 +592,17 @@ int iris_venc_s_param(struct iris_inst *inst, struct v4l2_streamparm *s_parm)
+ 			goto reset_rate;
+ 	}
+ 
++	/*
++	 * STREAMON programs the initial rate. Rate control divides the bitrate
++	 * by it, so firmware must also learn about a change while streaming.
++	 */
++	if (is_frame_rate && rate_q16 != old_q16 && vb2_is_streaming(dst_q) &&
++	    inst->hfi_session_ops->session_set_frame_rate) {
++		ret = inst->hfi_session_ops->session_set_frame_rate(inst, s_parm->type);
++		if (ret)
++			goto reset_rate;
++	}
++
+ 	timeperframe->numerator = 1U << 16;
+ 	timeperframe->denominator = rate_q16;
+ 	return 0;
+-- 
+2.56.1
+

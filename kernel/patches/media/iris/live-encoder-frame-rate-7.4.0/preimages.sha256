@@ -1,0 +1,3 @@
+7fcaf93ae2c2f2b756485fdec7aaaa0e5b5952b3f334d08eb4c8b7839ee2d2a2  drivers/media/platform/qcom/iris/iris_hfi_common.h
+1163a53d7ae7d91f5db161efef23ea0215f24d77eeee2eafdf80acd45a9c99d7  drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
+335e557da97fad0dc2b6af1027cb7d18a083d60f4c43de0728fb052df0632136  drivers/media/platform/qcom/iris/iris_venc.c
