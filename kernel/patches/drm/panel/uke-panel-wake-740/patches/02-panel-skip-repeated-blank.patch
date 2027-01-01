@@ -1,0 +1,74 @@
+From cb2034c2bb37a315dd05cb328ae86431cd0adee5 Mon Sep 17 00:00:00 2001
+From: EdupugantiAkhil <60013839+EdupugantiAkhil@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:55:36 +0530
+Subject: [PATCH 3/5] drm/panel: xiaomi-o82: do not repeat a successful
+ backlight blank
+
+o82_prepare_locked() blanks the backlight although the disable path
+already did so. The KTZ8866 pair reads, writes and verifies both chips
+each time.
+
+Remember whether the last blank succeeded and skip the call in that case.
+A failed blank is still retried, and the first power-up still blanks the
+inherited backlight.
+
+Based on a change by Shantil Khadatkar in PR #64.
+---
+ drivers/gpu/drm/panel/panel-xiaomi-o82.c | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-xiaomi-o82.c b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+index c8ee239..6765677 100644
+--- a/drivers/gpu/drm/panel/panel-xiaomi-o82.c
++++ b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+@@ -157,6 +157,7 @@ struct o82_panel {
+ 	bool reset_output;
+ 	bool prepared;
+ 	bool gesture_retained;
++	bool light_off;
+ 	bool first_frame_initialized;
+ 	bool removing;
+ 	bool charge_screen;
+@@ -482,6 +483,7 @@ static void o82_bark_apply(struct o82_panel *ctx)
+ 		return;
+ 	}
+ 
++	ctx->light_off = false;
+ 	ret = backlight_enable(ctx->backlight);
+ 	if (ret) {
+ 		ctx->bark_blank = true;
+@@ -1042,9 +1044,12 @@ static int o82_prepare_locked(struct drm_panel *panel)
+ 	/* Do not accumulate enable references after a failed power-down. */
+ 	if (ctx->enabled_supplies || ctx->loaded_supplies)
+ 		return -EBUSY;
+-	ret = backlight_disable(ctx->backlight);
+-	if (ret)
+-		return ret;
++	/* Retry a blank that failed or never ran, but do not repeat a good one. */
++	if (!ctx->light_off || !backlight_is_blank(ctx->backlight)) {
++		ret = backlight_disable(ctx->backlight);
++		if (ret)
++			return ret;
++	}
+ 	ctx->active = profile;
+ 	/* Keep the supply and RESX minima without rounding to scheduler ticks. */
+ 	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
+@@ -1249,6 +1254,7 @@ static void o82_first_frame(struct kthread_work *work)
+ 	if (ret)
+ 		goto failed;
+ 	stage = "backlight";
++	ctx->light_off = false;
+ 	ret = ktz8866_uke_panel_power(ctx->backlight, true);
+ 	if (ret)
+ 		goto failed;
+@@ -1353,6 +1359,7 @@ static void o82_disable_locked(struct o82_panel *ctx)
+ 	} else {
+ 		ret = backlight_disable(ctx->backlight);
+ 	}
++	ctx->light_off = !ret;
+ 	o82_set_charge_screen(ctx, ret ? UKE_O82_CHARGE_SCREEN_UNKNOWN :
+ 					 UKE_O82_CHARGE_SCREEN_BLANK);
+ 	if (!ret)
+-- 
+2.56.1
+

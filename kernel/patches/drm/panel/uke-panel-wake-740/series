@@ -1,0 +1,4 @@
+patches/01-dsi-short-reset-hold.patch
+patches/02-panel-skip-repeated-blank.patch
+patches/03-panel-batch-normal-pixels.patch
+patches/04-panel-keep-gesture-supplies.patch

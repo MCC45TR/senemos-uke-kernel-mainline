@@ -1,0 +1,30 @@
+From a8e8d0c56a221efe458a6b34ac8ad8b779fb9716 Mon Sep 17 00:00:00 2001
+From: EdupugantiAkhil <60013839+EdupugantiAkhil@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:55:36 +0530
+Subject: [PATCH 4/5] drm/panel: xiaomi-o82: batch the normal-pixels commands
+ on 36-02-0A
+
+The ON sequence and the timing switch already use OEM batches on this
+panel. The two normal-pixels commands after them are still sent one at a
+time and wait for a frame each. Use the same condition for them.
+---
+ drivers/gpu/drm/panel/panel-xiaomi-o82.c | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-xiaomi-o82.c b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+index 6765677..63bc540 100644
+--- a/drivers/gpu/drm/panel/panel-xiaomi-o82.c
++++ b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+@@ -1224,8 +1224,7 @@ static void o82_first_frame(struct kthread_work *work)
+ 	}
+ 	i = -1;
+ 	stage = "normal-pixels";
+-	if (ctx->initial_120hz_only ||
+-	    (ctx->oem_refresh_modes && ctx->profiles == o82_42_02_0b_profiles)) {
++	if (o82_use_on_batches(ctx)) {
+ 		i = -1;
+ 		ret = o82_lp_batch(ctx, normal_pixels, ARRAY_SIZE(normal_pixels));
+ 		if (ret)
+-- 
+2.56.1
+

@@ -1,0 +1,124 @@
+From ee4cf4957e7726aee67fe4d94a18090882ef21d1 Mon Sep 17 00:00:00 2001
+From: EdupugantiAkhil <60013839+EdupugantiAkhil@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:55:36 +0530
+Subject: [PATCH 1/5] Input: nt36532-uke - finish firmware start before the
+ panel goes off
+
+Every screen wake reloads the touch firmware after the first frame. When
+the panel is disabled before that finishes, nvt_panel_changed() advances
+the epoch and nvt_quiesce() cancels boot_work, so firmware_ready stays
+false. The following UKE_O82_TOUCH_RETAIN event then returns -EAGAIN and
+double tap to wake does not work until the next screen wake.
+
+The start cannot be repeated at that point, because its calibration does
+not finish once the panel is off. Add UKE_O82_TOUCH_FINISH, which waits
+for boot_work, and send it from the panel disable path before the panel
+reports that it is not ready. Turn the backlight off first so that the
+wait is not visible.
+
+Send the event only when retention can follow. Removal, ESD recovery and
+an early blank keep the previous order and do not wait.
+---
+ drivers/gpu/drm/panel/panel-xiaomi-o82.c      | 22 +++++++++++++++----
+ .../touchscreen/nt36532-uke/nt36532-uke-spi.c |  9 ++++++++
+ include/linux/uke-o82-touch.h                 |  3 +++
+ 3 files changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-xiaomi-o82.c b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+index fb067ba..c8ee239 100644
+--- a/drivers/gpu/drm/panel/panel-xiaomi-o82.c
++++ b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+@@ -1324,14 +1324,24 @@ static int o82_enable(struct drm_panel *panel)
+ 	return ret;
+ }
+ 
++static bool o82_may_retain(const struct o82_panel *ctx)
++{
++	return ctx->prepared && !ctx->removing && !READ_ONCE(ctx->esd_fault) &&
++	       !atomic64_read(&ctx->bark_request) &&
++	       ctx->enabled_supplies == GENMASK(ARRAY_SIZE(ctx->supplies) - 1, 0);
++}
++
+ static void o82_disable_locked(struct o82_panel *ctx)
+ {
++	bool retain;
+ 	int ret;
+ 
+ 	o82_ambient_stop(ctx);
+ 	o82_cancel_first_frame(ctx);
+ 	o82_esd_disarm(ctx, false);
+-	o82_touch_state(ctx, false, false);
++	retain = o82_may_retain(ctx);
++	if (!retain)
++		o82_touch_state(ctx, false, false);
+ 	ctx->bark_blank = false;
+ 	if (ctx->prepared && !ctx->removing && !READ_ONCE(ctx->esd_fault) &&
+ 	    !atomic64_read(&ctx->bark_request) && !backlight_is_blank(ctx->backlight)) {
+@@ -1349,6 +1359,12 @@ static void o82_disable_locked(struct o82_panel *ctx)
+ 		uke_mobile_event(UKE_M_DISPLAY, false);
+ 	if (ret)
+ 		dev_err(&ctx->dsi[0]->dev, "O82 backlight blank failed: %d\n", ret);
++	if (retain) {
++		/* The screen is dark but running: touch can finish its start now. */
++		if (o82_may_retain(ctx))
++			o82_touch_gesture(ctx, UKE_O82_TOUCH_FINISH);
++		o82_touch_state(ctx, false, false);
++	}
+ }
+ 
+ static int o82_disable(struct drm_panel *panel)
+@@ -1374,9 +1390,7 @@ static int o82_unprepare(struct drm_panel *panel)
+ 	if (!ctx->prepared && !ctx->enabled_supplies && !ctx->loaded_supplies)
+ 		goto out;
+ 	/* Uke TDDI handles early blank before the DCS OFF sequence. */
+-	if (ctx->prepared && !ctx->removing && !READ_ONCE(ctx->esd_fault) &&
+-	    !atomic64_read(&ctx->bark_request) &&
+-	    ctx->enabled_supplies == GENMASK(ARRAY_SIZE(ctx->supplies) - 1, 0))
++	if (o82_may_retain(ctx))
+ 		retain = o82_touch_gesture(ctx, UKE_O82_TOUCH_RETAIN) == NOTIFY_STOP;
+ 	ret = ctx->prepared ? o82_off(ctx) : 0;
+ 	if (!ret && retain) {
+diff --git a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+index 1456391..b8e541f 100644
+--- a/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
++++ b/drivers/input/touchscreen/nt36532-uke/nt36532-uke-spi.c
+@@ -1292,6 +1292,15 @@ static int nvt_panel_changed(struct notifier_block *nb, unsigned long event, voi
+ 		mutex_unlock(&t->io_lock);
+ 		goto out;
+ 	}
++	if (event == UKE_O82_TOUCH_FINISH) {
++		/* Gesture mode needs firmware that cannot start once the panel is off. */
++		spin_lock_irqsave(&t->state_lock, flags);
++		active = nvt_active(t);
++		spin_unlock_irqrestore(&t->state_lock, flags);
++		if (active && device_may_wakeup(&t->spi->dev))
++			flush_work(&t->boot_work);
++		goto out;
++	}
+ 	if (event == UKE_O82_TOUCH_RETAIN) {
+ 		if (!device_may_wakeup(&t->spi->dev) || t->removed || t->fault || t->suspended)
+ 			goto out;
+diff --git a/include/linux/uke-o82-touch.h b/include/linux/uke-o82-touch.h
+index 782c004..ad3b83e 100644
+--- a/include/linux/uke-o82-touch.h
++++ b/include/linux/uke-o82-touch.h
+@@ -11,6 +11,7 @@ struct notifier_block;
+ #define UKE_O82_TOUCH_RELEASE 2
+ #define UKE_O82_TOUCH_MUTE 3
+ #define UKE_O82_TOUCH_UNMUTE 4
++#define UKE_O82_TOUCH_FINISH 5
+ 
+ /* Confirmed PMK8550 warning edges. Queue work only, never reenter PON. */
+ #if IS_REACHABLE(CONFIG_INPUT_PM8941_PWRKEY)
+@@ -28,6 +29,8 @@ void uke_o82_touch_frame(struct drm_panel *panel, u64 stamp, u64 interval);
+  * call back into the panel. Registration also delivers the current state.
+  * RETAIN returns NOTIFY_STOP only after gesture mode is armed. RELEASE drains
+  * gesture I/O before reset or supply removal; both callbacks are synchronous.
++ * FINISH comes before the not-ready state when RETAIN may follow, and waits for
++ * a firmware start in progress.
+  */
+ int uke_o82_touch_register(struct drm_panel *panel, struct notifier_block *nb);
+ void uke_o82_touch_unregister(struct drm_panel *panel, struct notifier_block *nb);
+-- 
+2.56.1
+

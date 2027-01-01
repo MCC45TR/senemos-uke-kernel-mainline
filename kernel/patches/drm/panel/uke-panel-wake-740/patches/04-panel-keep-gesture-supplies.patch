@@ -1,0 +1,70 @@
+From 01ce8ec1fbfe7f517576aaaa1e9c6557e25b1795 Mon Sep 17 00:00:00 2001
+From: EdupugantiAkhil <60013839+EdupugantiAkhil@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:55:36 +0530
+Subject: [PATCH 5/5] drm/panel: xiaomi-o82: keep the supplies on when leaving
+ gesture mode
+
+The supplies stay on while the panel waits for a double tap. The next
+power-up turned all three off and on again before it reset the panel.
+
+Release gesture mode and continue with the RESX sequence, which restarts
+the panel and the touch controller. Fall back to the power cycle unless
+all three supplies are enabled.
+---
+ drivers/gpu/drm/panel/panel-xiaomi-o82.c | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-xiaomi-o82.c b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+index 63bc540..292e265 100644
+--- a/drivers/gpu/drm/panel/panel-xiaomi-o82.c
++++ b/drivers/gpu/drm/panel/panel-xiaomi-o82.c
+@@ -987,7 +987,7 @@ static int o82_prepare_locked(struct drm_panel *panel)
+ 	int i, ret;
+ 	const struct drm_display_mode *mode;
+ 	const struct o82_profile *profile = NULL;
+-	bool raw, disable_dsc, stock_receiver;
++	bool raw, disable_dsc, stock_receiver, powered;
+ 
+ 	if (ctx->removing)
+ 		return -ESHUTDOWN;
+@@ -1036,23 +1036,33 @@ static int o82_prepare_locked(struct drm_panel *panel)
+ 	    ctx->dsc.first_line_bpg_offset != 13 ||
+ 	    ctx->dsc.rc_range_params[0].range_max_qp != 8)
+ 		return -EINVAL;
+-	if (ctx->gesture_retained) {
++	powered = ctx->gesture_retained &&
++		  ctx->enabled_supplies == GENMASK(ARRAY_SIZE(ctx->supplies) - 1, 0) &&
++		  ctx->loaded_supplies == ctx->enabled_supplies;
++	if (powered) {
++		/* The supplies stayed on for gestures; RESX below restarts both parts. */
++		o82_touch_gesture(ctx, UKE_O82_TOUCH_RELEASE);
++		ctx->gesture_retained = false;
++	} else if (ctx->gesture_retained) {
+ 		ret = o82_power_off(ctx);
+ 		if (ret)
+ 			return ret;
+ 	}
+ 	/* Do not accumulate enable references after a failed power-down. */
+-	if (ctx->enabled_supplies || ctx->loaded_supplies)
++	if (!powered && (ctx->enabled_supplies || ctx->loaded_supplies))
+ 		return -EBUSY;
+ 	/* Retry a blank that failed or never ran, but do not repeat a good one. */
+ 	if (!ctx->light_off || !backlight_is_blank(ctx->backlight)) {
+ 		ret = backlight_disable(ctx->backlight);
+-		if (ret)
++		if (ret) {
++			if (powered)
++				o82_power_off(ctx);
+ 			return ret;
++		}
+ 	}
+ 	ctx->active = profile;
+ 	/* Keep the supply and RESX minima without rounding to scheduler ticks. */
+-	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
++	for (i = 0; !powered && i < ARRAY_SIZE(ctx->supplies); i++) {
+ 		ret = regulator_set_load(ctx->supplies[i], 300000);
+ 		if (ret < 0) {
+ 			dev_err(&ctx->dsi[0]->dev, "O82 supply[%d] load failed: %d\n", i, ret);
+-- 
+2.56.1
+
