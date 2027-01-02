@@ -1,0 +1,34 @@
+From 328387708a622b684f4e6a14ea9d1e1b72e2cade Mon Sep 17 00:00:00 2001
+From: EdupugantiAkhil <60013839+EdupugantiAkhil@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 04:43:23 +0530
+Subject: [PATCH 1/2] drm/msm/dp: wake the sink before link training
+
+The sink is set to D0 only on hotplug. A USB-C to HDMI adapter that has
+gone to sleep while the link was off still completes link training when
+the screen comes back, but sends no HDMI signal.
+
+Set the sink to D0 each time the link is started, as other DP drivers do.
+---
+ drivers/gpu/drm/msm/dp/dp_ctrl.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_ctrl.c b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+index 0a882f0..8a53f52 100644
+--- a/drivers/gpu/drm/msm/dp/dp_ctrl.c
++++ b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+@@ -2972,6 +2972,12 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
+ 	if (rc)
+ 		return rc;
+ 
++	/*
++	 * The sink may have gone to sleep while the link was off. Set it to D0
++	 * before training, not only on hotplug.
++	 */
++	msm_dp_link_psm_config(ctrl->link, &ctrl->link->link_caps, false);
++
+ 	/* The MST receiver must see FEC_READY before link training. */
+ 	if (mst_fec_cap) {
+ 		rc = msm_dp_ctrl_mst_fec_prepare(ctrl, mst_fec_cap);
+-- 
+2.56.1
+

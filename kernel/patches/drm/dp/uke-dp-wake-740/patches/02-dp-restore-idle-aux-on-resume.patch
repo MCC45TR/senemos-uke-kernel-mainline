@@ -1,0 +1,60 @@
+From 6c31ba0a8a580c4dac84737938b330a164e7c058 Mon Sep 17 00:00:00 2001
+From: EdupugantiAkhil <60013839+EdupugantiAkhil@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 04:43:23 +0530
+Subject: [PATCH 2/2] drm/msm/dp: restore idle AUX after a system sleep
+
+On SM7675 the PHY stays initialized while a connected display is off, so
+that HPD handling can read DPCD. After a system sleep these transfers time
+out until the main link is powered on again. HPD handling and detect then
+block modesets on all outputs, and the connector ends up disconnected.
+
+Initialize the PHY and AUX again on system resume, as is already done when
+the main link is powered off.
+---
+ drivers/gpu/drm/msm/dp/dp_display.c | 28 ++++++++++++++++++++++++++--
+ 1 file changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 3b91630..684fa28 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -2508,10 +2508,34 @@ static int msm_dp_pm_runtime_resume(struct device *dev)
+ 	return 0;
+ }
+ 
++static int __maybe_unused msm_dp_pm_resume(struct device *dev)
++{
++	struct msm_dp_display_private *dp = dev_get_dp_display_private(dev);
++	int ret;
++
++	ret = pm_runtime_force_resume(dev);
++	if (ret)
++		return ret;
++
++	/*
++	 * AUX transfers time out after a system sleep until the PHY has been
++	 * initialized again. HPD and mode probing need AUX before the next
++	 * modeset powers on the main link.
++	 */
++	guard(mutex)(&dp->plugged_lock);
++	if (msm_dp_display_uses_idle_aux(dp) && dp->core_initialized &&
++	    dp->plugged && !dp->stream_link_attempted) {
++		ret = msm_dp_display_restore_idle_aux(dp);
++		if (ret)
++			drm_err(dp->drm_dev, "Failed to restore DP AUX on resume: %d\n", ret);
++	}
++
++	return 0;
++}
++
+ static const struct dev_pm_ops msm_dp_pm_ops = {
+ 	SET_RUNTIME_PM_OPS(msm_dp_pm_runtime_suspend, msm_dp_pm_runtime_resume, NULL)
+-	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+-				pm_runtime_force_resume)
++	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, msm_dp_pm_resume)
+ };
+ 
+ static struct platform_driver msm_dp_display_driver = {
+-- 
+2.56.1
+

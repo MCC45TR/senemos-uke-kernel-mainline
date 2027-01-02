@@ -1,0 +1,2 @@
+patches/01-dp-wake-sink-before-training.patch
+patches/02-dp-restore-idle-aux-on-resume.patch
